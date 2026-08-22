@@ -10,6 +10,7 @@ import io
 
 import pandas as pd
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Cm, Inches
 
 from civiltools.report.data_extractor import ReportData
@@ -306,6 +307,58 @@ def test_story_plan_image_height_fits_printable_page_area(tmp_path):
     section = document.sections[0]
     printable_height = section.page_height - section.top_margin - section.bottom_margin
     assert shape.height <= printable_height
+
+
+def test_story_plan_images_are_center_aligned(tmp_path):
+    output = tmp_path / "story-plan-centered.docx"
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    data = ReportData(
+        project_name="Test",
+        stories=["Story1"],
+        story_plan_images={"Story1": png_bytes},
+    )
+    config = ReportConfig(section_order=["story_plans"], include_table_of_contents=False)
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    drawing_paragraphs = [p for p in document.paragraphs if "w:drawing" in p._p.xml]
+    assert drawing_paragraphs
+    assert drawing_paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.CENTER
+
+
+def test_area_load_section_skips_load_set_tables(tmp_path):
+    output = tmp_path / "area-load-no-table.docx"
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    data = ReportData(
+        project_name="Test",
+        stories=["Story1"],
+        area_load_images={"Story1": png_bytes},
+        area_data={
+            "Story1": [
+                {
+                    "unique_name": "A1",
+                    "label": "A1",
+                    "vertices": [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+                    "load_set": "Load Set 1",
+                }
+            ]
+        },
+    )
+    config = ReportConfig(section_order=["area_loads"], include_table_of_contents=False)
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    assert len(document.tables) == 0
 
 
 class TestLatexStr:

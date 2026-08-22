@@ -167,6 +167,7 @@ def _add_image(
     width_inches: float = 6.0,
     max_height_inches: float | None = None,
     safety_margin_inches: float = 0.0,
+    center: bool = False,
 ):
     """Add PNG image from bytes, constrained to printable page bounds."""
     meta_stream = io.BytesIO(img_bytes)
@@ -188,6 +189,8 @@ def _add_image(
 
     stream = io.BytesIO(img_bytes)
     doc.add_picture(stream, width=Inches(target_width))
+    if center:
+        doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
     doc.add_paragraph()
 
 
@@ -1058,6 +1061,7 @@ def _section_story_plans(doc: Document, data: ReportData, lang: str):
                 width_inches=10.0,
                 max_height_inches=max_story_plan_height,
                 safety_margin_inches=0.2,
+                center=True,
             )
 
 
@@ -1076,47 +1080,6 @@ def _section_area_loads(doc: Document, data: ReportData, lang: str):
         if img:
             doc.add_heading(f"Story: {story}", level=2)
             _add_image(doc, img, width_inches=10.0)
-
-            # Per-story load set table — sorted by pattern count (ascending)
-            # so simpler load sets appear first and comparison is easy.
-            story_areas = data.area_data.get(story, [])
-            story_sets = sorted({a.load_set for a in story_areas})
-            if story_sets and data.load_set_defs:
-                headers = ["Load Set", "Load Patterns (kg/m\u00b2)"]
-                # Priority order for load pattern display inside each set
-                _PATTERN_ORDER = [
-                    "DEAD", "DL", "SDL", "SDEAD", "PARTITION",
-                    "LIVE", "LL", "LRED", "PARKING",
-                    "LROOF", "ROOF",
-                    "MASS",
-                    "SNOW", "S",
-                    "EV", "SEISMIC",
-                ]
-
-                def _pattern_sort_key(p: str) -> tuple:
-                    pl = p.upper()
-                    for rank, known in enumerate(_PATTERN_ORDER):
-                        if pl.startswith(known):
-                            return (rank, pl)
-                    return (len(_PATTERN_ORDER), pl)
-
-                def _fmt_loads(lsd) -> str:
-                    if not lsd:
-                        return ""
-                    items = sorted(lsd.loads.items(), key=lambda kv: _pattern_sort_key(kv[0]))
-                    return ", ".join(f"{p} = {v:.0f}" for p, v in items)
-
-                # Sort load sets: fewer load patterns first
-                def _set_sort_key(sname: str):
-                    lsd = data.load_set_defs.get(sname)
-                    n = len(lsd.loads) if lsd else 0
-                    return (n, sname)
-
-                rows = []
-                for sname in sorted(story_sets, key=_set_sort_key):
-                    lsd = data.load_set_defs.get(sname)
-                    rows.append([sname, _fmt_loads(lsd)])
-                _add_data_table(doc, headers, rows)
 
 
 def _section_joint_shear(doc: Document, data: ReportData, lang: str):
