@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+import io
 
 import pandas as pd
 from docx import Document
+from docx.shared import Cm, Inches
 
 from civiltools.report.data_extractor import ReportData
-from civiltools.report.docx_report import _section_columns_100_30, create_docx_report
+from civiltools.report.docx_report import _add_image, _section_columns_100_30, create_docx_report
 from civiltools.report.latex_str import (
     earthquake_c_with_values,
     earthquake_formula,
@@ -209,6 +211,101 @@ def test_title_page_has_no_image_when_3d_render_unavailable(tmp_path):
 
     document = Document(output)
     assert len(document.inline_shapes) == 0
+
+
+def test_report_uses_a4_page_size_by_default(tmp_path):
+    output = tmp_path / "a4-default.docx"
+    data = ReportData(project_name="Test")
+    config = ReportConfig(section_order=[], include_table_of_contents=False)
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    section = document.sections[0]
+    assert abs(section.page_width - Cm(21.0)) <= 400
+    assert abs(section.page_height - Cm(29.7)) <= 400
+
+
+def test_story_plan_image_width_fits_printable_page_area(tmp_path):
+    output = tmp_path / "story-plan-fits-a4.docx"
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    data = ReportData(
+        project_name="Test",
+        stories=["Story1"],
+        story_plan_images={"Story1": png_bytes},
+    )
+    config = ReportConfig(
+        section_order=["story_plans"],
+        include_table_of_contents=False,
+        page_size="A4",
+    )
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    assert len(document.inline_shapes) == 1
+    shape_width = document.inline_shapes[0].width
+    section = document.sections[0]
+    printable_width = section.page_width - section.left_margin - section.right_margin
+    assert shape_width <= printable_width
+
+
+def test_add_image_respects_max_height_with_safety_margin():
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    doc = Document()
+
+    _add_image(
+        doc,
+        png_bytes,
+        width_inches=10.0,
+        max_height_inches=2.0,
+        safety_margin_inches=0.25,
+    )
+
+    shape = doc.inline_shapes[0]
+    assert shape.height <= Inches(1.75)
+
+
+def test_story_plan_image_height_fits_printable_page_area(tmp_path):
+    output = tmp_path / "story-plan-height-fits-a4.docx"
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(2.0, 20.0))
+    ax.plot([0, 1], [0, 1])
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png", dpi=100)
+    plt.close(fig)
+    buffer.seek(0)
+
+    data = ReportData(
+        project_name="Test",
+        stories=["Story1"],
+        story_plan_images={"Story1": buffer.read()},
+    )
+    config = ReportConfig(
+        section_order=["story_plans"],
+        include_table_of_contents=False,
+        page_size="A4",
+    )
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    shape = document.inline_shapes[0]
+    section = document.sections[0]
+    printable_height = section.page_height - section.top_margin - section.bottom_margin
+    assert shape.height <= printable_height
 
 
 class TestLatexStr:

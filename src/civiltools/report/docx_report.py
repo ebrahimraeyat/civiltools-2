@@ -16,6 +16,7 @@ from typing import Any
 
 import docx
 from docx import Document
+from docx.image.image import Image as DocxImage
 from docx.shared import Pt, Inches, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
@@ -69,6 +70,36 @@ def _create_styled_doc(config: ReportConfig) -> Document:
         heading_style.font.bold = True
 
     return doc
+
+
+def _apply_page_layout(doc: Document, config: ReportConfig) -> None:
+    """Apply page size and margins from report configuration."""
+    section = doc.sections[0]
+    if str(config.page_size).lower() == "letter":
+        section.page_width = Inches(8.5)
+        section.page_height = Inches(11.0)
+    else:
+        section.page_width = Cm(21.0)
+        section.page_height = Cm(29.7)
+
+    section.left_margin = Cm(2.0)
+    section.right_margin = Cm(2.0)
+    section.top_margin = Cm(2.0)
+    section.bottom_margin = Cm(2.0)
+
+
+def _content_width_inches(doc: Document) -> float:
+    """Return printable content width for the current section in inches."""
+    section = doc.sections[-1]
+    width = section.page_width - section.left_margin - section.right_margin
+    return max(1.0, width / Inches(1))
+
+
+def _content_height_inches(doc: Document) -> float:
+    """Return printable content height for the current section in inches."""
+    section = doc.sections[-1]
+    height = section.page_height - section.top_margin - section.bottom_margin
+    return max(1.0, height / Inches(1))
 
 
 def _add_table_of_contents(doc: Document):
@@ -130,10 +161,33 @@ def _add_df_table(doc: Document, df, max_rows: int = 500):
     _add_data_table(doc, headers, rows)
 
 
-def _add_image(doc: Document, img_bytes: bytes, width_inches: float = 6.0):
-    """Add PNG image from bytes."""
+def _add_image(
+    doc: Document,
+    img_bytes: bytes,
+    width_inches: float = 6.0,
+    max_height_inches: float | None = None,
+    safety_margin_inches: float = 0.0,
+):
+    """Add PNG image from bytes, constrained to printable page bounds."""
+    meta_stream = io.BytesIO(img_bytes)
+    image = DocxImage.from_file(meta_stream)
+
+    native_width = max(0.01, image.width / Inches(1))
+    native_height = max(0.01, image.height / Inches(1))
+    aspect_ratio = native_width / native_height
+
+    max_width = _content_width_inches(doc) - 0.1
+    target_width = min(width_inches, max_width)
+    target_height = target_width / aspect_ratio
+
+    if max_height_inches is not None:
+        allowed_height = max(0.5, max_height_inches - safety_margin_inches)
+        if target_height > allowed_height:
+            target_height = allowed_height
+            target_width = target_height * aspect_ratio
+
     stream = io.BytesIO(img_bytes)
-    doc.add_picture(stream, width=Inches(width_inches))
+    doc.add_picture(stream, width=Inches(target_width))
     doc.add_paragraph()
 
 
@@ -997,8 +1051,14 @@ def _section_story_plans(doc: Document, data: ReportData, lang: str):
         img = data.story_plan_images.get(story)
         if img:
             doc.add_heading(f"Story: {story}", level=2)
-            # Use full page width so all elements are legible
-            _add_image(doc, img, width_inches=6.3)
+            max_story_plan_height = max(3.0, _content_height_inches(doc) - 2.6)
+            _add_image(
+                doc,
+                img,
+                width_inches=10.0,
+                max_height_inches=max_story_plan_height,
+                safety_margin_inches=0.2,
+            )
 
 
 def _section_area_loads(doc: Document, data: ReportData, lang: str):
@@ -1015,7 +1075,7 @@ def _section_area_loads(doc: Document, data: ReportData, lang: str):
         img = data.area_load_images.get(story)
         if img:
             doc.add_heading(f"Story: {story}", level=2)
-            _add_image(doc, img, width_inches=6.3)
+            _add_image(doc, img, width_inches=10.0)
 
             # Per-story load set table — sorted by pattern count (ascending)
             # so simpler load sets appear first and comparison is easy.
@@ -1178,6 +1238,7 @@ def create_docx_report(
             ) from exc
 
     doc = _create_styled_doc(config)
+    _apply_page_layout(doc, config)
 
     # ── Title page ────────────────────────────────────────────────────
     title = data.project_name or "Structural Report"
