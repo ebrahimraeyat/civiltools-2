@@ -15,3 +15,5 @@ def test_run_batch_prioritizes_workspace_source():
     assert path_setup in launcher
     assert launcher.index(path_setup) < launcher.index(app_start)
     assert "Loaded package:" in launcher
+    assert "Using local etabs_api" in launcher
+    assert 'set "ETABS_API_PATH=%LOCAL_ETABS%\\src"' in launcher

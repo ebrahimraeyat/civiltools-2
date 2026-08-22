@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pandas as pd
 
 from civiltools.commands.base import CommandResult
 from civiltools.commands.columns_100_30 import Columns10030Command
 from civiltools.report import refresh
-from civiltools.report.data_extractor import ReportData, _extract_drift
+from civiltools.report.data_extractor import ReportData, _extract_drift, _extract_model_3d_image
 from civiltools.report.report_config import ReportConfig
 from civiltools.report.report_generator import _resolve_section_sources
 
@@ -73,6 +74,53 @@ def test_columns_100_30_command_reports_required_columns(monkeypatch):
     assert result.ok is False
     assert result.headers == ["UniqueName", "Result"]
     assert result.summary == "1 columns require 100-30 combination"
+
+
+class _Visualization:
+    def __init__(self, image_bytes: bytes | None = None, error: Exception | None = None):
+        self._image_bytes = image_bytes
+        self._error = error
+        self.calls = []
+
+    def export_3d_view(self, output_path, view_mode="perspective", dpi=300):
+        self.calls.append({"output_path": output_path, "view_mode": view_mode, "dpi": dpi})
+        if self._error:
+            raise self._error
+        Path(output_path).write_bytes(self._image_bytes or b"PNG-BYTES")
+
+
+class _EtabsWithVisualization:
+    def __init__(self, visualization):
+        self.visualization = visualization
+
+
+def test_extract_model_3d_image_saves_perspective_view_bytes():
+    visualization = _Visualization(image_bytes=b"fake-png-data")
+    etabs = _EtabsWithVisualization(visualization)
+    data = ReportData()
+
+    _extract_model_3d_image(etabs, data)
+
+    assert data.model_3d_image == b"fake-png-data"
+    assert visualization.calls[0]["view_mode"] == "perspective"
+
+
+def test_extract_model_3d_image_is_skipped_without_visualization_module():
+    data = ReportData()
+
+    _extract_model_3d_image(object(), data)
+
+    assert data.model_3d_image is None
+
+
+def test_extract_model_3d_image_failure_does_not_raise():
+    visualization = _Visualization(error=RuntimeError("no display"))
+    etabs = _EtabsWithVisualization(visualization)
+    data = ReportData()
+
+    _extract_model_3d_image(etabs, data)
+
+    assert data.model_3d_image is None
 
 
 class _SapModel:

@@ -113,6 +113,20 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
+:: If local etabs_api exists, use it (developer mode)
+set "LOCAL_ETABS=%ETABS_API_DEV_DIR%"
+if not defined LOCAL_ETABS set "LOCAL_ETABS=G:\etabs_api"
+if exist "%LOCAL_ETABS%\pyproject.toml" (
+    echo      [DEV] Using local etabs_api from %LOCAL_ETABS%
+    call conda run -n civiltools pip install --quiet --no-deps --editable "%LOCAL_ETABS%"
+    if %errorlevel% neq 0 (
+        echo.
+        echo      ERROR: Failed to install local etabs_api.
+        pause
+        exit /b 1
+    )
+)
+
 call conda run -n civiltools python -m civiltools
 if %errorlevel% neq 0 (
     echo.

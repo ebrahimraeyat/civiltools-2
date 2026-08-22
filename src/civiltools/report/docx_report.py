@@ -1194,6 +1194,13 @@ def create_docx_report(
     run2.font.size = Pt(14)
     run2.font.color.rgb = RGBColor(100, 100, 100)
 
+    if data.model_3d_image:
+        pic_paragraph = doc.add_paragraph()
+        pic_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        pic_paragraph.add_run().add_picture(
+            io.BytesIO(data.model_3d_image), width=Inches(5.5)
+        )
+
     p3 = doc.add_paragraph()
     p3.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run3 = p3.add_run(get_string("GENERATED_BY", lang))

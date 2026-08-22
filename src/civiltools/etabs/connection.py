@@ -40,6 +40,18 @@ def _get_etabs_api_path() -> Path:
         if candidate.exists():
             return candidate
 
+    dev_root = os.environ.get("ETABS_API_DEV_DIR")
+    if dev_root:
+        root = Path(dev_root)
+        for candidate in (root / "src", root):
+            if (candidate / "etabs_api").exists():
+                return candidate
+
+    default_root = Path(r"G:\etabs_api")
+    for candidate in (default_root / "src", default_root):
+        if (candidate / "etabs_api").exists():
+            return candidate
+
     # Release installs get etabs_api from the GitHub dependency.
     sitepackages = site.getsitepackages()
     for sp in sitepackages:
@@ -47,10 +59,6 @@ def _get_etabs_api_path() -> Path:
         if candidate.exists():
             return candidate
 
-    # Keep the local checkout as a development fallback.
-    default = Path(r"G:\etabs_api\src")
-    if default.exists():
-        return default
     return Path()  # Not found
 
 class EtabsConnection:

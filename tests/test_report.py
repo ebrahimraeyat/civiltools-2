@@ -180,6 +180,37 @@ def test_custom_persian_title_is_used_for_section_h1(tmp_path):
     assert "w:bidi" in heading._p.xml
 
 
+def test_title_page_embeds_3d_model_image_when_present(tmp_path):
+    output = tmp_path / "with-3d-image.docx"
+    # Minimal valid 1x1 PNG so python-docx accepts it as a real image.
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    data = ReportData(
+        project_name="Test",
+        model_3d_image=png_bytes,
+    )
+    config = ReportConfig(section_order=[], include_table_of_contents=False)
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    assert len(document.inline_shapes) == 1
+
+
+def test_title_page_has_no_image_when_3d_render_unavailable(tmp_path):
+    output = tmp_path / "without-3d-image.docx"
+    data = ReportData(project_name="Test", model_3d_image=None)
+    config = ReportConfig(section_order=[], include_table_of_contents=False)
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    assert len(document.inline_shapes) == 0
+
+
 class TestLatexStr:
     def test_generic_formula(self):
         assert "C" in earthquake_formula

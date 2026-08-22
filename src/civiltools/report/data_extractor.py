@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,6 +108,9 @@ class ReportData:
     story_plan_images: dict[str, bytes] = field(default_factory=dict)
     area_load_images: dict[str, bytes] = field(default_factory=dict)
 
+    # ── Perspective 3D view of the whole model (title page) ───────────
+    model_3d_image: bytes | None = None
+
     # ── Model settings from JSON ──────────────────────────────────────
     model_settings: dict | None = None
 
@@ -161,6 +166,10 @@ def extract_report_data(
     # ── Project / story info ──────────────────────────────────────────
     _prog(2, "Reading project info…")
     _extract_project_info(etabs, building, data)
+
+    # ── Perspective 3D model view ─────────────────────────────────────
+    _prog(4, "Rendering 3D model view…")
+    _extract_model_3d_image(etabs, data)
 
     # ── Load combinations ─────────────────────────────────────────────
     _prog(8, "Reading load combinations…")
@@ -331,6 +340,34 @@ def _extract_model_settings(data: ReportData):
         "model_settings.json not found. Searched: %s",
         [str(c) for c in unique_candidates] or ["None"],
     )
+
+
+def _extract_model_3d_image(etabs, data: ReportData) -> None:
+    """Render a perspective 3D view of the model for the report title page.
+
+    Uses ``etabs.visualization.export_3d_view`` (etabs_api). Failures are
+    logged and swallowed so a missing/broken visualization module never
+    blocks report generation.
+    """
+    visualization = getattr(etabs, "visualization", None)
+    if visualization is None:
+        return
+    tmp_path: Path | None = None
+    try:
+        fd, name = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        tmp_path = Path(name)
+        visualization.export_3d_view(
+            output_path=str(tmp_path),
+            view_mode="perspective",
+            dpi=200,
+        )
+        data.model_3d_image = tmp_path.read_bytes()
+    except Exception as exc:
+        log.warning("Could not render 3D model view: %s", exc)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _extract_project_info(etabs, building, data: ReportData):
