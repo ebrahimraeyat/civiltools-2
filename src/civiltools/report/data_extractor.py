@@ -381,16 +381,32 @@ def _extract_project_info(etabs, building, data: ReportData):
         data.location = getattr(building, "city", "")
         data.total_height = getattr(building, "height", 0.0)
 
-    # Story names
+    # Preferred story order: bottom -> top from ETABS story API
     try:
-        story_table = etabs.database.read(
-            "Story Definitions", to_dataframe=True,
-            cols=["Name", "Height"],
+        sorted_story_levels = etabs.story.get_sorted_story_and_levels(
+            reverse=False,
+            include_base=False,
         )
-        if story_table is not None and not story_table.empty:
-            data.stories = story_table["Name"].tolist()
+        stories = [name for name, _ in sorted_story_levels if name]
+        if stories:
+            data.stories = stories
     except Exception:
         pass
+
+    # Story names
+    if not data.stories:
+        try:
+            story_table = etabs.database.read(
+                "Story Definitions", to_dataframe=True,
+                cols=["Name", "Height"],
+            )
+            if story_table is not None and not story_table.empty:
+                table = story_table.copy()
+                table["Height"] = pd.to_numeric(table["Height"], errors="coerce")
+                table = table.sort_values("Height", ascending=True, na_position="last")
+                data.stories = table["Name"].dropna().astype(str).tolist()
+        except Exception:
+            pass
 
     if not data.stories:
         try:

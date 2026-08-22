@@ -10,7 +10,12 @@ import pandas as pd
 from civiltools.commands.base import CommandResult
 from civiltools.commands.columns_100_30 import Columns10030Command
 from civiltools.report import refresh
-from civiltools.report.data_extractor import ReportData, _extract_drift, _extract_model_3d_image
+from civiltools.report.data_extractor import (
+    ReportData,
+    _extract_drift,
+    _extract_model_3d_image,
+    _extract_project_info,
+)
 from civiltools.report.report_config import ReportConfig
 from civiltools.report.report_generator import _resolve_section_sources
 
@@ -230,3 +235,60 @@ def test_explicit_drift_json_precedes_automatic_model_cache(tmp_path):
     _extract_drift(NoLiveEtabs(), None, data, explicit)
 
     assert data.drift_data.iloc[0, 0] == "Explicit"
+
+
+class _StorySorter:
+    @staticmethod
+    def get_sorted_story_and_levels(reverse=True, include_base=True, unit=None):
+        return [("Story1", 0.0), ("Story2", 3.0), ("Roof", 6.0)]
+
+
+class _SapModelProjectInfo:
+    @staticmethod
+    def GetModelFilename():
+        return "model.EDB"
+
+
+class _DatabaseStoryTable:
+    @staticmethod
+    def read(*args, **kwargs):
+        return pd.DataFrame(
+            {
+                "Name": ["Roof", "Story2", "Story1"],
+                "Height": [6.0, 3.0, 0.0],
+            }
+        )
+
+
+class _EtabsProjectInfo:
+    SapModel = _SapModelProjectInfo()
+    story = _StorySorter()
+    database = _DatabaseStoryTable()
+
+
+def test_extract_project_info_sorts_stories_bottom_to_top_from_story_api():
+    data = ReportData()
+
+    _extract_project_info(_EtabsProjectInfo(), None, data)
+
+    assert data.stories == ["Story1", "Story2", "Roof"]
+
+
+class _FailingStorySorter:
+    @staticmethod
+    def get_sorted_story_and_levels(reverse=True, include_base=True, unit=None):
+        raise RuntimeError("No story API")
+
+
+class _EtabsProjectInfoFallback:
+    SapModel = _SapModelProjectInfo()
+    story = _FailingStorySorter()
+    database = _DatabaseStoryTable()
+
+
+def test_extract_project_info_falls_back_to_height_sorted_story_table():
+    data = ReportData()
+
+    _extract_project_info(_EtabsProjectInfoFallback(), None, data)
+
+    assert data.stories == ["Story1", "Story2", "Roof"]
