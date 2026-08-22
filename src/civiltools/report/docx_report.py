@@ -280,6 +280,8 @@ def _latex_to_inline_text(latex: str) -> str:
     replacements = {
         r"\times": "×",
         r"\cdot": "×",
+        r"\max": "max",
+        r"\min": "min",
         r"\geq": "≥",
         r"\leq": "≤",
         r"\Rightarrow": "⇒",
@@ -361,7 +363,7 @@ def _build_earthquake_formula_rows(params: dict[str, Any], direction: str) -> li
     A = params.get("A", 0.3)
     I_ = params.get("I", 1.0)
     R = params.get(f"R{d}", params.get("R", 7.0))
-    T_emp = params.get(f"T{d}", 0.5)
+    T_emp = params.get(f"T{d}_exp", params.get(f"T{d}", 0.5))
     T_an = params.get(f"T{d}_an", 0.6)
     T_design = params.get(f"T{d}_design", T_emp)
     B1 = params.get(f"B1{d}", 2.5)

@@ -14,7 +14,13 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Cm, Inches
 
 from civiltools.report.data_extractor import ReportData
-from civiltools.report.docx_report import _add_image, _section_columns_100_30, create_docx_report
+from civiltools.report.docx_report import (
+    _add_image,
+    _build_earthquake_formula_rows,
+    _latex_to_inline_text,
+    _section_columns_100_30,
+    create_docx_report,
+)
 from civiltools.report.latex_str import (
     earthquake_c_with_values,
     earthquake_formula,
@@ -359,6 +365,47 @@ def test_area_load_section_skips_load_set_tables(tmp_path):
 
     document = Document(output)
     assert len(document.tables) == 0
+
+
+def test_earthquake_formula_uses_empirical_period_value_for_t_emp_row():
+    params = {
+        "A": 0.3,
+        "I": 1.0,
+        "Rx": 7.0,
+        "Tx": 1.2500,
+        "Tx_exp": 1.0000,
+        "Tx_an": 1.6000,
+        "Tx_design": 1.2500,
+        "B1x": 2.5,
+        "Nx": 1.0,
+        "Bx": 2.5,
+        "Kx": 1.0,
+        "Cx": 0.1071,
+        "alpha": 0.07,
+        "beta": 0.75,
+        "H": 10.0,
+        "soil_type": "III",
+        "T0": 0.15,
+        "Ts": 0.70,
+        "S": 1.75,
+        "S0": 1.75,
+        "risk_level": 3,
+    }
+
+    rows = _build_earthquake_formula_rows(params, "x")
+    empirical_row = rows[0]
+
+    assert empirical_row[0] == "Empirical period T_emp"
+    assert "1.0000" in empirical_row[2]
+    assert "1.2500" not in empirical_row[2]
+
+
+def test_design_period_formula_keeps_max_and_min_operators():
+    rendered = _latex_to_inline_text(
+        r"T = \max(0.5858,\;\min(1.0710,\;1.25 \times 0.5858))"
+    )
+
+    assert rendered == "T = max(0.5858, min(1.0710, 1.25 × 0.5858))"
 
 
 class TestLatexStr:
