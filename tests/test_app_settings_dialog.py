@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QListWidgetItem
 
 from civiltools.config import Settings
 from civiltools.gui.dialogs.app_settings_dialog import AppSettingsDialog, RtlTextDelegate
@@ -88,16 +87,16 @@ def test_settings_dialog_saves_bilingual_custom_project_fields(qtbot, tmp_path):
     dialog._engineer_en_edit.setText("Jane Doe")
     dialog._engineer_fa_edit.setText("جین دو")
 
-    item = QListWidgetItem("Contract No. | شماره قرارداد")
-    item.setData(
-        Qt.ItemDataRole.UserRole,
+    dialog._append_custom_field_row(
         {
             "key": "contract_no",
             "title_en": "Contract No.",
             "title_fa": "شماره قرارداد",
-        },
+        }
     )
-    dialog._custom_fields_list.addItem(item)
+    assert dialog._custom_fields_table.rowCount() == 1
+    assert dialog._custom_fields_table.item(0, 1).text() == "Contract No."
+    assert dialog._custom_fields_table.item(0, 2).text() == "شماره قرارداد"
     assert dialog._apply() is True
 
     report = Settings(path=tmp_path / "settings.json").get("report")
