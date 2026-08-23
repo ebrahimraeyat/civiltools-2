@@ -117,6 +117,15 @@ class ReportData:
     # ── Design-active combination names (from ETABS design module) ────
     design_combo_names: set | None = None
 
+    # ── Project/Company metadata (title page table + header) ─────────
+    client_name: str = ""
+    project_number: str = ""
+    custom_project_fields: dict[str, str] = field(default_factory=dict)
+    custom_project_field_labels: dict[str, dict[str, str]] = field(default_factory=dict)
+    company_name: str = ""
+    company_logo_image: bytes | None = None
+    engineer: str = ""
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Main extraction entry point
@@ -166,6 +175,7 @@ def extract_report_data(
     # ── Project / story info ──────────────────────────────────────────
     _prog(2, "Reading project info…")
     _extract_project_info(etabs, building, data)
+    _extract_report_metadata(config, data)
 
     # ── Perspective 3D model view ─────────────────────────────────────
     _prog(4, "Rendering 3D model view…")
@@ -342,6 +352,12 @@ def _extract_model_settings(data: ReportData):
     )
 
 
+def _pick_localized_value(lang: str, en_value: str, fa_value: str, legacy_value: str) -> str:
+    if lang == "fa":
+        return fa_value or en_value or legacy_value
+    return en_value or fa_value or legacy_value
+
+
 def _extract_model_3d_image(etabs, data: ReportData) -> None:
     """Render a perspective 3D view of the model for the report title page.
 
@@ -407,6 +423,55 @@ def _extract_project_info(etabs, building, data: ReportData):
                 data.stories = table["Name"].dropna().astype(str).tolist()
         except Exception:
             pass
+
+
+def _extract_report_metadata(config: ReportConfig | None, data: ReportData):
+    """Copy user-entered project/company metadata from config into ReportData."""
+    if config is None:
+        return
+    selected_language = config.language if config.language in {"fa", "en"} else "en"
+    project_name_override = _pick_localized_value(
+        selected_language,
+        config.project_name_override_en,
+        config.project_name_override_fa,
+        config.project_name_override,
+    )
+    if project_name_override:
+        data.project_name = project_name_override
+
+    data.client_name = _pick_localized_value(
+        selected_language,
+        config.client_name_en,
+        config.client_name_fa,
+        config.client_name,
+    )
+    data.project_number = config.project_number
+    data.custom_project_fields = dict(config.custom_project_field_values)
+    data.custom_project_field_labels = {
+        str(key): {
+            "en": str(labels.get("en", "") or ""),
+            "fa": str(labels.get("fa", "") or ""),
+        }
+        for key, labels in config.custom_project_field_labels.items()
+        if isinstance(labels, dict)
+    }
+    data.company_name = _pick_localized_value(
+        selected_language,
+        config.company_name_en,
+        config.company_name_fa,
+        config.company_name,
+    )
+    data.engineer = _pick_localized_value(
+        selected_language,
+        config.engineer_en,
+        config.engineer_fa,
+        config.engineer,
+    )
+    if config.company_logo_path:
+        try:
+            data.company_logo_image = Path(config.company_logo_path).read_bytes()
+        except OSError:
+            data.company_logo_image = None
 
     if not data.stories:
         try:

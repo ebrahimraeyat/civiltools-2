@@ -23,6 +23,13 @@ _STRINGS: dict[str, dict[str, str]] = {
 
     # ── Project info ──────────────────────────────────────────────────
     "PROJECT_INFO":           {"fa": "اطلاعات پروژه", "en": "Project Information"},
+    "CLIENT_NAME":            {"fa": "نام کارفرما", "en": "Client Name"},
+    "PROJECT_NAME":           {"fa": "نام پروژه", "en": "Project Name"},
+    "PROJECT_NUMBER":         {"fa": "شماره پروژه", "en": "Project Number"},
+    "COMPANY_INFO":           {"fa": "اطلاعات شرکت", "en": "Company Information"},
+    "COMPANY_NAME":           {"fa": "نام شرکت", "en": "Company Name"},
+    "COMPANY_LOGO":           {"fa": "لوگوی شرکت", "en": "Company Logo"},
+    "ENGINEER":               {"fa": "مهندس محاسب", "en": "Engineer"},
     "PROVINCE":               {"fa": "استان", "en": "Province"},
     "CITY":                   {"fa": "شهر", "en": "City"},
     "RISK_LEVEL":             {"fa": "خطرپذیری نسبی", "en": "Relative Risk Level"},

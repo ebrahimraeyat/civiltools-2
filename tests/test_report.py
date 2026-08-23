@@ -70,6 +70,47 @@ class TestReportConfig:
         assert restored.language == "en"
         assert restored.output_format == "pdf"
 
+    def test_serialization_round_trips_project_and_company_fields(self):
+        config = ReportConfig(
+            client_name="Acme Corp",
+            client_name_en="Acme Corp",
+            client_name_fa="اکمه",
+            project_number="P-123",
+            project_name_override="Tower A",
+            project_name_override_en="Tower A",
+            project_name_override_fa="برج آ",
+            custom_project_field_values={"Contract No.": "C-9"},
+            custom_project_field_labels={
+                "Contract No.": {"en": "Contract No.", "fa": "شماره قرارداد"}
+            },
+            company_name="Acme Engineering",
+            company_name_en="Acme Engineering",
+            company_name_fa="مهندسی اکمه",
+            company_logo_path="G:/logo.png",
+            engineer="Jane Doe",
+            engineer_en="Jane Doe",
+            engineer_fa="جین دو",
+        )
+        restored = ReportConfig.from_dict(config.to_dict())
+        assert restored.client_name == "Acme Corp"
+        assert restored.client_name_en == "Acme Corp"
+        assert restored.client_name_fa == "اکمه"
+        assert restored.project_number == "P-123"
+        assert restored.project_name_override == "Tower A"
+        assert restored.project_name_override_en == "Tower A"
+        assert restored.project_name_override_fa == "برج آ"
+        assert restored.custom_project_field_values == {"Contract No.": "C-9"}
+        assert restored.custom_project_field_labels == {
+            "Contract No.": {"en": "Contract No.", "fa": "شماره قرارداد"}
+        }
+        assert restored.company_name == "Acme Engineering"
+        assert restored.company_name_en == "Acme Engineering"
+        assert restored.company_name_fa == "مهندسی اکمه"
+        assert restored.company_logo_path == "G:/logo.png"
+        assert restored.engineer == "Jane Doe"
+        assert restored.engineer_en == "Jane Doe"
+        assert restored.engineer_fa == "جین دو"
+
     def test_save_load(self):
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
             path = Path(f.name)
@@ -345,7 +386,6 @@ def test_area_load_section_skips_load_set_tables(tmp_path):
         b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
     )
     data = ReportData(
-        project_name="Test",
         stories=["Story1"],
         area_load_images={"Story1": png_bytes},
         area_data={
@@ -406,6 +446,184 @@ def test_design_period_formula_keeps_max_and_min_operators():
     )
 
     assert rendered == "T = max(0.5858, min(1.0710, 1.25 × 0.5858))"
+
+
+def test_project_and_company_info_tables_render_expected_values(tmp_path):
+    output = tmp_path / "project-company-info.docx"
+    data = ReportData(
+        project_name="Tower A",
+        client_name="Acme Corp",
+        project_number="P-123",
+        custom_project_fields={"Contract No.": "C-9"},
+        company_name="Acme Engineering",
+        engineer="Jane Doe",
+    )
+    config = ReportConfig(section_order=[], include_table_of_contents=False)
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    cell_texts = [
+        [cell.text for cell in row.cells] for table in document.tables for row in table.rows
+    ]
+    assert [get_string("CLIENT_NAME", "fa"), "Acme Corp"] in cell_texts
+    assert [get_string("PROJECT_NAME", "fa"), "Tower A"] in cell_texts
+    assert [get_string("PROJECT_NUMBER", "fa"), "P-123"] in cell_texts
+    assert ["Contract No.", "C-9"] in cell_texts
+    assert [get_string("COMPANY_NAME", "fa"), "Acme Engineering"] in cell_texts
+    assert [get_string("ENGINEER", "fa"), "Jane Doe"] in cell_texts
+
+
+def test_custom_project_field_label_follows_report_language(tmp_path):
+    output_fa = tmp_path / "project-field-fa.docx"
+    output_en = tmp_path / "project-field-en.docx"
+    data = ReportData(
+        project_name="Tower A",
+        custom_project_fields={"contract_no": "C-9"},
+        custom_project_field_labels={
+            "contract_no": {"en": "Contract No.", "fa": "شماره قرارداد"}
+        },
+    )
+
+    create_docx_report(
+        data,
+        ReportConfig(language="fa", section_order=[], include_table_of_contents=False),
+        output_fa,
+    )
+    create_docx_report(
+        data,
+        ReportConfig(language="en", section_order=[], include_table_of_contents=False),
+        output_en,
+    )
+
+    fa_doc = Document(output_fa)
+    en_doc = Document(output_en)
+    fa_cells = [[cell.text for cell in row.cells] for table in fa_doc.tables for row in table.rows]
+    en_cells = [[cell.text for cell in row.cells] for table in en_doc.tables for row in table.rows]
+    assert ["شماره قرارداد", "C-9"] in fa_cells
+    assert ["Contract No.", "C-9"] in en_cells
+
+
+def test_fixed_metadata_values_follow_report_language(tmp_path):
+    output_fa = tmp_path / "fixed-meta-fa.docx"
+    output_en = tmp_path / "fixed-meta-en.docx"
+
+    data_fa = ReportData(project_name="fallback")
+    data_en = ReportData(project_name="fallback")
+    config_fa = ReportConfig(
+        language="fa",
+        section_order=[],
+        include_table_of_contents=False,
+        client_name_en="Client EN",
+        client_name_fa="کارفرما FA",
+        project_name_override_en="Project EN",
+        project_name_override_fa="پروژه FA",
+        project_number="P-123",
+        company_name_en="Company EN",
+        company_name_fa="شرکت FA",
+        engineer_en="Engineer EN",
+        engineer_fa="مهندس FA",
+    )
+    config_en = ReportConfig(
+        language="en",
+        section_order=[],
+        include_table_of_contents=False,
+        client_name_en="Client EN",
+        client_name_fa="کارفرما FA",
+        project_name_override_en="Project EN",
+        project_name_override_fa="پروژه FA",
+        project_number="P-123",
+        company_name_en="Company EN",
+        company_name_fa="شرکت FA",
+        engineer_en="Engineer EN",
+        engineer_fa="مهندس FA",
+    )
+
+    from civiltools.report.data_extractor import _extract_report_metadata
+
+    _extract_report_metadata(config_fa, data_fa)
+    _extract_report_metadata(config_en, data_en)
+    create_docx_report(data_fa, config_fa, output_fa)
+    create_docx_report(data_en, config_en, output_en)
+
+    fa_doc = Document(output_fa)
+    en_doc = Document(output_en)
+    fa_cells = [[cell.text for cell in row.cells] for table in fa_doc.tables for row in table.rows]
+    en_cells = [[cell.text for cell in row.cells] for table in en_doc.tables for row in table.rows]
+
+    assert [get_string("CLIENT_NAME", "fa"), "کارفرما FA"] in fa_cells
+    assert [get_string("PROJECT_NAME", "fa"), "پروژه FA"] in fa_cells
+    assert [get_string("COMPANY_NAME", "fa"), "شرکت FA"] in fa_cells
+    assert [get_string("ENGINEER", "fa"), "مهندس FA"] in fa_cells
+
+    assert [get_string("CLIENT_NAME", "en"), "Client EN"] in en_cells
+    assert [get_string("PROJECT_NAME", "en"), "Project EN"] in en_cells
+    assert [get_string("COMPANY_NAME", "en"), "Company EN"] in en_cells
+    assert [get_string("ENGINEER", "en"), "Engineer EN"] in en_cells
+
+
+def test_project_and_company_info_tables_skipped_when_empty(tmp_path):
+    output = tmp_path / "project-company-info-empty.docx"
+    data = ReportData()
+    config = ReportConfig(section_order=[], include_table_of_contents=False)
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    assert len(document.tables) == 0
+
+
+def test_company_logo_renders_below_company_table(tmp_path):
+    output = tmp_path / "company-logo.docx"
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    data = ReportData(project_name="Tower A", company_logo_image=png_bytes)
+    config = ReportConfig(section_order=[], include_table_of_contents=False)
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    assert len(document.inline_shapes) == 1
+    company_table = document.tables[-1]
+    assert get_string("COMPANY_LOGO", "fa") not in {
+        cell.text for row in company_table.rows for cell in row.cells
+    }
+    assert "w:drawing" not in company_table._element.xml
+    assert any("w:drawing" in paragraph._p.xml for paragraph in document.paragraphs)
+
+
+def test_running_header_populated_with_company_and_engineer(tmp_path):
+    output = tmp_path / "running-header.docx"
+    data = ReportData(
+        project_name="Tower A",
+        company_name="Acme Engineering",
+        engineer="Jane Doe",
+    )
+    config = ReportConfig(section_order=[], include_table_of_contents=False)
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    section = document.sections[0]
+    assert section.different_first_page_header_footer is True
+    header_text = section.header._element.xml
+    assert "Acme Engineering" in header_text
+    assert "Jane Doe" in header_text
+
+
+def test_running_header_untouched_when_no_company_info(tmp_path):
+    output = tmp_path / "running-header-empty.docx"
+    data = ReportData(project_name="Tower A")
+    config = ReportConfig(section_order=[], include_table_of_contents=False)
+
+    create_docx_report(data, config, output)
+
+    document = Document(output)
+    section = document.sections[0]
+    assert not section.header.tables
 
 
 class TestLatexStr:

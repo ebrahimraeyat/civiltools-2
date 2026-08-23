@@ -11,10 +11,16 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -27,6 +33,39 @@ from PySide6.QtWidgets import (
 )
 
 from civiltools.config import Settings, default_report_preferences
+
+
+def _normalize_custom_field_entry(raw_field, index: int) -> dict[str, str] | None:
+    if isinstance(raw_field, str):
+        text = raw_field.strip()
+        if not text:
+            return None
+        return {"key": text, "title_en": text, "title_fa": text}
+    if not isinstance(raw_field, dict):
+        return None
+
+    title_en = str(raw_field.get("title_en", raw_field.get("en", "")) or "").strip()
+    title_fa = str(raw_field.get("title_fa", raw_field.get("fa", "")) or "").strip()
+    key = str(raw_field.get("key") or "").strip()
+
+    if not title_en and title_fa:
+        title_en = title_fa
+    if not title_fa and title_en:
+        title_fa = title_en
+    if not title_en and not title_fa:
+        return None
+    if not key:
+        key = title_en or title_fa or f"custom_field_{index + 1}"
+
+    return {"key": key, "title_en": title_en, "title_fa": title_fa}
+
+
+def _custom_field_display_text(field: dict[str, str]) -> str:
+    title_en = str(field.get("title_en", "")).strip()
+    title_fa = str(field.get("title_fa", "")).strip()
+    if title_en and title_fa and title_en != title_fa:
+        return f"{title_en} | {title_fa}"
+    return title_en or title_fa
 
 
 class RtlTextDelegate(QStyledItemDelegate):
@@ -104,6 +143,50 @@ class AppSettingsDialog(QDialog):
         form.addRow("", self._fallback_check)
         layout.addWidget(options)
 
+        company_group = QGroupBox("Company Information")
+        company_form = QFormLayout(company_group)
+        self._company_name_en_edit = QLineEdit()
+        company_form.addRow("Company name (EN):", self._company_name_en_edit)
+        self._company_name_fa_edit = QLineEdit()
+        company_form.addRow("Company name (FA):", self._company_name_fa_edit)
+
+        logo_row = QHBoxLayout()
+        self._company_logo_edit = QLineEdit()
+        self._company_logo_edit.setReadOnly(True)
+        logo_browse_button = QPushButton("Browse…")
+        logo_browse_button.clicked.connect(self._browse_company_logo)
+        logo_row.addWidget(self._company_logo_edit, 1)
+        logo_row.addWidget(logo_browse_button)
+        company_form.addRow("Company logo:", logo_row)
+
+        self._engineer_en_edit = QLineEdit()
+        company_form.addRow("Engineer (EN):", self._engineer_en_edit)
+        self._engineer_fa_edit = QLineEdit()
+        company_form.addRow("Engineer (FA):", self._engineer_fa_edit)
+
+        # Backward-compatible aliases used by older tests/callers.
+        self._company_name_edit = self._company_name_en_edit
+        self._engineer_edit = self._engineer_en_edit
+        layout.addWidget(company_group)
+
+        custom_fields_group = QGroupBox("Custom Project Fields")
+        custom_fields_layout = QVBoxLayout(custom_fields_group)
+        custom_fields_layout.addWidget(
+            QLabel("Extra fields shown in the report's Project Information table.")
+        )
+        self._custom_fields_list = QListWidget()
+        custom_fields_layout.addWidget(self._custom_fields_list)
+        custom_fields_buttons = QHBoxLayout()
+        add_field_button = QPushButton("Add…")
+        add_field_button.clicked.connect(self._add_custom_field)
+        remove_field_button = QPushButton("Remove Selected")
+        remove_field_button.clicked.connect(self._remove_custom_field)
+        custom_fields_buttons.addWidget(add_field_button)
+        custom_fields_buttons.addWidget(remove_field_button)
+        custom_fields_buttons.addStretch()
+        custom_fields_layout.addLayout(custom_fields_buttons)
+        layout.addWidget(custom_fields_group)
+
         layout.addWidget(QLabel("Drag rows to set report order. Double-click titles to edit."))
         self._sections = QTreeWidget()
         self._sections.setColumnCount(4)
@@ -137,6 +220,21 @@ class AppSettingsDialog(QDialog):
         self._workers_spin.setValue(report.get("workers", 4))
         self._toc_check.setChecked(report.get("include_table_of_contents", True))
         self._fallback_check.setChecked(report.get("fallback_to_etabs_if_missing", True))
+        company_name_legacy = str(report.get("company_name", "") or "")
+        self._company_name_en_edit.setText(report.get("company_name_en", "") or company_name_legacy)
+        self._company_name_fa_edit.setText(report.get("company_name_fa", "") or company_name_legacy)
+        self._company_logo_edit.setText(report.get("company_logo_path", ""))
+        engineer_legacy = str(report.get("engineer", "") or "")
+        self._engineer_en_edit.setText(report.get("engineer_en", "") or engineer_legacy)
+        self._engineer_fa_edit.setText(report.get("engineer_fa", "") or engineer_legacy)
+        self._custom_fields_list.clear()
+        for index, raw_field in enumerate(report.get("custom_project_fields", [])):
+            field = _normalize_custom_field_entry(raw_field, index)
+            if not field:
+                continue
+            item = QListWidgetItem(_custom_field_display_text(field))
+            item.setData(Qt.ItemDataRole.UserRole, field)
+            self._custom_fields_list.addItem(item)
         self._sections.clear()
         for section in report.get("sections", []):
             item = QTreeWidgetItem(
@@ -169,6 +267,53 @@ class AppSettingsDialog(QDialog):
         if index >= 0:
             combo.setCurrentIndex(index)
 
+    def _browse_company_logo(self) -> None:
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Company Logo",
+            self._company_logo_edit.text() or "",
+            "Image Files (*.png *.jpg *.jpeg *.bmp)",
+        )
+        if selected:
+            self._company_logo_edit.setText(selected)
+
+    def _add_custom_field(self) -> None:
+        title_en, ok = QInputDialog.getText(self, "Add Custom Field", "English label:")
+        if not ok:
+            return
+        title_fa, ok = QInputDialog.getText(self, "Add Custom Field", "Persian label:")
+        if not ok:
+            return
+
+        title_en = title_en.strip()
+        title_fa = title_fa.strip()
+        if not title_en and not title_fa:
+            return
+        if not title_en:
+            title_en = title_fa
+        if not title_fa:
+            title_fa = title_en
+
+        field = {
+            "key": title_en,
+            "title_en": title_en,
+            "title_fa": title_fa,
+        }
+        existing_keys = {
+            (self._custom_fields_list.item(i).data(Qt.ItemDataRole.UserRole) or {}).get("key", "")
+            for i in range(self._custom_fields_list.count())
+        }
+        if field["key"] in existing_keys:
+            QMessageBox.warning(self, "Duplicate Field", "This field label already exists.")
+            return
+        item = QListWidgetItem(_custom_field_display_text(field))
+        item.setData(Qt.ItemDataRole.UserRole, field)
+        self._custom_fields_list.addItem(item)
+
+    def _remove_custom_field(self) -> None:
+        for item in self._custom_fields_list.selectedItems():
+            self._custom_fields_list.takeItem(self._custom_fields_list.row(item))
+
     def _report_values(self) -> dict | None:
         sections = []
         for index in range(self._sections.topLevelItemCount()):
@@ -191,11 +336,37 @@ class AppSettingsDialog(QDialog):
                     "read_from_etabs": item.checkState(3) == Qt.CheckState.Checked,
                 }
             )
+        custom_project_fields: list[dict[str, str]] = []
+        seen_custom_keys: set[str] = set()
+        for index in range(self._custom_fields_list.count()):
+            item = self._custom_fields_list.item(index)
+            field = _normalize_custom_field_entry(item.data(Qt.ItemDataRole.UserRole), index)
+            if field is None:
+                field = _normalize_custom_field_entry(item.text(), index)
+            if field is None or field["key"] in seen_custom_keys:
+                continue
+            seen_custom_keys.add(field["key"])
+            custom_project_fields.append(field)
+
         return {
             "language": self._settings.get("report", {}).get("language", "en"),
             "workers": self._workers_spin.value(),
             "include_table_of_contents": self._toc_check.isChecked(),
             "fallback_to_etabs_if_missing": self._fallback_check.isChecked(),
+            "company_name_en": self._company_name_en_edit.text().strip(),
+            "company_name_fa": self._company_name_fa_edit.text().strip(),
+            "company_name": (
+                self._company_name_en_edit.text().strip()
+                or self._company_name_fa_edit.text().strip()
+            ),
+            "company_logo_path": self._company_logo_edit.text().strip(),
+            "engineer_en": self._engineer_en_edit.text().strip(),
+            "engineer_fa": self._engineer_fa_edit.text().strip(),
+            "engineer": (
+                self._engineer_en_edit.text().strip()
+                or self._engineer_fa_edit.text().strip()
+            ),
+            "custom_project_fields": custom_project_fields,
             "sections": sections,
         }
 

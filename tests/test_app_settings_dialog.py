@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QListWidgetItem
 
 from civiltools.config import Settings
 from civiltools.gui.dialogs.app_settings_dialog import AppSettingsDialog, RtlTextDelegate
@@ -75,3 +76,37 @@ def test_help_menu_contains_application_settings(qtbot, tmp_path):
     assert len(settings_actions) == 1
     assert settings_actions[0].shortcut().toString() == "Ctrl+,"
     assert settings_actions[0].menu() is None
+
+
+def test_settings_dialog_saves_bilingual_custom_project_fields(qtbot, tmp_path):
+    settings = Settings(path=tmp_path / "settings.json")
+    dialog = AppSettingsDialog(settings)
+    qtbot.addWidget(dialog)
+
+    dialog._company_name_en_edit.setText("Acme Co")
+    dialog._company_name_fa_edit.setText("اکمه")
+    dialog._engineer_en_edit.setText("Jane Doe")
+    dialog._engineer_fa_edit.setText("جین دو")
+
+    item = QListWidgetItem("Contract No. | شماره قرارداد")
+    item.setData(
+        Qt.ItemDataRole.UserRole,
+        {
+            "key": "contract_no",
+            "title_en": "Contract No.",
+            "title_fa": "شماره قرارداد",
+        },
+    )
+    dialog._custom_fields_list.addItem(item)
+    assert dialog._apply() is True
+
+    report = Settings(path=tmp_path / "settings.json").get("report")
+    assert report["company_name_en"] == "Acme Co"
+    assert report["company_name_fa"] == "اکمه"
+    assert report["engineer_en"] == "Jane Doe"
+    assert report["engineer_fa"] == "جین دو"
+    assert report["custom_project_fields"][-1] == {
+        "key": "contract_no",
+        "title_en": "Contract No.",
+        "title_fa": "شماره قرارداد",
+    }

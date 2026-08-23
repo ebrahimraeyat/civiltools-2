@@ -88,6 +88,14 @@ def _default_settings() -> dict:
             "include_table_of_contents": True,
             "fallback_to_etabs_if_missing": True,
             "sections": _default_report_sections(),
+            "company_name": "",
+            "company_name_en": "",
+            "company_name_fa": "",
+            "company_logo_path": "",
+            "engineer": "",
+            "engineer_en": "",
+            "engineer_fa": "",
+            "custom_project_fields": [],
         },
     }
 
@@ -95,6 +103,35 @@ def _default_settings() -> dict:
 def default_report_preferences() -> dict:
     """Return a fresh copy of the application-wide report defaults."""
     return copy.deepcopy(_default_settings()["report"])
+
+
+def _normalize_custom_field_entry(raw_field, index: int) -> dict[str, str] | None:
+    if isinstance(raw_field, str):
+        text = raw_field.strip()
+        if not text:
+            return None
+        return {"key": text, "title_en": text, "title_fa": text}
+    if not isinstance(raw_field, dict):
+        return None
+
+    title_en = str(raw_field.get("title_en", raw_field.get("en", "")) or "").strip()
+    title_fa = str(raw_field.get("title_fa", raw_field.get("fa", "")) or "").strip()
+    key = str(raw_field.get("key") or "").strip()
+
+    if not title_en and title_fa:
+        title_en = title_fa
+    if not title_fa and title_en:
+        title_fa = title_en
+    if not title_en and not title_fa:
+        return None
+    if not key:
+        key = title_en or title_fa or f"custom_field_{index + 1}"
+
+    return {
+        "key": key,
+        "title_en": title_en,
+        "title_fa": title_fa,
+    }
 
 
 def _normalize_report(raw_report) -> dict:
@@ -113,6 +150,43 @@ def _normalize_report(raw_report) -> dict:
     normalized["fallback_to_etabs_if_missing"] = bool(
         normalized["fallback_to_etabs_if_missing"]
     )
+    company_name_legacy = str(normalized.get("company_name") or "")
+    company_name_en = str(normalized.get("company_name_en") or "")
+    company_name_fa = str(normalized.get("company_name_fa") or "")
+    if not company_name_en and company_name_legacy:
+        company_name_en = company_name_legacy
+    if not company_name_fa and company_name_legacy:
+        company_name_fa = company_name_legacy
+    normalized["company_name_en"] = company_name_en
+    normalized["company_name_fa"] = company_name_fa
+    normalized["company_name"] = company_name_en or company_name_fa
+
+    normalized["company_logo_path"] = str(normalized.get("company_logo_path") or "")
+    engineer_legacy = str(normalized.get("engineer") or "")
+    engineer_en = str(normalized.get("engineer_en") or "")
+    engineer_fa = str(normalized.get("engineer_fa") or "")
+    if not engineer_en and engineer_legacy:
+        engineer_en = engineer_legacy
+    if not engineer_fa and engineer_legacy:
+        engineer_fa = engineer_legacy
+    normalized["engineer_en"] = engineer_en
+    normalized["engineer_fa"] = engineer_fa
+    normalized["engineer"] = engineer_en or engineer_fa
+
+    raw_custom_fields = normalized.get("custom_project_fields", [])
+    custom_fields: list[dict[str, str]] = []
+    seen_custom_keys: set[str] = set()
+    if isinstance(raw_custom_fields, list):
+        for index, raw_field in enumerate(raw_custom_fields):
+            entry = _normalize_custom_field_entry(raw_field, index)
+            if not entry:
+                continue
+            key = entry["key"]
+            if key in seen_custom_keys:
+                continue
+            seen_custom_keys.add(key)
+            custom_fields.append(entry)
+    normalized["custom_project_fields"] = custom_fields
 
     default_sections = {section["key"]: section for section in defaults["sections"]}
     sections = []

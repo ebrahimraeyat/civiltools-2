@@ -162,3 +162,43 @@ def test_report_dialog_keeps_global_choices_and_persists_model_paths(qtbot, tmp_
     assert ModelReportSources.load_for_model(model_path).section_json_paths == {
         "drift": str(source_file)
     }
+
+
+def test_report_dialog_build_config_includes_bilingual_custom_field_labels(qtbot, tmp_path):
+    model_path = tmp_path / "building.EDB"
+    settings = Settings(path=tmp_path / "settings.json")
+    report = settings.get("report")
+    report["company_name_en"] = "Company EN"
+    report["company_name_fa"] = "شرکت FA"
+    report["engineer_en"] = "Engineer EN"
+    report["engineer_fa"] = "مهندس FA"
+    report["custom_project_fields"] = [
+        {
+            "key": "contract_no",
+            "title_en": "Contract No.",
+            "title_fa": "شماره قرارداد",
+        }
+    ]
+    settings.update({"report": report})
+
+    dialog = ReportDialog(_Etabs(str(model_path)), settings=settings)
+    qtbot.addWidget(dialog)
+    dialog._client_name_en_edit.setText("Client EN")
+    dialog._client_name_fa_edit.setText("کارفرما FA")
+    dialog._project_name_en_edit.setText("Project EN")
+    dialog._project_name_fa_edit.setText("پروژه FA")
+    dialog._custom_field_edits["contract_no"].setText("C-9")
+
+    config = dialog._build_config()
+    assert config.client_name_en == "Client EN"
+    assert config.client_name_fa == "کارفرما FA"
+    assert config.project_name_override_en == "Project EN"
+    assert config.project_name_override_fa == "پروژه FA"
+    assert config.custom_project_field_values == {"contract_no": "C-9"}
+    assert config.custom_project_field_labels == {
+        "contract_no": {"en": "Contract No.", "fa": "شماره قرارداد"}
+    }
+    assert config.company_name_en == "Company EN"
+    assert config.company_name_fa == "شرکت FA"
+    assert config.engineer_en == "Engineer EN"
+    assert config.engineer_fa == "مهندس FA"

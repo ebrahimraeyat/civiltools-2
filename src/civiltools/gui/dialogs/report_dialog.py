@@ -19,10 +19,13 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QFileDialog,
+    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QGridLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -55,6 +58,43 @@ _SECTION_FILE_KEYS = {
     "joint_shear": {"joint_shear"},
     "columns_100_30": {"columns_100_30"},
 }
+
+
+def _normalize_custom_field_entry(raw_field, index: int) -> dict[str, str] | None:
+    if isinstance(raw_field, str):
+        text = raw_field.strip()
+        if not text:
+            return None
+        return {"key": text, "title_en": text, "title_fa": text}
+    if not isinstance(raw_field, dict):
+        return None
+
+    title_en = str(raw_field.get("title_en", raw_field.get("en", "")) or "").strip()
+    title_fa = str(raw_field.get("title_fa", raw_field.get("fa", "")) or "").strip()
+    key = str(raw_field.get("key") or "").strip()
+
+    if not title_en and title_fa:
+        title_en = title_fa
+    if not title_fa and title_en:
+        title_fa = title_en
+    if not title_en and not title_fa:
+        return None
+    if not key:
+        key = title_en or title_fa or f"custom_field_{index + 1}"
+
+    return {"key": key, "title_en": title_en, "title_fa": title_fa}
+
+
+def _custom_field_display_label(field: dict[str, str], language: str) -> str:
+    title_en = str(field.get("title_en", "")).strip()
+    title_fa = str(field.get("title_fa", "")).strip()
+    if language == "fa":
+        return title_fa or title_en
+    if language == "en":
+        return title_en or title_fa
+    if title_en and title_fa and title_en != title_fa:
+        return f"{title_fa} / {title_en}"
+    return title_en or title_fa
 
 
 def validate_table_json(path: str | Path, section_key: str) -> str | None:
@@ -131,6 +171,16 @@ class ReportDialog(QDialog):
         )
         self._section_json_paths = dict(self._model_sources.section_json_paths)
         self._report_preferences = self._settings.get("report", {})
+        self._saved_config = self._load_saved_config()
+        self._custom_field_edits: dict[str, QLineEdit] = {}
+        self._custom_field_defs = [
+            field
+            for index, raw_field in enumerate(
+                self._report_preferences.get("custom_project_fields", [])
+            )
+            for field in [_normalize_custom_field_entry(raw_field, index)]
+            if field is not None
+        ]
 
         # Try to get building from parent main window
         if self._building is None and parent is not None:
@@ -167,6 +217,65 @@ class ReportDialog(QDialog):
         browse_btn.clicked.connect(self._browse_dir)
         dir_lay.addWidget(browse_btn)
         layout.addWidget(dir_group)
+
+        # ── Project information (per-report) ─────────────────────────
+        project_group = QGroupBox("Project Information")
+        project_layout = QVBoxLayout(project_group)
+        language_grid = QGridLayout()
+        language_grid.addWidget(QLabel("Field"), 0, 0)
+        language_grid.addWidget(QLabel("English"), 0, 1)
+        language_grid.addWidget(QLabel("Persian"), 0, 2)
+        default_project_name = self._model_path.stem if self._model_path else ""
+        saved_project_name_legacy = self._saved_config.project_name_override if self._saved_config else ""
+        saved_project_name_en = (
+            self._saved_config.project_name_override_en if self._saved_config else ""
+        )
+        saved_project_name_fa = (
+            self._saved_config.project_name_override_fa if self._saved_config else ""
+        )
+        self._project_name_en_edit = QLineEdit(saved_project_name_en or saved_project_name_legacy)
+        self._project_name_fa_edit = QLineEdit(saved_project_name_fa or saved_project_name_legacy or default_project_name)
+        language_grid.addWidget(QLabel("Project name"), 1, 0)
+        language_grid.addWidget(self._project_name_en_edit, 1, 1)
+        language_grid.addWidget(self._project_name_fa_edit, 1, 2)
+
+        saved_client_legacy = self._saved_config.client_name if self._saved_config else ""
+        saved_client_en = self._saved_config.client_name_en if self._saved_config else ""
+        saved_client_fa = self._saved_config.client_name_fa if self._saved_config else ""
+        self._client_name_en_edit = QLineEdit(saved_client_en or saved_client_legacy)
+        self._client_name_fa_edit = QLineEdit(saved_client_fa or saved_client_legacy)
+        language_grid.addWidget(QLabel("Client name"), 2, 0)
+        language_grid.addWidget(self._client_name_en_edit, 2, 1)
+        language_grid.addWidget(self._client_name_fa_edit, 2, 2)
+        language_grid.setColumnStretch(1, 1)
+        language_grid.setColumnStretch(2, 1)
+        project_layout.addLayout(language_grid)
+
+        # Backward-compatible aliases used by older tests/callers.
+        self._project_name_edit = self._project_name_en_edit
+        self._client_name_edit = self._client_name_en_edit
+
+        project_form = QFormLayout()
+        project_layout.addLayout(project_form)
+        self._project_number_edit = QLineEdit(
+            self._saved_config.project_number if self._saved_config else ""
+        )
+        project_form.addRow("Project number:", self._project_number_edit)
+        saved_custom_values = (
+            self._saved_config.custom_project_field_values if self._saved_config else {}
+        )
+        language = self._report_preferences.get("language", "en")
+        for field in self._custom_field_defs:
+            key = field["key"]
+            value = saved_custom_values.get(key)
+            if value is None:
+                value = saved_custom_values.get(field["title_en"])
+            if value is None:
+                value = saved_custom_values.get(field["title_fa"], "")
+            edit = QLineEdit(value)
+            self._custom_field_edits[key] = edit
+            project_form.addRow(f"{_custom_field_display_label(field, language)}:", edit)
+        layout.addWidget(project_group)
 
         # TOC check
         self._toc_check = QCheckBox("Table of Contents")
@@ -255,6 +364,11 @@ class ReportDialog(QDialog):
         """Build config from UI and launch the report worker."""
         config = self._build_config()
         self._persist_model_sources()
+        if self._model_path is not None:
+            try:
+                config.save(ReportConfig.default_config_path(self._model_path))
+            except OSError:
+                pass
 
         # Get building if not already provided
         if self._building is None:
@@ -328,6 +442,17 @@ class ReportDialog(QDialog):
         except Exception:
             return None
         return Path(model_file) if model_file else None
+
+    def _load_saved_config(self) -> ReportConfig | None:
+        if self._model_path is None:
+            return None
+        path = ReportConfig.default_config_path(self._model_path)
+        if not path.is_file():
+            return None
+        try:
+            return ReportConfig.load(path)
+        except (OSError, ValueError, KeyError):
+            return None
 
     def _populate_sections(self) -> None:
         self._updating_sources = True
@@ -510,6 +635,56 @@ class ReportDialog(QDialog):
             },
             fallback_to_etabs_if_missing=self._fallback_check.isChecked(),
             include_table_of_contents=self._toc_check.isChecked(),
+            client_name=(
+                self._client_name_en_edit.text().strip()
+                or self._client_name_fa_edit.text().strip()
+            ),
+            client_name_en=self._client_name_en_edit.text().strip(),
+            client_name_fa=self._client_name_fa_edit.text().strip(),
+            project_number=self._project_number_edit.text().strip(),
+            project_name_override=(
+                self._project_name_en_edit.text().strip()
+                or self._project_name_fa_edit.text().strip()
+            ),
+            project_name_override_en=self._project_name_en_edit.text().strip(),
+            project_name_override_fa=self._project_name_fa_edit.text().strip(),
+            custom_project_field_values={
+                label: edit.text().strip() for label, edit in self._custom_field_edits.items()
+            },
+            custom_project_field_labels={
+                field["key"]: {
+                    "en": field["title_en"],
+                    "fa": field["title_fa"],
+                }
+                for field in self._custom_field_defs
+            },
+            company_name=(
+                self._report_preferences.get("company_name_en", "")
+                or self._report_preferences.get("company_name_fa", "")
+                or self._report_preferences.get("company_name", "")
+            ),
+            company_name_en=(
+                self._report_preferences.get("company_name_en", "")
+                or self._report_preferences.get("company_name", "")
+            ),
+            company_name_fa=(
+                self._report_preferences.get("company_name_fa", "")
+                or self._report_preferences.get("company_name", "")
+            ),
+            company_logo_path=self._report_preferences.get("company_logo_path", ""),
+            engineer=(
+                self._report_preferences.get("engineer_en", "")
+                or self._report_preferences.get("engineer_fa", "")
+                or self._report_preferences.get("engineer", "")
+            ),
+            engineer_en=(
+                self._report_preferences.get("engineer_en", "")
+                or self._report_preferences.get("engineer", "")
+            ),
+            engineer_fa=(
+                self._report_preferences.get("engineer_fa", "")
+                or self._report_preferences.get("engineer", "")
+            ),
         )
 
     def _persist_model_sources(self) -> None:

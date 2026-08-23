@@ -103,6 +103,26 @@ class ReportConfig:
     # App-level preference: show only design-active load combinations
     filter_active_combinations: bool = True
 
+    # ── Project info (per-report) ───────────────────────────────────
+    client_name: str = ""
+    client_name_en: str = ""
+    client_name_fa: str = ""
+    project_number: str = ""
+    project_name_override: str = ""
+    project_name_override_en: str = ""
+    project_name_override_fa: str = ""
+    custom_project_field_values: dict[str, str] = field(default_factory=dict)
+    custom_project_field_labels: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    # ── Company info (global, copied in from Settings at build time) ─
+    company_name: str = ""
+    company_name_en: str = ""
+    company_name_fa: str = ""
+    company_logo_path: str = ""
+    engineer: str = ""
+    engineer_en: str = ""
+    engineer_fa: str = ""
+
     # ── Properties ────────────────────────────────────────────────────
 
     @property

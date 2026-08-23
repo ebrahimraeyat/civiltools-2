@@ -22,6 +22,10 @@ def test_first_run_creates_complete_report_preferences(tmp_path):
     assert 1 <= report["workers"] <= 16
     assert report["include_table_of_contents"] is True
     assert report["language"] == "en"
+    assert report["company_name_en"] == ""
+    assert report["company_name_fa"] == ""
+    assert report["engineer_en"] == ""
+    assert report["engineer_fa"] == ""
 
 
 def test_legacy_settings_migrate_once_and_preserve_section_preferences(tmp_path):
@@ -96,3 +100,51 @@ def test_batch_update_persists_report_preferences_once(tmp_path, monkeypatch):
     assert restored.get("report")["sections"][0]["title_fa"] == "عنوان جدید"
     assert restored.get("report")["workers"] == 8
     assert restored.get("dark_theme") is True
+
+
+def test_custom_project_fields_normalize_to_bilingual_records(tmp_path):
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "report": {
+                    "custom_project_fields": [
+                        "Contract No.",
+                        {"key": "site", "title_en": "Site", "title_fa": "محل پروژه"},
+                        {"en": "Engineer Ref", "fa": "مرجع مهندس"},
+                    ]
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    report = Settings(path=settings_path).get("report")
+    assert report["custom_project_fields"] == [
+        {"key": "Contract No.", "title_en": "Contract No.", "title_fa": "Contract No."},
+        {"key": "site", "title_en": "Site", "title_fa": "محل پروژه"},
+        {"key": "Engineer Ref", "title_en": "Engineer Ref", "title_fa": "مرجع مهندس"},
+    ]
+
+
+def test_legacy_company_engineer_values_fill_bilingual_keys(tmp_path):
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "report": {
+                    "company_name": "Legacy Co",
+                    "engineer": "Legacy Engineer",
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    report = Settings(path=settings_path).get("report")
+    assert report["company_name_en"] == "Legacy Co"
+    assert report["company_name_fa"] == "Legacy Co"
+    assert report["engineer_en"] == "Legacy Engineer"
+    assert report["engineer_fa"] == "Legacy Engineer"

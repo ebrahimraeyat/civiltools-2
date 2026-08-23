@@ -136,6 +136,92 @@ def _add_kv_table(doc: Document, rows: list[tuple[str, str]]):
     doc.add_paragraph()
 
 
+def _custom_project_field_label(data: ReportData, field_key: str, lang: str) -> str:
+    labels = data.custom_project_field_labels.get(field_key, {})
+    return (
+        labels.get(lang)
+        or labels.get("en")
+        or labels.get("fa")
+        or field_key
+    )
+
+
+def _add_project_company_info_tables(doc: Document, data: ReportData, lang: str) -> None:
+    """Title-page tables listing project and company metadata, if any is set."""
+    project_rows: list[tuple[str, str]] = []
+    if data.client_name:
+        project_rows.append((get_string("CLIENT_NAME", lang), data.client_name))
+    if data.project_name:
+        project_rows.append((get_string("PROJECT_NAME", lang), data.project_name))
+    if data.project_number:
+        project_rows.append((get_string("PROJECT_NUMBER", lang), data.project_number))
+    for field_key, value in data.custom_project_fields.items():
+        if value:
+            label = _custom_project_field_label(data, field_key, lang)
+            project_rows.append((label, value))
+
+    has_company_info = bool(data.company_name or data.company_logo_image or data.engineer)
+    if not project_rows and not has_company_info:
+        return
+
+    if project_rows:
+        doc.add_heading(get_string("PROJECT_INFO", lang), level=2)
+        _add_kv_table(doc, project_rows)
+
+    if has_company_info:
+        doc.add_heading(get_string("COMPANY_INFO", lang), level=2)
+        company_rows = []
+        if data.company_name:
+            company_rows.append((get_string("COMPANY_NAME", lang), data.company_name))
+        if data.engineer:
+            company_rows.append((get_string("ENGINEER", lang), data.engineer))
+        if company_rows:
+            table = doc.add_table(rows=len(company_rows), cols=2)
+            table.style = "Light Shading Accent 1"
+            for row_idx, (key, val) in enumerate(company_rows):
+                table.cell(row_idx, 0).text = key
+                table.cell(row_idx, 1).text = str(val)
+        if data.company_logo_image:
+            logo_paragraph = doc.add_paragraph()
+            logo_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            logo_paragraph.add_run().add_picture(
+                io.BytesIO(data.company_logo_image), height=Inches(0.6)
+            )
+        doc.add_paragraph()
+
+
+def _populate_running_header(doc: Document, data: ReportData, lang: str) -> None:
+    """Logo+company (left) / engineer (right) header on every page but the title page."""
+    section = doc.sections[0]
+    section.different_first_page_header_footer = True
+    if not (data.company_name or data.company_logo_image or data.engineer):
+        return
+
+    header = section.header
+    header.is_linked_to_previous = False
+    content_width = Inches(_content_width_inches(doc))
+    table = header.add_table(rows=1, cols=2, width=content_width)
+    table.columns[0].width = int(content_width * 0.65)
+    table.columns[1].width = int(content_width * 0.35)
+    left_cell, right_cell = table.rows[0].cells
+
+    left_paragraph = left_cell.paragraphs[0]
+    if data.company_logo_image:
+        left_paragraph.add_run().add_picture(
+            io.BytesIO(data.company_logo_image), height=Inches(0.35)
+        )
+    if data.company_name:
+        run = left_paragraph.add_run(
+            f"  {data.company_name}" if data.company_logo_image else data.company_name
+        )
+        run.bold = True
+
+    if data.engineer:
+        right_paragraph = right_cell.paragraphs[0]
+        right_paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        right_paragraph.add_run(f"{get_string('ENGINEER', lang)}: {data.engineer}")
+
+
 def _add_data_table(doc: Document, headers: list[str], rows: list[list]):
     """Generic data table with bold header row."""
     table = doc.add_table(rows=1 + len(rows), cols=len(headers))
@@ -1204,6 +1290,7 @@ def create_docx_report(
 
     doc = _create_styled_doc(config)
     _apply_page_layout(doc, config)
+    _populate_running_header(doc, data, lang)
 
     # ── Title page ────────────────────────────────────────────────────
     title = data.project_name or "Structural Report"
@@ -1226,6 +1313,8 @@ def create_docx_report(
         pic_paragraph.add_run().add_picture(
             io.BytesIO(data.model_3d_image), width=Inches(5.5)
         )
+
+    _add_project_company_info_tables(doc, data, lang)
 
     p3 = doc.add_paragraph()
     p3.alignment = WD_ALIGN_PARAGRAPH.CENTER
