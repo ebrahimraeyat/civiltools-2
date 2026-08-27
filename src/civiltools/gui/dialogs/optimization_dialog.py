@@ -638,7 +638,7 @@ class OptimizationDialog(QDialog):
         self.run_chart_layout = QVBoxLayout(self.run_chart_widget)
         self.run_chart_figure = None
         self.run_chart_canvas = None
-        self.run_chart_placeholder = QLabel("No evaluations yet — score trend will appear here.")
+        self.run_chart_placeholder = QLabel("No evaluations yet — Price trend will appear here.")
         self.run_chart_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.run_chart_placeholder.setWordWrap(True)
         self.run_chart_layout.addWidget(self.run_chart_placeholder)
@@ -682,15 +682,15 @@ class OptimizationDialog(QDialog):
 
         self.run_chart_figure = Figure(figsize=(4.2, 3.2), dpi=100)
         ax = self.run_chart_figure.add_subplot(111)
-        scores = [record["score"] for record in self._history_rows]
-        xs = list(range(1, len(scores) + 1))
+        Prices = [record["Price"] for record in self._history_rows]
+        xs = list(range(1, len(Prices) + 1))
         colors = ["#2e7d32" if record["feasible"] else "#d32f2f" for record in self._history_rows]
-        ax.scatter(xs, scores, c=colors, s=50, alpha=0.8)
-        if len(scores) > 1:
-            ax.plot(xs, scores, color="#1e88e5", linewidth=1.2, alpha=0.7)
-        ax.set_title("Score trend")
+        ax.scatter(xs, Prices, c=colors, s=50, alpha=0.8)
+        if len(Prices) > 1:
+            ax.plot(xs, Prices, color="#1e88e5", linewidth=1.2, alpha=0.7)
+        ax.set_title("Price trend")
         ax.set_xlabel("Evaluation")
-        ax.set_ylabel("Score")
+        ax.set_ylabel("Price")
         ax.grid(True, alpha=0.25)
         self.run_chart_figure.tight_layout()
         self.run_chart_canvas = FigureCanvas(self.run_chart_figure)
@@ -706,7 +706,7 @@ class OptimizationDialog(QDialog):
             self.best_so_far_layout.removeRow(0)
         cost = record.get("material_cost")
         summary = (
-            f"Score {record['score']:.3f} — rebar {record['rebar_quantity']:.1f} kg, "
+            f"Price {record['Price']:.3f} — rebar {record['rebar_quantity']:.1f} kg, "
             f"concrete {record['concrete_quantity']:.2f} m3"
         )
         if cost is not None:
@@ -724,7 +724,7 @@ class OptimizationDialog(QDialog):
     def _on_evaluation(self, record: dict[str, Any]) -> None:
         if not self._control_columns:
             self._control_columns = list(record.get("controls", {}).keys())
-            headers = ["#", "Score", "Feasible", "Rebar (kg)", "Concrete (m3)", "Cost"]
+            headers = ["#", "Price", "Feasible", "Rebar (kg)", "Concrete (m3)", "Cost"]
             headers += [self._control_label(name) for name in self._control_columns]
             self.run_history_table.setColumnCount(len(headers))
             self.run_history_table.setHorizontalHeaderLabels(headers)
@@ -733,7 +733,7 @@ class OptimizationDialog(QDialog):
         row = self.run_history_table.rowCount()
         self.run_history_table.insertRow(row)
         self.run_history_table.setItem(row, 0, QTableWidgetItem(str(row + 1)))
-        self.run_history_table.setItem(row, 1, QTableWidgetItem(f"{record['score']:.3f}"))
+        self.run_history_table.setItem(row, 1, QTableWidgetItem(f"{record['Price']:.3f}"))
         feasible_item = QTableWidgetItem("Yes" if record["feasible"] else "No")
         feasible_item.setBackground(QColor("#c8e6c9" if record["feasible"] else "#ffcdd2"))
         self.run_history_table.setItem(row, 2, feasible_item)
@@ -761,11 +761,11 @@ class OptimizationDialog(QDialog):
         total_eval = int(getattr(self, "run_total_evaluations", max(1, current_eval)))
         self.progress_bar.setValue(min(self.progress_bar.maximum(), current_eval))
         self.run_status_label.setText(
-            f"Evaluation {current_eval} / {total_eval} — score {record['score']:.3f}"
+            f"Evaluation {current_eval} / {total_eval} — Price {record['Price']:.3f}"
         )
 
         is_new_best = self._best_feasible_record is None or (
-            record["score"] < self._best_feasible_record["score"]
+            record["Price"] < self._best_feasible_record["Price"]
         )
         if record["feasible"] and is_new_best:
             self._best_feasible_record = record
@@ -827,7 +827,7 @@ class OptimizationDialog(QDialog):
         best_record = result.best_record.as_dict()
         cost = best_record.get("material_cost")
         summary = (
-            f"Best score {best_record['score']:.3f} — "
+            f"Best Price {best_record['Price']:.3f} — "
             f"{'FEASIBLE' if best_record['feasible'] else 'NOT FEASIBLE'} — "
             f"rebar {best_record['rebar_quantity']:.1f} kg, "
             f"concrete {best_record['concrete_quantity']:.2f} m3"
@@ -839,7 +839,7 @@ class OptimizationDialog(QDialog):
         rows = []
         for record in self._history_rows:
             row: dict[str, Any] = {
-                "Score": record["score"],
+                "Price": record["Price"],
                 "Feasible": record["feasible"],
                 "Rebar (kg)": record["rebar_quantity"],
                 "Concrete (m3)": record["concrete_quantity"],
