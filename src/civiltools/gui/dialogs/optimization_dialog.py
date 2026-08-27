@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -39,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from civiltools.building.optimization_builder import (
+    build_optimization_objects,
     dgbm_available,
     generate_catalog_for_run_config,
 )
@@ -162,13 +164,15 @@ class OptimizationDialog(QDialog):
         self.tabs.addTab(self._build_algorithm_tab(), "Algorithm")
         self.run_tab = self._build_run_tab()
         self.tabs.addTab(self.run_tab, "Run")
+        self.results_tab = self._build_results_tab()
+        self.tabs.addTab(self.results_tab, "Results")
 
         footer = QHBoxLayout()
         footer.addStretch(1)
         self.run_button = QPushButton("Run")
         self.run_button.clicked.connect(self._on_run_clicked)
         self.close_button = QPushButton("Close")
-        self.close_button.clicked.connect(self.reject)
+        self.close_button.clicked.connect(self._on_close_clicked)
         footer.addWidget(self.run_button)
         footer.addWidget(self.close_button)
         layout.addLayout(footer)
@@ -728,6 +732,136 @@ class OptimizationDialog(QDialog):
         self.run_status_label.setText("Finished.")
         self.run_button.setEnabled(True)
         self.cancel_run_button.setEnabled(False)
+        self._populate_results_tab(result)
+        self.tabs.setCurrentWidget(self.results_tab)
+
+    # ── Results tab ───────────────────────────────────────────
+
+    def _build_results_tab(self) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        self.results_summary_label = QLabel("No results yet — run the optimization first.")
+        layout.addWidget(self.results_summary_label)
+        self.results_table_layout = QVBoxLayout()
+        layout.addLayout(self.results_table_layout, 1)
+
+        buttons = QHBoxLayout()
+        self.apply_best_button = QPushButton("Apply Best && Verify")
+        self.apply_best_button.setEnabled(False)
+        self.apply_best_button.clicked.connect(self._on_apply_best)
+        self.save_as_button = QPushButton("Save As New Model")
+        self.save_as_button.setEnabled(False)
+        self.save_as_button.clicked.connect(self._on_save_as_new_model)
+        buttons.addWidget(self.apply_best_button)
+        buttons.addWidget(self.save_as_button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        return widget
+
+    def _populate_results_tab(self, result: Any) -> None:
+        import pandas as pd
+
+        from civiltools.gui.result_widget import ResultWidget
+
+        best_record = result.best_record.as_dict()
+        cost = best_record.get("material_cost")
+        summary = (
+            f"Best score {best_record['score']:.3f} — "
+            f"{'FEASIBLE' if best_record['feasible'] else 'NOT FEASIBLE'} — "
+            f"rebar {best_record['rebar_quantity']:.1f} kg, "
+            f"concrete {best_record['concrete_quantity']:.2f} m3"
+        )
+        if cost is not None:
+            summary += f", cost {cost:.2f}"
+        self.results_summary_label.setText(summary)
+
+        rows = []
+        for record in self._history_rows:
+            row: dict[str, Any] = {
+                "Score": record["score"],
+                "Feasible": record["feasible"],
+                "Rebar (kg)": record["rebar_quantity"],
+                "Concrete (m3)": record["concrete_quantity"],
+                "Cost": record.get("material_cost"),
+            }
+            for name, control in record.get("controls", {}).items():
+                row[f"{self._control_label(name)} ratio"] = control.get("ratio")
+            rows.append(row)
+        self._history_df = pd.DataFrame(rows)
+
+        while self.results_table_layout.count():
+            item = self.results_table_layout.takeAt(0)
+            table_widget = item.widget()
+            if table_widget is not None:
+                table_widget.deleteLater()
+        self.results_table_layout.addWidget(
+            ResultWidget(
+                self._history_df,
+                title="Evaluation History",
+                summary=summary,
+                ok=bool(best_record["feasible"]),
+                parent=self.results_tab,
+            )
+        )
+
+        self.apply_best_button.setEnabled(True)
+        self.save_as_button.setEnabled(True)
+
+    def _on_apply_best(self) -> None:
+        if self._optimization_result is None:
+            return
+        try:
+            with BusyDialog("Applying Best Design…", parent=self):
+                _, evaluator, _, _, _ = build_optimization_objects(self.run_config, self._etabs)
+                evaluation = evaluator(self._optimization_result.best_design)
+        except Exception as exc:
+            QMessageBox.critical(self, "Optimization", f"Could not verify best design: {exc}")
+            return
+        passed = all(control.result.passed for control in evaluation.controls.values())
+        if passed:
+            QMessageBox.information(
+                self, "Optimization", "Best design applied and verified — all controls passed."
+            )
+        else:
+            QMessageBox.warning(
+                self,
+                "Optimization",
+                "Best design applied, but one or more controls failed. Check the model.",
+            )
+
+    def _on_save_as_new_model(self) -> None:
+        name, ok = QInputDialog.getText(
+            self, "Save As New Model", "New model name:", text="optimized"
+        )
+        if not ok or not name.strip():
+            return
+        try:
+            with BusyDialog("Saving Model…", parent=self):
+                _, new_path = self._etabs.save_in_folder_and_add_name(
+                    folder_name="optimization_results", name=name.strip(),
+                )
+        except Exception as exc:
+            QMessageBox.critical(self, "Optimization", f"Could not save model: {exc}")
+            return
+        QMessageBox.information(self, "Optimization", f"Saved: {new_path}")
+
+    def _on_close_clicked(self) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            QMessageBox.warning(
+                self, "Optimization", "Cancel the running optimization before closing."
+            )
+            return
+        if self._optimization_result is not None and getattr(self, "_history_df", None) is not None:
+            best_record = self._optimization_result.best_record.as_dict()
+            self.result = CommandResult(
+                title="Concrete Optimization",
+                dataframe=self._history_df,
+                summary=self.results_summary_label.text(),
+                ok=bool(best_record["feasible"]),
+            )
+            self.accept()
+        else:
+            self.reject()
 
     # ── populate from run_config ──────────────────────────────────────
 
