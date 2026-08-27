@@ -320,7 +320,7 @@ class OptimizationDialog(QDialog):
     def _on_generate_catalog(self) -> None:
         beam_names = self._selected_beam_names()
         column_names = self._selected_column_names()
-        if not beam_names and not column_names:
+        if not self.use_all_members_cb.isChecked() and not beam_names and not column_names:
             QMessageBox.warning(self, "Optimization", "Select at least one beam or column first.")
             return
         run_config = self._collect_run_config()
