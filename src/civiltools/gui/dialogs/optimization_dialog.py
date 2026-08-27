@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -47,6 +49,7 @@ from civiltools.commands.optimization_settings import (
     save_optimization_settings,
 )
 from civiltools.gui.busy_dialog import BusyDialog
+from civiltools.gui.dialogs.optimization_worker import OptimizationWorker
 
 # Selectable stacked-column checks (``rebar_slop`` has its own opt-in checkbox,
 # ``local_axes`` is always enforced by the library and not user-selectable).
@@ -96,6 +99,11 @@ class OptimizationDialog(QDialog):
         self.result: CommandResult | None = None
         self._model_path = self._get_model_path()
         self.run_config = self._load_run_config()
+        self.worker: OptimizationWorker | None = None
+        self._history_rows: list[dict[str, Any]] = []
+        self._control_columns: list[str] = []
+        self._best_feasible_record: dict[str, Any] | None = None
+        self._optimization_result: Any = None
 
         self.setWindowTitle("Concrete Optimization")
         self.setMinimumSize(950, 700)
@@ -152,6 +160,8 @@ class OptimizationDialog(QDialog):
         self.tabs.addTab(self._build_detailing_cost_tab(), "Detailing && Cost")
         self.tabs.addTab(self._build_controls_tab(), "Controls && Constraints")
         self.tabs.addTab(self._build_algorithm_tab(), "Algorithm")
+        self.run_tab = self._build_run_tab()
+        self.tabs.addTab(self.run_tab, "Run")
 
         footer = QHBoxLayout()
         footer.addStretch(1)
@@ -585,6 +595,140 @@ class OptimizationDialog(QDialog):
     def _on_algorithm_changed(self) -> None:
         self.dgbm_box.setVisible(self.algorithm_combo.currentData() == "DGBM")
 
+    # ── Run tab (live progress dashboard) ─────────────────────────────
+
+    def _build_run_tab(self) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+
+        top = QHBoxLayout()
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 1)
+        self.run_status_label = QLabel("Not started.")
+        top.addWidget(self.progress_bar, 1)
+        top.addWidget(self.run_status_label)
+        layout.addLayout(top)
+
+        splitter = QSplitter(Qt.Orientation.Vertical)
+
+        self.run_history_table = QTableWidget(0, 0)
+        self.run_history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        splitter.addWidget(self.run_history_table)
+
+        best_box = QGroupBox("Best Feasible Design So Far")
+        self.best_so_far_layout = QFormLayout(best_box)
+        splitter.addWidget(best_box)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        layout.addWidget(splitter, 1)
+        self._clear_best_so_far()
+
+        bottom = QHBoxLayout()
+        bottom.addStretch(1)
+        self.cancel_run_button = QPushButton("Cancel")
+        self.cancel_run_button.setEnabled(False)
+        self.cancel_run_button.clicked.connect(self._on_cancel_run)
+        bottom.addWidget(self.cancel_run_button)
+        layout.addLayout(bottom)
+        return widget
+
+    @staticmethod
+    def _control_label(name: str) -> str:
+        return name.replace("_", " ").title()
+
+    def _clear_best_so_far(self) -> None:
+        while self.best_so_far_layout.rowCount() > 0:
+            self.best_so_far_layout.removeRow(0)
+        self.best_so_far_layout.addRow(QLabel("No feasible design found yet."))
+
+    def _update_best_so_far(self, record: dict[str, Any]) -> None:
+        while self.best_so_far_layout.rowCount() > 0:
+            self.best_so_far_layout.removeRow(0)
+        cost = record.get("material_cost")
+        summary = (
+            f"Score {record['score']:.3f} — rebar {record['rebar_quantity']:.1f} kg, "
+            f"concrete {record['concrete_quantity']:.2f} m3"
+        )
+        if cost is not None:
+            summary += f", cost {cost:.2f}"
+        self.best_so_far_layout.addRow(QLabel(summary))
+        for name, control in record.get("controls", {}).items():
+            ratio = control.get("ratio")
+            passed = control.get("passed", False)
+            text = f"{ratio * 100:.0f}%" if ratio is not None else "-"
+            label = QLabel(text)
+            color = "#2e7d32" if passed else "#c62828"
+            label.setStyleSheet(f"color: {color}; font-weight: bold;")
+            self.best_so_far_layout.addRow(self._control_label(name), label)
+
+    def _on_evaluation(self, record: dict[str, Any]) -> None:
+        if not self._control_columns:
+            self._control_columns = list(record.get("controls", {}).keys())
+            headers = ["#", "Score", "Feasible", "Rebar (kg)", "Concrete (m3)", "Cost"]
+            headers += [self._control_label(name) for name in self._control_columns]
+            self.run_history_table.setColumnCount(len(headers))
+            self.run_history_table.setHorizontalHeaderLabels(headers)
+
+        self._history_rows.append(record)
+        row = self.run_history_table.rowCount()
+        self.run_history_table.insertRow(row)
+        self.run_history_table.setItem(row, 0, QTableWidgetItem(str(row + 1)))
+        self.run_history_table.setItem(row, 1, QTableWidgetItem(f"{record['score']:.3f}"))
+        feasible_item = QTableWidgetItem("Yes" if record["feasible"] else "No")
+        feasible_item.setBackground(QColor("#c8e6c9" if record["feasible"] else "#ffcdd2"))
+        self.run_history_table.setItem(row, 2, feasible_item)
+        self.run_history_table.setItem(row, 3, QTableWidgetItem(f"{record['rebar_quantity']:.1f}"))
+        self.run_history_table.setItem(
+            row, 4, QTableWidgetItem(f"{record['concrete_quantity']:.2f}")
+        )
+        cost = record.get("material_cost")
+        self.run_history_table.setItem(
+            row, 5, QTableWidgetItem(f"{cost:.2f}" if cost is not None else "-")
+        )
+        for offset, name in enumerate(self._control_columns):
+            control = record.get("controls", {}).get(name, {})
+            ratio = control.get("ratio")
+            passed = control.get("passed", False)
+            text = f"{ratio * 100:.0f}%" if ratio is not None else "-"
+            item = QTableWidgetItem(text)
+            item.setBackground(QColor("#c8e6c9" if passed else "#ffcdd2"))
+            self.run_history_table.setItem(row, 6 + offset, item)
+        self.run_history_table.resizeColumnsToContents()
+        self.run_history_table.scrollToBottom()
+
+        self.progress_bar.setValue(min(self.progress_bar.maximum(), row + 1))
+        self.run_status_label.setText(f"Evaluation {row + 1} — score {record['score']:.3f}")
+
+        is_new_best = self._best_feasible_record is None or (
+            record["score"] < self._best_feasible_record["score"]
+        )
+        if record["feasible"] and is_new_best:
+            self._best_feasible_record = record
+            self._update_best_so_far(record)
+
+    def _on_cancel_run(self) -> None:
+        if self.worker is not None:
+            self.worker.cancel()
+            self.run_status_label.setText("Cancelling…")
+            self.cancel_run_button.setEnabled(False)
+
+    def _on_run_failed(self, message: str) -> None:
+        self.run_status_label.setText("Failed.")
+        self.run_button.setEnabled(True)
+        self.cancel_run_button.setEnabled(False)
+        QMessageBox.critical(self, "Optimization", f"Optimization run failed:\n{message}")
+
+    def _on_run_cancelled(self) -> None:
+        self.run_status_label.setText("Cancelled.")
+        self.run_button.setEnabled(True)
+        self.cancel_run_button.setEnabled(False)
+
+    def _on_run_finished(self, result: Any) -> None:
+        self._optimization_result = result
+        self.run_status_label.setText("Finished.")
+        self.run_button.setEnabled(True)
+        self.cancel_run_button.setEnabled(False)
+
     # ── populate from run_config ──────────────────────────────────────
 
     def _populate_from_run_config(self) -> None:
@@ -840,4 +984,35 @@ class OptimizationDialog(QDialog):
         self._start_run(rc)
 
     def _start_run(self, run_config: OptimizationRunConfig) -> None:
-        raise NotImplementedError("Wired in the Run-worker phase")
+        self._history_rows = []
+        self._control_columns = []
+        self._best_feasible_record = None
+        self._optimization_result = None
+        self.run_history_table.setRowCount(0)
+        self.run_history_table.setColumnCount(0)
+        self._clear_best_so_far()
+
+        population = int(run_config.algorithm.get("population_size", 20))
+        iterations = int(run_config.algorithm.get("max_iterations", 50))
+        self.progress_bar.setRange(0, max(1, population * iterations))
+        self.progress_bar.setValue(0)
+        self.run_status_label.setText("Running…")
+        self.run_button.setEnabled(False)
+        self.cancel_run_button.setEnabled(True)
+        self.tabs.setCurrentWidget(self.run_tab)
+
+        self.worker = OptimizationWorker(run_config, self._etabs, parent=self)
+        self.worker.evaluation.connect(self._on_evaluation)
+        self.worker.finished_ok.connect(self._on_run_finished)
+        self.worker.failed.connect(self._on_run_failed)
+        self.worker.cancelled.connect(self._on_run_cancelled)
+        self.worker.start()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if self.worker is not None and self.worker.isRunning():
+            QMessageBox.warning(
+                self, "Optimization", "Cancel the running optimization before closing."
+            )
+            event.ignore()
+            return
+        super().closeEvent(event)
