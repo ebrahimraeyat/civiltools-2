@@ -44,3 +44,10 @@ def test_load_returns_defaults_when_file_missing(tmp_path, monkeypatch):
     monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
     loaded = load_optimization_settings()
     assert loaded == default_settings()
+
+
+def test_dimension_step_display_uses_cm_without_decimals():
+    from civiltools.gui.dialogs.optimization_dialog import _format_dimension_step_cm
+
+    assert _format_dimension_step_cm(50.0) == 5
+    assert _format_dimension_step_cm(75.0) == 8

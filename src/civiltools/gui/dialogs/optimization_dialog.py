@@ -39,6 +39,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+try:
+    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
+    from matplotlib.figure import Figure
+except Exception:  # pragma: no cover - optional visual dependency
+    FigureCanvas = None
+    Figure = None
+
 from civiltools.building.optimization_builder import (
     build_optimization_objects,
     dgbm_available,
@@ -64,6 +71,13 @@ STACKED_COLUMN_CHECK_CHOICES = (
     "rebar_number",
     "material",
 )
+
+
+def _format_dimension_step_cm(value_mm: float) -> int:
+    """Display a section step in whole centimeters without decimals."""
+    if value_mm <= 0:
+        return 0
+    return max(1, int(round(value_mm / 10.0)))
 
 
 def _fill_checked_list(
@@ -253,9 +267,9 @@ class OptimizationDialog(QDialog):
         ):
             row = QHBoxLayout()
             enabled_cb = QCheckBox("Vary")
-            step_box = QDoubleSpinBox()
-            step_box.setRange(1.0, 1000.0)
-            step_box.setSuffix(" mm/step")
+            step_box = QSpinBox()
+            step_box.setRange(1, 1000)
+            step_box.setSuffix(" cm")
             levels_box = QSpinBox()
             levels_box.setRange(1, 10)
             levels_box.setPrefix("levels: ")
@@ -608,23 +622,34 @@ class OptimizationDialog(QDialog):
         top = QHBoxLayout()
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 1)
+        self.progress_bar.setFormat("%v / %m")
         self.run_status_label = QLabel("Not started.")
         top.addWidget(self.progress_bar, 1)
         top.addWidget(self.run_status_label)
         layout.addLayout(top)
 
-        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
 
         self.run_history_table = QTableWidget(0, 0)
         self.run_history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         splitter.addWidget(self.run_history_table)
 
+        self.run_chart_widget = QWidget()
+        self.run_chart_layout = QVBoxLayout(self.run_chart_widget)
+        self.run_chart_figure = None
+        self.run_chart_canvas = None
+        self.run_chart_placeholder = QLabel("No evaluations yet — score trend will appear here.")
+        self.run_chart_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.run_chart_placeholder.setWordWrap(True)
+        self.run_chart_layout.addWidget(self.run_chart_placeholder)
+        splitter.addWidget(self.run_chart_widget)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        layout.addWidget(splitter, 1)
+
         best_box = QGroupBox("Best Feasible Design So Far")
         self.best_so_far_layout = QFormLayout(best_box)
-        splitter.addWidget(best_box)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 1)
-        layout.addWidget(splitter, 1)
+        layout.addWidget(best_box)
         self._clear_best_so_far()
 
         bottom = QHBoxLayout()
@@ -639,6 +664,37 @@ class OptimizationDialog(QDialog):
     @staticmethod
     def _control_label(name: str) -> str:
         return name.replace("_", " ").title()
+
+    def _refresh_run_chart(self) -> None:
+        while self.run_chart_layout.count():
+            item = self.run_chart_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        if not self._history_rows:
+            self.run_chart_layout.addWidget(self.run_chart_placeholder)
+            return
+
+        if FigureCanvas is None or Figure is None:
+            self.run_chart_layout.addWidget(self.run_chart_placeholder)
+            return
+
+        self.run_chart_figure = Figure(figsize=(4.2, 3.2), dpi=100)
+        ax = self.run_chart_figure.add_subplot(111)
+        scores = [record["score"] for record in self._history_rows]
+        xs = list(range(1, len(scores) + 1))
+        colors = ["#2e7d32" if record["feasible"] else "#d32f2f" for record in self._history_rows]
+        ax.scatter(xs, scores, c=colors, s=50, alpha=0.8)
+        if len(scores) > 1:
+            ax.plot(xs, scores, color="#1e88e5", linewidth=1.2, alpha=0.7)
+        ax.set_title("Score trend")
+        ax.set_xlabel("Evaluation")
+        ax.set_ylabel("Score")
+        ax.grid(True, alpha=0.25)
+        self.run_chart_figure.tight_layout()
+        self.run_chart_canvas = FigureCanvas(self.run_chart_figure)
+        self.run_chart_layout.addWidget(self.run_chart_canvas)
 
     def _clear_best_so_far(self) -> None:
         while self.best_so_far_layout.rowCount() > 0:
@@ -699,9 +755,14 @@ class OptimizationDialog(QDialog):
             self.run_history_table.setItem(row, 6 + offset, item)
         self.run_history_table.resizeColumnsToContents()
         self.run_history_table.scrollToBottom()
+        self._refresh_run_chart()
 
-        self.progress_bar.setValue(min(self.progress_bar.maximum(), row + 1))
-        self.run_status_label.setText(f"Evaluation {row + 1} — score {record['score']:.3f}")
+        current_eval = row + 1
+        total_eval = int(getattr(self, "run_total_evaluations", max(1, current_eval)))
+        self.progress_bar.setValue(min(self.progress_bar.maximum(), current_eval))
+        self.run_status_label.setText(
+            f"Evaluation {current_eval} / {total_eval} — score {record['score']:.3f}"
+        )
 
         is_new_best = self._best_feasible_record is None or (
             record["score"] < self._best_feasible_record["score"]
@@ -874,7 +935,7 @@ class OptimizationDialog(QDialog):
         for key, widgets in self.step_tolerance_widgets.items():
             entry = rc.catalog.get(key, {})
             widgets["enabled"].setChecked(bool(entry.get("enabled", True)))
-            widgets["step"].setValue(float(entry.get("step", 50.0)))
+            widgets["step"].setValue(_format_dimension_step_cm(float(entry.get("step", 50.0))))
             widgets["levels"].setValue(int(entry.get("levels", 1)))
         for key, widgets in self.catalog_tolerance_widgets.items():
             entry = rc.catalog.get(key, {})
@@ -1001,7 +1062,7 @@ class OptimizationDialog(QDialog):
         for key, widgets in self.step_tolerance_widgets.items():
             catalog[key] = {
                 "enabled": widgets["enabled"].isChecked(),
-                "step": widgets["step"].value(),
+                "step": float(widgets["step"].value()) * 10.0,
                 "levels": widgets["levels"].value(),
             }
         for key, widgets in self.catalog_tolerance_widgets.items():
@@ -1128,9 +1189,10 @@ class OptimizationDialog(QDialog):
 
         population = int(run_config.algorithm.get("population_size", 20))
         iterations = int(run_config.algorithm.get("max_iterations", 50))
-        self.progress_bar.setRange(0, max(1, population * iterations))
+        self.run_total_evaluations = max(1, population * iterations)
+        self.progress_bar.setRange(0, self.run_total_evaluations)
         self.progress_bar.setValue(0)
-        self.run_status_label.setText("Running…")
+        self.run_status_label.setText(f"Running… 0 / {self.run_total_evaluations}")
         self.run_button.setEnabled(False)
         self.cancel_run_button.setEnabled(True)
         self.tabs.setCurrentWidget(self.run_tab)
