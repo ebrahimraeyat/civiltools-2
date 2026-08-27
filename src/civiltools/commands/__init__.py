@@ -53,6 +53,7 @@ from civiltools.commands import (  # noqa: E402, F401
     tools_commands,
     backups,
     extract_rebars,
+    optimization,
     slab_rebar_plan,
     zip_files,
     # ── Shear Wall ──────────────────────────────────────────────
