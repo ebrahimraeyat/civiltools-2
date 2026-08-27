@@ -1,0 +1,46 @@
+"""Tests for the shared (all-models) Concrete Optimization default settings."""
+
+from __future__ import annotations
+
+import json
+
+from civiltools.commands.optimization_settings import (
+    default_settings,
+    load_optimization_settings,
+    save_optimization_settings,
+)
+
+
+def test_default_settings_shape():
+    settings = default_settings()
+    assert set(settings) == {
+        "catalog", "detailing", "cost", "controls", "geometric", "algorithm",
+    }
+    assert settings["algorithm"]["algorithm"] == "SOS"
+    assert settings["controls"]["column_pmm_enabled"] is True
+
+
+def test_save_and_load_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
+    settings = default_settings()
+    settings["algorithm"]["population_size"] = 99
+    save_optimization_settings(settings)
+    loaded = load_optimization_settings()
+    assert loaded["algorithm"]["population_size"] == 99
+
+
+def test_load_merges_missing_keys_with_defaults(tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
+    (tmp_path / "optimization_settings.json").write_text(
+        json.dumps({"algorithm": {"population_size": 5}}), encoding="utf-8"
+    )
+    loaded = load_optimization_settings()
+    assert loaded["algorithm"]["population_size"] == 5
+    assert loaded["algorithm"]["max_iterations"] == 50
+    assert "catalog" in loaded
+
+
+def test_load_returns_defaults_when_file_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
+    loaded = load_optimization_settings()
+    assert loaded == default_settings()
