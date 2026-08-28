@@ -16,7 +16,7 @@ def test_default_settings_shape():
     assert set(settings) == {
         "catalog", "detailing", "cost", "controls", "geometric", "algorithm",
     }
-    assert settings["algorithm"]["algorithm"] == "SOS"
+    assert settings["algorithm"]["algorithm"] == "DGBM"
     assert settings["controls"]["column_pmm_enabled"] is True
 
 
@@ -36,7 +36,7 @@ def test_load_merges_missing_keys_with_defaults(tmp_path, monkeypatch):
     )
     loaded = load_optimization_settings()
     assert loaded["algorithm"]["population_size"] == 5
-    assert loaded["algorithm"]["max_iterations"] == 50
+    assert loaded["algorithm"]["max_iterations"] == 8
     assert "catalog" in loaded
 
 

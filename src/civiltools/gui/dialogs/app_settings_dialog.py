@@ -11,10 +11,11 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -24,16 +25,22 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QStyledItemDelegate,
-    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from civiltools.building.optimization_builder import dgbm_available
+from civiltools.commands.optimization_settings import (
+    load_optimization_settings,
+    save_optimization_settings,
+)
 from civiltools.config import Settings, default_report_preferences
+from civiltools.gui.dialogs.optimization_dialog import _format_dimension_step_cm
 
 
 def _normalize_custom_field_entry(raw_field, index: int) -> dict[str, str] | None:
@@ -88,6 +95,7 @@ class AppSettingsDialog(QDialog):
         self._tabs = QTabWidget()
         self._tabs.addTab(self._build_general_tab(), "General")
         self._tabs.addTab(self._build_report_tab(), "Report")
+        self._tabs.addTab(self._build_optimization_tab(), "Optimization")
         layout.addWidget(self._tabs)
 
         self._buttons = QDialogButtonBox(
@@ -118,6 +126,111 @@ class AppSettingsDialog(QDialog):
         layout.addWidget(appearance_group)
         layout.addStretch()
         return tab
+
+    def _build_optimization_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.addWidget(
+            QLabel(
+                "Shared defaults every new Concrete Optimization run starts from — "
+                "configure once here instead of per model."
+            )
+        )
+
+        algorithm_box = QGroupBox("Algorithm")
+        form = QFormLayout(algorithm_box)
+        self._opt_algorithm_combo = QComboBox()
+        self._opt_algorithm_combo.addItem("SOS (Symbiotic Organisms Search)", "SOS")
+        self._opt_algorithm_combo.addItem("DGBM (ML-assisted screening)", "DGBM")
+        if not dgbm_available():
+            self._opt_algorithm_combo.model().item(1).setEnabled(False)
+        self._opt_algorithm_combo.currentIndexChanged.connect(self._on_opt_algorithm_changed)
+        form.addRow("Algorithm", self._opt_algorithm_combo)
+
+        self._opt_population_spin = QSpinBox()
+        self._opt_population_spin.setRange(2, 500)
+        form.addRow("Population size", self._opt_population_spin)
+        self._opt_max_iterations_spin = QSpinBox()
+        self._opt_max_iterations_spin.setRange(1, 2000)
+        form.addRow("Max iterations", self._opt_max_iterations_spin)
+
+        self._opt_seed_check = QCheckBox("Fixed seed")
+        self._opt_seed_spin = QSpinBox()
+        self._opt_seed_spin.setRange(0, 2**31 - 1)
+        seed_row = QHBoxLayout()
+        seed_row.addWidget(self._opt_seed_check)
+        seed_row.addWidget(self._opt_seed_spin)
+        seed_row_widget = QWidget()
+        seed_row_widget.setLayout(seed_row)
+        form.addRow("Seed", seed_row_widget)
+
+        self._opt_patience_check = QCheckBox("Stop early after N iterations without improvement")
+        self._opt_patience_spin = QSpinBox()
+        self._opt_patience_spin.setRange(1, 2000)
+        patience_row = QHBoxLayout()
+        patience_row.addWidget(self._opt_patience_check)
+        patience_row.addWidget(self._opt_patience_spin)
+        patience_row_widget = QWidget()
+        patience_row_widget.setLayout(patience_row)
+        form.addRow("Patience", patience_row_widget)
+        layout.addWidget(algorithm_box)
+
+        self._opt_dgbm_box = QGroupBox("DGBM Settings")
+        dgbm_form = QFormLayout(self._opt_dgbm_box)
+        self._opt_dgbm_warmup_spin = QSpinBox()
+        self._opt_dgbm_warmup_spin.setRange(0, 100)
+        dgbm_form.addRow("Warmup iterations", self._opt_dgbm_warmup_spin)
+        self._opt_dgbm_min_samples_spin = QSpinBox()
+        self._opt_dgbm_min_samples_spin.setRange(2, 1000)
+        dgbm_form.addRow("Minimum samples", self._opt_dgbm_min_samples_spin)
+        self._opt_dgbm_retrain_interval_spin = QSpinBox()
+        self._opt_dgbm_retrain_interval_spin.setRange(1, 1000)
+        dgbm_form.addRow("Retrain interval", self._opt_dgbm_retrain_interval_spin)
+        self._opt_dgbm_exploration_rate_spin = QDoubleSpinBox()
+        self._opt_dgbm_exploration_rate_spin.setRange(0.0, 1.0)
+        self._opt_dgbm_exploration_rate_spin.setSingleStep(0.05)
+        dgbm_form.addRow("Exploration rate", self._opt_dgbm_exploration_rate_spin)
+        self._opt_dgbm_min_real_evals_spin = QSpinBox()
+        self._opt_dgbm_min_real_evals_spin.setRange(1, 100)
+        dgbm_form.addRow("Min. real evaluations / iteration", self._opt_dgbm_min_real_evals_spin)
+        layout.addWidget(self._opt_dgbm_box)
+
+        catalog_box = QGroupBox("Catalog Defaults")
+        catalog_form = QFormLayout(catalog_box)
+        self._opt_step_widgets: dict[str, dict[str, QWidget]] = {}
+        for key, label in (
+            ("column_width", "Column width"),
+            ("column_height", "Column height"),
+            ("beam_width", "Beam width"),
+            ("beam_height", "Beam height"),
+        ):
+            row = QHBoxLayout()
+            step_box = QSpinBox()
+            step_box.setRange(1, 1000)
+            step_box.setSuffix(" cm")
+            levels_box = QSpinBox()
+            levels_box.setRange(1, 10)
+            levels_box.setPrefix("levels: ")
+            row.addWidget(step_box)
+            row.addWidget(levels_box)
+            row_widget = QWidget()
+            row_widget.setLayout(row)
+            catalog_form.addRow(label, row_widget)
+            self._opt_step_widgets[key] = {"step": step_box, "levels": levels_box}
+
+        self._opt_bar_levels_spin = QSpinBox()
+        self._opt_bar_levels_spin.setRange(1, 10)
+        catalog_form.addRow("Longitudinal bar levels", self._opt_bar_levels_spin)
+        self._opt_concrete_fc_check = QCheckBox("Vary concrete f'c")
+        catalog_form.addRow("", self._opt_concrete_fc_check)
+        self._opt_rebar_fy_check = QCheckBox("Vary rebar fy")
+        catalog_form.addRow("", self._opt_rebar_fy_check)
+        layout.addWidget(catalog_box)
+        layout.addStretch()
+        return tab
+
+    def _on_opt_algorithm_changed(self) -> None:
+        self._opt_dgbm_box.setVisible(self._opt_algorithm_combo.currentData() == "DGBM")
 
     def _build_report_tab(self) -> QWidget:
         tab = QWidget()
@@ -233,6 +346,45 @@ class AppSettingsDialog(QDialog):
         self._set_combo_data(self._appearance_combo, bool(self._settings.get("dark_theme", False)))
         self._set_combo_data(self._language_combo, self._settings.get("language", "en"))
         self._load_report(copy.deepcopy(self._settings.get("report", default_report_preferences())))
+        self._load_optimization(load_optimization_settings())
+
+    def _load_optimization(self, settings: dict) -> None:
+        algorithm = settings["algorithm"]
+        index = self._opt_algorithm_combo.findData(str(algorithm.get("algorithm", "DGBM")))
+        self._opt_algorithm_combo.setCurrentIndex(max(index, 0))
+        self._opt_population_spin.setValue(int(algorithm.get("population_size", 6)))
+        self._opt_max_iterations_spin.setValue(int(algorithm.get("max_iterations", 8)))
+        seed = algorithm.get("seed")
+        self._opt_seed_check.setChecked(seed is not None)
+        self._opt_seed_spin.setValue(int(seed) if seed is not None else 42)
+        patience = algorithm.get("patience")
+        self._opt_patience_check.setChecked(patience is not None)
+        self._opt_patience_spin.setValue(int(patience) if patience is not None else 2)
+        self._opt_dgbm_warmup_spin.setValue(int(algorithm.get("dgbm_warmup_iterations", 0)))
+        self._opt_dgbm_min_samples_spin.setValue(int(algorithm.get("dgbm_minimum_samples", 6)))
+        self._opt_dgbm_retrain_interval_spin.setValue(
+            int(algorithm.get("dgbm_retrain_interval", 4))
+        )
+        self._opt_dgbm_exploration_rate_spin.setValue(
+            float(algorithm.get("dgbm_exploration_rate", 0.05))
+        )
+        self._opt_dgbm_min_real_evals_spin.setValue(
+            int(algorithm.get("dgbm_minimum_real_evaluations_per_iteration", 1))
+        )
+        self._on_opt_algorithm_changed()
+
+        catalog = settings["catalog"]
+        for key, widgets in self._opt_step_widgets.items():
+            entry = catalog.get(key, {})
+            widgets["step"].setValue(_format_dimension_step_cm(float(entry.get("step", 50.0))))
+            widgets["levels"].setValue(int(entry.get("levels", 1)))
+        self._opt_bar_levels_spin.setValue(
+            int(catalog.get("longitudinal_bar_size", {}).get("levels", 1))
+        )
+        self._opt_concrete_fc_check.setChecked(
+            bool(catalog.get("concrete_fc", {}).get("enabled", False))
+        )
+        self._opt_rebar_fy_check.setChecked(bool(catalog.get("rebar_fy", {}).get("enabled", False)))
 
     def _load_report(self, report: dict) -> None:
         self._workers_spin.setValue(report.get("workers", 4))
@@ -416,7 +568,42 @@ class AppSettingsDialog(QDialog):
                 "report": report,
             }
         )
+        save_optimization_settings(self._optimization_values())
         return True
+
+    def _optimization_values(self) -> dict:
+        current = load_optimization_settings()
+        current["algorithm"] = {
+            "algorithm": self._opt_algorithm_combo.currentData(),
+            "population_size": self._opt_population_spin.value(),
+            "max_iterations": self._opt_max_iterations_spin.value(),
+            "seed": self._opt_seed_spin.value() if self._opt_seed_check.isChecked() else None,
+            "patience": (
+                self._opt_patience_spin.value() if self._opt_patience_check.isChecked() else None
+            ),
+            "dgbm_warmup_iterations": self._opt_dgbm_warmup_spin.value(),
+            "dgbm_minimum_samples": self._opt_dgbm_min_samples_spin.value(),
+            "dgbm_retrain_interval": self._opt_dgbm_retrain_interval_spin.value(),
+            "dgbm_exploration_rate": self._opt_dgbm_exploration_rate_spin.value(),
+            "dgbm_minimum_real_evaluations_per_iteration": (
+                self._opt_dgbm_min_real_evals_spin.value()
+            ),
+        }
+        for key, widgets in self._opt_step_widgets.items():
+            entry = current["catalog"].setdefault(key, {})
+            entry["step"] = float(widgets["step"].value()) * 10.0
+            entry["levels"] = widgets["levels"].value()
+            entry.setdefault("enabled", True)
+        bar_entry = current["catalog"].setdefault("longitudinal_bar_size", {})
+        bar_entry["levels"] = self._opt_bar_levels_spin.value()
+        bar_entry.setdefault("enabled", True)
+        current["catalog"].setdefault("concrete_fc", {})["enabled"] = (
+            self._opt_concrete_fc_check.isChecked()
+        )
+        current["catalog"].setdefault("rebar_fy", {})["enabled"] = (
+            self._opt_rebar_fy_check.isChecked()
+        )
+        return current
 
     def _accept(self) -> None:
         if self._apply():

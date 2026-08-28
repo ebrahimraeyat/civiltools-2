@@ -8,7 +8,7 @@ from civiltools.building.optimization_config import OptimizationRunConfig
 def test_from_global_defaults_seeds_all_sections(tmp_path, monkeypatch):
     monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
     rc = OptimizationRunConfig.from_global_defaults()
-    assert rc.algorithm["algorithm"] == "SOS"
+    assert rc.algorithm["algorithm"] == "DGBM"
     assert rc.controls["column_pmm_enabled"] is True
     assert rc.use_all_members is True
     assert rc.beam_names == []

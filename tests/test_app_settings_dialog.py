@@ -18,12 +18,13 @@ def _section_item(dialog: AppSettingsDialog, key: str):
     raise AssertionError(f"Missing section row: {key}")
 
 
-def test_settings_dialog_saves_general_and_report_preferences(qtbot, tmp_path):
+def test_settings_dialog_saves_general_and_report_preferences(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
     settings = Settings(path=tmp_path / "settings.json")
     dialog = AppSettingsDialog(settings)
     qtbot.addWidget(dialog)
 
-    assert dialog._tabs.count() == 2
+    assert dialog._tabs.count() == 3
     assert isinstance(dialog._sections.itemDelegateForColumn(2), RtlTextDelegate)
     assert dialog._workers_spin.minimum() == 1
     assert dialog._workers_spin.maximum() == 16
@@ -50,7 +51,8 @@ def test_settings_dialog_saves_general_and_report_preferences(qtbot, tmp_path):
     assert restored.get("language") == "en"
 
 
-def test_settings_dialog_cancel_does_not_persist_edits(qtbot, tmp_path):
+def test_settings_dialog_cancel_does_not_persist_edits(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
     settings = Settings(path=tmp_path / "settings.json")
     original_title = settings.get("report")["sections"][0]["title_en"]
     dialog = AppSettingsDialog(settings)
@@ -63,7 +65,8 @@ def test_settings_dialog_cancel_does_not_persist_edits(qtbot, tmp_path):
     assert restored.get("report")["sections"][0]["title_en"] == original_title
 
 
-def test_help_menu_contains_application_settings(qtbot, tmp_path):
+def test_help_menu_contains_application_settings(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
     window = MainWindow(settings=Settings(path=tmp_path / "settings.json"))
     qtbot.addWidget(window)
 
@@ -77,7 +80,8 @@ def test_help_menu_contains_application_settings(qtbot, tmp_path):
     assert settings_actions[0].menu() is None
 
 
-def test_settings_dialog_saves_bilingual_custom_project_fields(qtbot, tmp_path):
+def test_settings_dialog_saves_bilingual_custom_project_fields(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
     settings = Settings(path=tmp_path / "settings.json")
     dialog = AppSettingsDialog(settings)
     qtbot.addWidget(dialog)
@@ -109,3 +113,38 @@ def test_settings_dialog_saves_bilingual_custom_project_fields(qtbot, tmp_path):
         "title_en": "Contract No.",
         "title_fa": "شماره قرارداد",
     }
+
+
+def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
+    settings = Settings(path=tmp_path / "settings.json")
+    dialog = AppSettingsDialog(settings)
+    qtbot.addWidget(dialog)
+
+    assert dialog._opt_algorithm_combo.currentData() == "DGBM"
+    assert dialog._opt_population_spin.value() == 6
+    assert dialog._opt_max_iterations_spin.value() == 8
+    assert dialog._opt_seed_check.isChecked() is True
+    assert dialog._opt_seed_spin.value() == 42
+    assert dialog._opt_patience_check.isChecked() is True
+    assert dialog._opt_patience_spin.value() == 2
+    assert dialog._opt_dgbm_warmup_spin.value() == 0
+    assert dialog._opt_dgbm_min_samples_spin.value() == 6
+    assert dialog._opt_dgbm_retrain_interval_spin.value() == 4
+    assert dialog._opt_dgbm_exploration_rate_spin.value() == 0.05
+    assert dialog._opt_concrete_fc_check.isChecked() is False
+    assert dialog._opt_rebar_fy_check.isChecked() is False
+    assert dialog._opt_step_widgets["beam_width"]["step"].value() == 5
+    assert dialog._opt_step_widgets["beam_width"]["levels"].value() == 1
+    assert dialog._opt_bar_levels_spin.value() == 1
+
+    dialog._opt_population_spin.setValue(10)
+    dialog._opt_concrete_fc_check.setChecked(True)
+    assert dialog._apply() is True
+
+    from civiltools.commands.optimization_settings import load_optimization_settings
+
+    saved = load_optimization_settings()
+    assert saved["algorithm"]["population_size"] == 10
+    assert saved["catalog"]["concrete_fc"]["enabled"] is True
+
