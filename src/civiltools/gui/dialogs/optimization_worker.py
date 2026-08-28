@@ -23,10 +23,11 @@ __all__ = ["OptimizationWorker", "prepare_working_model"]
 
 
 def prepare_working_model(etabs: Any, *, folder_name: str = "optimization_results") -> Path:
-    """Duplicate the active ETABS model and open the copy as the working file.
+    """Duplicate the active ETABS model to a separate file on disk.
 
-    The original model is inspected first and then saved under a different name; the
-    optimization runs on the copied file so the main model is never modified.
+    Only reads ``GetModelFilename`` and copies bytes on disk — it never calls into the
+    live ETABS session (no ``OpenFile``/``Save``), so the original model stays open and
+    unmodified. The optimization run opens the copy in its own isolated ETABS process.
     """
     try:
         source = getattr(etabs, "etabs", etabs)
@@ -51,10 +52,6 @@ def prepare_working_model(etabs: Any, *, folder_name: str = "optimization_result
         counter += 1
 
     shutil.copy2(source_path, target_path)
-    try:
-        etabs.SapModel.File.OpenFile(str(target_path))
-    except Exception:
-        pass
     return target_path
 
 
@@ -95,6 +92,7 @@ class OptimizationWorker(QThread):
     def run(self) -> None:
         import inspect
 
+        from etabs_api import etabs_obj
         from etabs_api.optimization import (
             OptimizationCancelled,
             build_property_groups_from_catalog_file,
@@ -108,19 +106,38 @@ class OptimizationWorker(QThread):
             working_path = prepare_working_model(self.source_etabs)
             self.working_model_path = working_path
 
-        if working_path and working_path.exists() and working_path != Path():
-            try:
-                if getattr(self.source_etabs, "SapModel", None) is not None:
-                    current = self.source_etabs.SapModel.GetModelFilename()
-                    if Path(current).resolve() != working_path.resolve():
-                        self.source_etabs.SapModel.File.OpenFile(str(working_path))
-            except Exception:
-                pass
+        if not working_path or not working_path.exists():
+            self.failed.emit(
+                "Could not create a working copy of the ETABS model — aborting so the "
+                "original file is never touched."
+            )
+            return
+
+        # Run in a fully separate ETABS process; never call into the live session
+        # that owns the original file (that was previously overwriting it).
+        try:
+            working_etabs = etabs_obj.EtabsModel(
+                attach_to_instance=False,
+                backup=False,
+                software=getattr(self.source_etabs, "software", "ETABS"),
+                model_path=str(working_path),
+            )
+        except Exception:
+            working_etabs = None
+
+        if working_etabs is None or not getattr(working_etabs, "success", False):
+            self.failed.emit(
+                "Could not open an isolated ETABS instance for the working copy — "
+                "aborting so the original model is never touched."
+            )
+            return
+
+        self.etabs = working_etabs
 
         try:
             config, evaluator, algorithm, settings, dgbm_settings = build_optimization_objects(
                 self.run_config,
-                self.source_etabs,
+                working_etabs,
                 cancel_requested=self._is_cancel_requested,
             )
 
@@ -159,3 +176,8 @@ class OptimizationWorker(QThread):
             self.cancelled.emit()
         except Exception:
             self.failed.emit(traceback.format_exc())
+        finally:
+            try:
+                working_etabs.etabs.ApplicationExit(False)
+            except Exception:
+                pass

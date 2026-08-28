@@ -63,14 +63,14 @@ def test_prepare_working_model_creates_copy_and_keeps_original_intact(tmp_path):
         def __init__(self):
             self.opened = []
 
-        def OpenFile(self, path):
+        def OpenFile(self, path):  # noqa: N802 - mirrors ETABS COM API
             self.opened.append(path)
 
     class FakeSapModel:
         def __init__(self):
             self.File = FakeFile()
 
-        def GetModelFilename(self):
+        def GetModelFilename(self):  # noqa: N802 - mirrors ETABS COM API
             return str(original)
 
     class FakeEtabs:
@@ -85,4 +85,5 @@ def test_prepare_working_model_creates_copy_and_keeps_original_intact(tmp_path):
     assert copied.parent.name == "optimization_results"
     assert copied.read_bytes() == b"model-data"
     assert original.read_bytes() == b"model-data"
-    assert etabs.SapModel.File.opened == [str(copied)]
+    # Must never call into the live ETABS session (that was overwriting the original).
+    assert etabs.SapModel.File.opened == []
