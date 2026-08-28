@@ -77,7 +77,7 @@ def test_build_optimization_objects_sos(tmp_path):
     assert isinstance(evaluator, etabs_api_optimization.ETABSConcreteEvaluator)
     # design_results is always present; controls default to all enabled.
     control_names = {control.name for control in evaluator.controls}
-    assert control_names == {"design_results", "column_pmm", "drift", "joint_shear"}
+    assert control_names == {"design_results", "column_pmm", "torsion", "drift", "joint_shear"}
 
 
 def test_build_optimization_objects_dgbm_uses_dgbm_settings(tmp_path):
@@ -98,6 +98,7 @@ def test_build_optimization_objects_dgbm_uses_dgbm_settings(tmp_path):
 
 def test_build_optimization_objects_disabled_controls_are_excluded(tmp_path):
     rc = _base_run_config(tmp_path)
+    rc.controls["torsion_enabled"] = False
     rc.controls["drift_enabled"] = False
     rc.controls["joint_shear_enabled"] = False
 

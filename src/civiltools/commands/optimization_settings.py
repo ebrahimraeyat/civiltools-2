@@ -52,6 +52,11 @@ def _default_settings() -> dict[str, Any]:
         "controls": {
             "column_pmm_enabled": True,
             "column_pmm_limit": 1.0,
+            "torsion_enabled": True,
+            "torsion_severe_limit": 1.4,
+            "torsion_penalty_factor": 3.0,
+            "torsion_severe_penalty_factor": 10.0,
+            "torsion_penalty_weight": 2.0,
             "drift_enabled": True,
             "drift_torsion_limit": 1.2,
             "joint_shear_enabled": True,

@@ -92,6 +92,7 @@ def build_optimization_objects(
         make_drift_control,
         make_joint_shear_control,
         make_stacked_column_constraint,
+        make_torsion_control,
     )
     from etabs_api.prop_frame import CompareTwoColumnsEnum
 
@@ -166,6 +167,26 @@ def build_optimization_objects(
                 "column_pmm",
                 make_column_pmm_control(float(controls_cfg.get("column_pmm_limit", 1.0))),
                 policy="hard",
+            )
+        )
+    # Torsion must be evaluated before drift: drift reuses whatever dataset
+    # torsion fetched (including a forced dynamic rerun for tall, irregular buildings).
+    if controls_cfg.get("torsion_enabled", True):
+        controls.append(
+            ControlSpec(
+                "torsion",
+                make_torsion_control(
+                    torsion_limit=float(controls_cfg.get("drift_torsion_limit", 1.2)),
+                    severe_torsion_limit=float(controls_cfg.get("torsion_severe_limit", 1.4)),
+                    torsional_penalty_factor=float(
+                        controls_cfg.get("torsion_penalty_factor", 3.0)
+                    ),
+                    severe_penalty_factor=float(
+                        controls_cfg.get("torsion_severe_penalty_factor", 10.0)
+                    ),
+                ),
+                policy="soft",
+                penalty_weight=float(controls_cfg.get("torsion_penalty_weight", 2.0)),
             )
         )
     if controls_cfg.get("drift_enabled", True):

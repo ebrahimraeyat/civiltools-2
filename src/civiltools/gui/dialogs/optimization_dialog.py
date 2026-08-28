@@ -501,11 +501,38 @@ class OptimizationDialog(QDialog):
         self.pmm_limit_box = QDoubleSpinBox()
         self.pmm_limit_box.setRange(0.1, 5.0)
         controls_form.addRow(self.pmm_enabled_cb, self.pmm_limit_box)
+        # Torsion is evaluated before drift (shares the drift/torsion dataset);
+        # keep its row above the drift row to mirror that evaluation order.
+        self.torsion_enabled_cb = QCheckBox("Torsional irregularity (soft)")
+        self.torsion_severe_limit_box = QDoubleSpinBox()
+        self.torsion_severe_limit_box.setRange(0.1, 5.0)
+        self.torsion_severe_limit_box.setToolTip(
+            "Ratio above which the torsion penalty grows even faster (severe irregularity)"
+        )
+        controls_form.addRow(self.torsion_enabled_cb, self.torsion_severe_limit_box)
+        self.torsion_penalty_factor_box = QDoubleSpinBox()
+        self.torsion_penalty_factor_box.setRange(1.0, 50.0)
+        self.torsion_penalty_factor_box.setToolTip(
+            "How much faster the penalty grows once torsionally irregular"
+        )
+        controls_form.addRow("Torsion penalty factor", self.torsion_penalty_factor_box)
+        self.torsion_severe_penalty_factor_box = QDoubleSpinBox()
+        self.torsion_severe_penalty_factor_box.setRange(1.0, 100.0)
+        self.torsion_severe_penalty_factor_box.setToolTip(
+            "How much faster the penalty grows once severely irregular"
+        )
+        controls_form.addRow(
+            "Torsion severe penalty factor", self.torsion_severe_penalty_factor_box
+        )
+        self.torsion_penalty_weight_box = QDoubleSpinBox()
+        self.torsion_penalty_weight_box.setRange(0.1, 100.0)
+        controls_form.addRow("Torsion penalty weight", self.torsion_penalty_weight_box)
         self.drift_enabled_cb = QCheckBox("Story drift")
         self.drift_torsion_limit_box = QDoubleSpinBox()
         self.drift_torsion_limit_box.setRange(0.1, 5.0)
         self.drift_torsion_limit_box.setToolTip(
-            "Torsion ratio above which 'Max Drift' is used instead of 'Avg Drift'"
+            "Torsion ratio above which 'Max Drift' is used instead of 'Avg Drift' "
+            "(also the torsional-irregularity threshold)"
         )
         controls_form.addRow(self.drift_enabled_cb, self.drift_torsion_limit_box)
         self.joint_shear_enabled_cb = QCheckBox("Joint shear ratio")
@@ -1017,6 +1044,17 @@ class OptimizationDialog(QDialog):
         controls = rc.controls
         self.pmm_enabled_cb.setChecked(bool(controls.get("column_pmm_enabled", True)))
         self.pmm_limit_box.setValue(float(controls.get("column_pmm_limit", 1.0)))
+        self.torsion_enabled_cb.setChecked(bool(controls.get("torsion_enabled", True)))
+        self.torsion_severe_limit_box.setValue(float(controls.get("torsion_severe_limit", 1.4)))
+        self.torsion_penalty_factor_box.setValue(
+            float(controls.get("torsion_penalty_factor", 3.0))
+        )
+        self.torsion_severe_penalty_factor_box.setValue(
+            float(controls.get("torsion_severe_penalty_factor", 10.0))
+        )
+        self.torsion_penalty_weight_box.setValue(
+            float(controls.get("torsion_penalty_weight", 2.0))
+        )
         self.drift_enabled_cb.setChecked(bool(controls.get("drift_enabled", True)))
         self.drift_torsion_limit_box.setValue(float(controls.get("drift_torsion_limit", 1.2)))
         self.joint_shear_enabled_cb.setChecked(bool(controls.get("joint_shear_enabled", True)))
@@ -1140,6 +1178,11 @@ class OptimizationDialog(QDialog):
         rc.controls = {
             "column_pmm_enabled": self.pmm_enabled_cb.isChecked(),
             "column_pmm_limit": self.pmm_limit_box.value(),
+            "torsion_enabled": self.torsion_enabled_cb.isChecked(),
+            "torsion_severe_limit": self.torsion_severe_limit_box.value(),
+            "torsion_penalty_factor": self.torsion_penalty_factor_box.value(),
+            "torsion_severe_penalty_factor": self.torsion_severe_penalty_factor_box.value(),
+            "torsion_penalty_weight": self.torsion_penalty_weight_box.value(),
             "drift_enabled": self.drift_enabled_cb.isChecked(),
             "drift_torsion_limit": self.drift_torsion_limit_box.value(),
             "joint_shear_enabled": self.joint_shear_enabled_cb.isChecked(),
