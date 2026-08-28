@@ -53,18 +53,21 @@ def test_dimension_step_display_uses_cm_without_decimals():
     assert _format_dimension_step_cm(75.0) == 8
 
 
-def test_prepare_working_model_creates_copy_and_keeps_original_intact(tmp_path):
-    from civiltools.gui.dialogs.optimization_worker import prepare_working_model
+def test_save_as_working_model_uses_saveas_and_keeps_original_intact(tmp_path):
+    from pathlib import Path
+
+    from civiltools.gui.dialogs.optimization_worker import save_as_working_model
 
     original = tmp_path / "original_model.edb"
     original.write_bytes(b"model-data")
 
     class FakeFile:
         def __init__(self):
-            self.opened = []
+            self.saved_as = []
 
-        def OpenFile(self, path):  # noqa: N802 - mirrors ETABS COM API
-            self.opened.append(path)
+        def SaveAs(self, path):  # noqa: N802 - mirrors ETABS COM API
+            self.saved_as.append(path)
+            Path(path).write_bytes(b"model-data")
 
     class FakeSapModel:
         def __init__(self):
@@ -78,12 +81,11 @@ def test_prepare_working_model_creates_copy_and_keeps_original_intact(tmp_path):
             self.SapModel = FakeSapModel()
 
     etabs = FakeEtabs()
-    copied = prepare_working_model(etabs)
+    saved_path = save_as_working_model(etabs)
 
-    assert copied is not None
-    assert copied.exists()
-    assert copied.parent.name == "optimization_results"
-    assert copied.read_bytes() == b"model-data"
+    assert saved_path is not None
+    assert saved_path.parent.name == "optimization_results"
+    assert etabs.SapModel.File.saved_as == [str(saved_path)]
+    # SaveAs must never target the original path.
+    assert str(original) not in etabs.SapModel.File.saved_as
     assert original.read_bytes() == b"model-data"
-    # Must never call into the live ETABS session (that was overwriting the original).
-    assert etabs.SapModel.File.opened == []

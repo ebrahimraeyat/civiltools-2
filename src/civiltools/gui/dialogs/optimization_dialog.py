@@ -58,7 +58,7 @@ from civiltools.commands.optimization_settings import (
     save_optimization_settings,
 )
 from civiltools.gui.busy_dialog import BusyDialog
-from civiltools.gui.dialogs.optimization_worker import OptimizationWorker, prepare_working_model
+from civiltools.gui.dialogs.optimization_worker import OptimizationWorker
 
 # Selectable stacked-column checks (``rebar_slop`` has its own opt-in checkbox,
 # ``local_axes`` is always enforced by the library and not user-selectable).
@@ -1263,9 +1263,6 @@ class OptimizationDialog(QDialog):
         self._start_run(rc)
 
     def _start_run(self, run_config: OptimizationRunConfig) -> None:
-        self._source_etabs = self._etabs
-        self._working_model_path = prepare_working_model(self._source_etabs)
-
         self._history_rows = []
         self._control_columns = []
         self._best_feasible_record = None
@@ -1287,8 +1284,7 @@ class OptimizationDialog(QDialog):
 
         self.worker = OptimizationWorker(
             run_config,
-            self._source_etabs,
-            working_model_path=self._working_model_path,
+            self._etabs,
             parent=self,
         )
         self.worker.evaluation.connect(self._on_evaluation)
