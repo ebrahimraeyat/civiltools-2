@@ -51,3 +51,38 @@ def test_dimension_step_display_uses_cm_without_decimals():
 
     assert _format_dimension_step_cm(50.0) == 5
     assert _format_dimension_step_cm(75.0) == 8
+
+
+def test_prepare_working_model_creates_copy_and_keeps_original_intact(tmp_path):
+    from civiltools.gui.dialogs.optimization_worker import prepare_working_model
+
+    original = tmp_path / "original_model.edb"
+    original.write_bytes(b"model-data")
+
+    class FakeFile:
+        def __init__(self):
+            self.opened = []
+
+        def OpenFile(self, path):
+            self.opened.append(path)
+
+    class FakeSapModel:
+        def __init__(self):
+            self.File = FakeFile()
+
+        def GetModelFilename(self):
+            return str(original)
+
+    class FakeEtabs:
+        def __init__(self):
+            self.SapModel = FakeSapModel()
+
+    etabs = FakeEtabs()
+    copied = prepare_working_model(etabs)
+
+    assert copied is not None
+    assert copied.exists()
+    assert copied.parent.name == "optimization_results"
+    assert copied.read_bytes() == b"model-data"
+    assert original.read_bytes() == b"model-data"
+    assert etabs.SapModel.File.opened == [str(copied)]
