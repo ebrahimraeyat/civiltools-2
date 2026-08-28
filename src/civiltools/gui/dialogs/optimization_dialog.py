@@ -657,7 +657,13 @@ class OptimizationDialog(QDialog):
         self.cancel_run_button = QPushButton("Cancel")
         self.cancel_run_button.setEnabled(False)
         self.cancel_run_button.clicked.connect(self._on_cancel_run)
+        self.cancel_run_button.setToolTip("Gracefully stop after current evaluation")
+        self.force_cancel_button = QPushButton("Force Stop")
+        self.force_cancel_button.setEnabled(False)
+        self.force_cancel_button.setToolTip("Immediately terminate the optimization (use if stuck)")
+        self.force_cancel_button.clicked.connect(self._on_force_cancel)
         bottom.addWidget(self.cancel_run_button)
+        bottom.addWidget(self.force_cancel_button)
         layout.addLayout(bottom)
         return widget
 
@@ -682,12 +688,12 @@ class OptimizationDialog(QDialog):
 
         self.run_chart_figure = Figure(figsize=(4.2, 3.2), dpi=100)
         ax = self.run_chart_figure.add_subplot(111)
-        Prices = [record["Price"] for record in self._history_rows]
-        xs = list(range(1, len(Prices) + 1))
+        prices = [record["Price"] for record in self._history_rows]
+        xs = list(range(1, len(prices) + 1))
         colors = ["#2e7d32" if record["feasible"] else "#d32f2f" for record in self._history_rows]
-        ax.scatter(xs, Prices, c=colors, s=50, alpha=0.8)
-        if len(Prices) > 1:
-            ax.plot(xs, Prices, color="#1e88e5", linewidth=1.2, alpha=0.7)
+        ax.scatter(xs, prices, c=colors, s=50, alpha=0.8)
+        if len(prices) > 1:
+            ax.plot(xs, prices, color="#1e88e5", linewidth=1.2, alpha=0.7)
         ax.set_title("Price trend")
         ax.set_xlabel("Evaluation")
         ax.set_ylabel("Price")
@@ -774,25 +780,60 @@ class OptimizationDialog(QDialog):
     def _on_cancel_run(self) -> None:
         if self.worker is not None:
             self.worker.cancel()
-            self.run_status_label.setText("Cancelling…")
+            self.run_status_label.setText("Cancelling (will stop after current evaluation)…")
             self.cancel_run_button.setEnabled(False)
+
+    def _on_force_cancel(self) -> None:
+        if self.worker is not None:
+            reply = QMessageBox.warning(
+                self,
+                "Force Stop",
+                "Force stop will terminate immediately but may leave the ETABS model "
+                "in an inconsistent state.\n\nProceed?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self.worker.terminate()
+                self.worker.wait()
+                self.run_status_label.setText("Forcefully stopped.")
+                self.run_button.setEnabled(True)
+                self.cancel_run_button.setEnabled(False)
+                self.force_cancel_button.setEnabled(False)
 
     def _on_run_failed(self, message: str) -> None:
         self.run_status_label.setText("Failed.")
         self.run_button.setEnabled(True)
         self.cancel_run_button.setEnabled(False)
+        self.force_cancel_button.setEnabled(False)
         QMessageBox.critical(self, "Optimization", f"Optimization run failed:\n{message}")
 
     def _on_run_cancelled(self) -> None:
         self.run_status_label.setText("Cancelled.")
         self.run_button.setEnabled(True)
         self.cancel_run_button.setEnabled(False)
+        self.force_cancel_button.setEnabled(False)
+
+        if self._best_feasible_record is not None:
+            reply = QMessageBox.question(
+                self,
+                "Optimization Cancelled",
+                f"Optimization was cancelled.\n\n"
+                f"Best feasible design found so far:\n"
+                f"Price {self._best_feasible_record['Price']:.3f} — "
+                f"rebar {self._best_feasible_record['rebar_quantity']:.1f} kg, "
+                f"concrete {self._best_feasible_record['concrete_quantity']:.2f} m3\n\n"
+                f"Do you want to open/preview the current best design?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self._on_apply_best()
 
     def _on_run_finished(self, result: Any) -> None:
         self._optimization_result = result
         self.run_status_label.setText("Finished.")
         self.run_button.setEnabled(True)
         self.cancel_run_button.setEnabled(False)
+        self.force_cancel_button.setEnabled(False)
         self._populate_results_tab(result)
         self.tabs.setCurrentWidget(self.results_tab)
 
@@ -1195,6 +1236,7 @@ class OptimizationDialog(QDialog):
         self.run_status_label.setText(f"Running… 0 / {self.run_total_evaluations}")
         self.run_button.setEnabled(False)
         self.cancel_run_button.setEnabled(True)
+        self.force_cancel_button.setEnabled(True)
         self.tabs.setCurrentWidget(self.run_tab)
 
         self.worker = OptimizationWorker(run_config, self._etabs, parent=self)
@@ -1207,7 +1249,9 @@ class OptimizationDialog(QDialog):
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
         if self.worker is not None and self.worker.isRunning():
             QMessageBox.warning(
-                self, "Optimization", "Cancel the running optimization before closing."
+                self,
+                "Optimization",
+                "Cancel or force-stop the running optimization before closing.",
             )
             event.ignore()
             return
