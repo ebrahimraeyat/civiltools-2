@@ -225,3 +225,73 @@ def dgbm_available() -> bool:
     import importlib.util
 
     return importlib.util.find_spec("lightgbm") is not None
+
+
+def get_current_design(
+    etabs: Any,
+    config: Any,
+    property_groups: dict[str, Any],
+) -> dict[str, int] | None:
+    """Read current member properties from ETABS and return as design indices.
+
+    Returns a design dictionary with indices into the property choices,
+    or None if the current design cannot be extracted (seeding is optional).
+    """
+    try:
+        design = {}
+
+        for group_name, group_data in property_groups.items():
+            member_name = group_data["member"]
+            is_beam = group_data.get("is_beam", False)
+
+            # Get member properties from ETABS
+            try:
+                if is_beam:
+                    # For beams: get section property name and read from it
+                    sect = etabs.frame_obj.get_section_name(member_name)
+                    if not sect:
+                        return None
+                    # Read section properties (width, height, rebar, concrete grade)
+                    current_props = {
+                        "width": etabs.prop_frame.get_section_b3(sect),
+                        "height": etabs.prop_frame.get_section_d(sect),
+                    }
+                else:
+                    # For columns: similar approach
+                    sect = etabs.frame_obj.get_section_name(member_name)
+                    if not sect:
+                        return None
+                    current_props = {
+                        "width": etabs.prop_frame.get_section_b3(sect),
+                        "height": etabs.prop_frame.get_section_d(sect),
+                    }
+            except Exception:
+                return None
+
+            # Map current properties to indices in choices
+            for prop_name, prop_spec in group_data.get("properties", {}).items():
+                if prop_name not in current_props:
+                    continue
+
+                current_value = current_props.get(prop_name)
+                if current_value is None:
+                    continue
+
+                choices = prop_spec.get("choices", [])
+
+                # Find closest match in choices (for tolerance)
+                try:
+                    if isinstance(current_value, (int, float)) and choices:
+                        # Find exact match or closest value
+                        candidates = [c for c in choices if isinstance(c, (int, float))]
+                        if candidates:
+                            distances = [abs(c - current_value) for c in candidates]
+                            closest_index = distances.index(min(distances))
+                            design[f"{member_name}_{prop_name}"] = closest_index
+                except (ValueError, IndexError, TypeError):
+                    continue
+
+        return design if design else None
+    except Exception:
+        # Silently fail — seeding is optional
+        return None

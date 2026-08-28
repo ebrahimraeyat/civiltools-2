@@ -46,7 +46,15 @@ class OptimizationWorker(QThread):
         return self._cancel_requested
 
     def run(self) -> None:
-        from etabs_api.optimization import OptimizationCancelled, run_concrete_optimization
+        import inspect
+
+        from etabs_api.optimization import (
+            OptimizationCancelled,
+            build_property_groups_from_catalog_file,
+            run_concrete_optimization,
+        )
+
+        from civiltools.building.optimization_builder import get_current_design
 
         try:
             config, evaluator, algorithm, settings, dgbm_settings = build_optimization_objects(
@@ -54,13 +62,35 @@ class OptimizationWorker(QThread):
                 self.etabs,
                 cancel_requested=self._is_cancel_requested,
             )
+
+            # Try to seed the population with the current ETABS design
+            seed_design = None
+            try:
+                _, property_groups = build_property_groups_from_catalog_file(
+                    self.run_config.catalog_json_path
+                )
+                seed_design = get_current_design(self.etabs, config, property_groups)
+            except Exception:
+                pass  # Seeding is optional
+
+            # Check if run_concrete_optimization supports seed_design parameter
+            sig = inspect.signature(run_concrete_optimization)
+            supports_seed = "seed_design" in sig.parameters
+
+            kwargs = {
+                "algorithm": algorithm,
+                "settings": settings,
+                "dgbm_settings": dgbm_settings,
+                "evaluation_callback": lambda record: self.evaluation.emit(record.as_dict()),
+            }
+
+            if supports_seed and seed_design:
+                kwargs["seed_design"] = seed_design
+
             result = run_concrete_optimization(
                 config,
                 evaluator,
-                algorithm=algorithm,
-                settings=settings,
-                dgbm_settings=dgbm_settings,
-                evaluation_callback=lambda record: self.evaluation.emit(record.as_dict()),
+                **kwargs,
             )
             self.finished_ok.emit(result)
         except OptimizationCancelled:
