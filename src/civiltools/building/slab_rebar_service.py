@@ -3,11 +3,25 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 import pandas as pd
 
 log = logging.getLogger(__name__)
+
+
+def compute_minimum_rebar_area(fc: float, fy: float, bw: float, d: float) -> float:
+    """Minimum flexural rebar area (mm²) per Standard 2800 §9-11-5-1.
+
+    fc, fy in MPa; bw, d in cm (converted to mm internally).
+    """
+    bw_mm = bw * 10.0
+    d_mm = d * 10.0
+    return max(
+        0.25 * math.sqrt(fc) / fy * bw_mm * d_mm,
+        1.4 * bw_mm * d_mm / fy,
+    )
 
 
 class SlabRebarService:
@@ -140,3 +154,31 @@ class SlabRebarService:
             "extend_length": 0.0,
             "min_bar_length": 0.0,
         }
+
+    @staticmethod
+    def apply_minimum_reinforcement(
+        data: pd.DataFrame,
+        fc: float = 30.0,
+        fy: float = 340.0,
+        bw: float = 12.0,
+        d: float = 27.0,
+        area_col: str = "Area",
+        exception_factor: float = 1.33,
+    ) -> pd.DataFrame:
+        """Bump each row's required area up to the code minimum (Std. 2800 §9-11-5-1).
+
+        Per §3-1-5-11-9, the minimum is skipped where `exception_factor * As_calc`
+        is already below it — the requirement is then capped at that value instead.
+        """
+        if data is None or data.empty:
+            return data
+
+        as_min = compute_minimum_rebar_area(fc, fy, bw, d)
+        result = data.copy()
+        as_calc = result[area_col].astype(float)
+        as_min_applied = (exception_factor * as_calc).clip(upper=as_min)
+        result[area_col] = as_calc.clip(lower=as_min_applied)
+
+        n_bumped = int((result[area_col] > as_calc).sum())
+        log.info(f"Minimum reinforcement applied: {n_bumped}/{len(result)} rows bumped up")
+        return result

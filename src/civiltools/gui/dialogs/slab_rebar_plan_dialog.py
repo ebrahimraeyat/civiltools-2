@@ -163,6 +163,58 @@ class SlabRebarPlanDialog(QDialog):
         w = QWidget()
         layout = QVBoxLayout(w)
 
+        # Minimum reinforcement (Std. 2800 §9-11-5-1)
+        self.grp_min_rebar = QGroupBox("Minimum Reinforcement Check (Std. 2800 §9-11-5-1)")
+        self.grp_min_rebar.setCheckable(True)
+        self.grp_min_rebar.setChecked(True)
+        min_rebar_lay = QVBoxLayout(self.grp_min_rebar)
+
+        self.chk_min_rebar_manual = QCheckBox("Manual fc / fy / bw / d")
+        self.chk_min_rebar_manual.setChecked(True)
+        self.chk_min_rebar_manual.setEnabled(False)
+        self.chk_min_rebar_manual.setToolTip(
+            "Automatic calculation from section properties is not implemented yet."
+        )
+        min_rebar_lay.addWidget(self.chk_min_rebar_manual)
+
+        row_fc = QHBoxLayout()
+        row_fc.addWidget(QLabel("Concrete f'c (MPa):"))
+        self.spin_min_fc = QDoubleSpinBox()
+        self.spin_min_fc.setRange(10, 80)
+        self.spin_min_fc.setValue(30)
+        row_fc.addWidget(self.spin_min_fc)
+        row_fc.addStretch()
+        min_rebar_lay.addLayout(row_fc)
+
+        row_fy = QHBoxLayout()
+        row_fy.addWidget(QLabel("Rebar fy (MPa):"))
+        self.spin_min_fy = QDoubleSpinBox()
+        self.spin_min_fy.setRange(200, 600)
+        self.spin_min_fy.setValue(340)
+        row_fy.addWidget(self.spin_min_fy)
+        row_fy.addStretch()
+        min_rebar_lay.addLayout(row_fy)
+
+        row_bw = QHBoxLayout()
+        row_bw.addWidget(QLabel("Web Width bw (cm):"))
+        self.spin_min_bw = QDoubleSpinBox()
+        self.spin_min_bw.setRange(1, 200)
+        self.spin_min_bw.setValue(12)
+        row_bw.addWidget(self.spin_min_bw)
+        row_bw.addStretch()
+        min_rebar_lay.addLayout(row_bw)
+
+        row_d = QHBoxLayout()
+        row_d.addWidget(QLabel("Effective Depth d (cm):"))
+        self.spin_min_d = QDoubleSpinBox()
+        self.spin_min_d.setRange(1, 200)
+        self.spin_min_d.setValue(27)
+        row_d.addWidget(self.spin_min_d)
+        row_d.addStretch()
+        min_rebar_lay.addLayout(row_d)
+
+        layout.addWidget(self.grp_min_rebar)
+
         # Optimizer parameters
         opt_group = QGroupBox("Optimizer Parameters")
         opt_lay = QVBoxLayout(opt_group)
@@ -413,6 +465,16 @@ class SlabRebarPlanDialog(QDialog):
         
         # Filter cache by selected stories
         filtered_data = self._cache_data[self._cache_data["Story"].isin(selected_stories)]
+
+        if self.grp_min_rebar.isChecked():
+            from civiltools.building.slab_rebar_service import SlabRebarService
+            filtered_data = SlabRebarService.apply_minimum_reinforcement(
+                filtered_data,
+                fc=self.spin_min_fc.value(),
+                fy=self.spin_min_fy.value(),
+                bw=self.spin_min_bw.value(),
+                d=self.spin_min_d.value(),
+            )
 
         # Resolve bar size selection and priority
         allowed_sizes, bar_priority = self._get_bar_selection()
