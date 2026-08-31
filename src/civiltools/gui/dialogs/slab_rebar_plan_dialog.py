@@ -163,8 +163,8 @@ class SlabRebarPlanDialog(QDialog):
         w = QWidget()
         layout = QVBoxLayout(w)
 
-        # Minimum reinforcement (Std. 2800 §9-11-5-1)
-        self.grp_min_rebar = QGroupBox("Minimum Reinforcement Check (Std. 2800 §9-11-5-1)")
+        # Minimum reinforcement (Mabhas 9 §9-11-5-1)
+        self.grp_min_rebar = QGroupBox("Minimum Reinforcement Check (Mabhas 9 §9-11-5-1)")
         self.grp_min_rebar.setCheckable(True)
         self.grp_min_rebar.setChecked(True)
         min_rebar_lay = QVBoxLayout(self.grp_min_rebar)

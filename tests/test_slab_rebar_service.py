@@ -1,4 +1,4 @@
-"""Tests for minimum flexural reinforcement (Std. 2800 §9-11-5-1)."""
+"""Tests for minimum flexural reinforcement (Mabhas 9 §9-11-5-1)."""
 
 from __future__ import annotations
 

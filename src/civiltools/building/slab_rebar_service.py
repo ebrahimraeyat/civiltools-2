@@ -12,7 +12,7 @@ log = logging.getLogger(__name__)
 
 
 def compute_minimum_rebar_area(fc: float, fy: float, bw: float, d: float) -> float:
-    """Minimum flexural rebar area (mm²) per Standard 2800 §9-11-5-1.
+    """Minimum flexural rebar area (mm²) per Mabhas 9 (concrete code) §9-11-5-1.
 
     fc, fy in MPa; bw, d in cm (converted to mm internally).
     """
@@ -165,7 +165,7 @@ class SlabRebarService:
         area_col: str = "Area",
         exception_factor: float = 1.33,
     ) -> pd.DataFrame:
-        """Bump each row's required area up to the code minimum (Std. 2800 §9-11-5-1).
+        """Bump each row's required area up to the code minimum (Mabhas 9 §9-11-5-1).
 
         Per §3-1-5-11-9, the minimum is skipped where `exception_factor * As_calc`
         is already below it — the requirement is then capped at that value instead.
