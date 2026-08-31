@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QScrollArea, QTableWidgetItem
 
+from civiltools.building.optimization_config import OptimizationRunConfig
 from civiltools.config import Settings
 from civiltools.gui.dialogs.app_settings_dialog import AppSettingsDialog, RtlTextDelegate
 from civiltools.gui.main_window import MainWindow
@@ -137,9 +139,17 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert dialog._opt_step_widgets["beam_width"]["step"].value() == 5
     assert dialog._opt_step_widgets["beam_width"]["levels"].value() == 1
     assert dialog._opt_bar_levels_spin.value() == 1
+    assert isinstance(dialog._tabs.widget(2), QScrollArea)
+    assert dialog._tabs.widget(2).widget().layout() is not None
+    assert dialog._opt_bar_catalog_edit.text().startswith("8, 10, 12")
+    assert dialog._opt_concrete_fc_catalog_edit.text() == "20, 25, 30, 35, 40, 45, 50"
+    assert dialog._opt_rebar_fy_catalog_edit.text() == "300, 340, 400, 500"
 
     dialog._opt_population_spin.setValue(10)
     dialog._opt_concrete_fc_check.setChecked(True)
+    dialog._opt_tie_material_edit.setText("AIII")
+    dialog._opt_default_rebar_price_spin.setValue(2.5)
+    dialog._opt_concrete_price_table.setItem(0, 1, QTableWidgetItem("125"))
     assert dialog._apply() is True
 
     from civiltools.commands.optimization_settings import load_optimization_settings
@@ -147,4 +157,12 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     saved = load_optimization_settings()
     assert saved["algorithm"]["population_size"] == 10
     assert saved["catalog"]["concrete_fc"]["enabled"] is True
+    assert saved["detailing"]["tie_material"] == "AIII"
+    assert saved["cost"]["default_rebar_price"] == 2.5
+    assert saved["cost"]["concrete_prices"]["20"] == "125"
+
+    run_config = OptimizationRunConfig.from_global_defaults()
+    assert run_config.algorithm["population_size"] == 10
+    assert run_config.detailing["tie_material"] == "AIII"
+    assert run_config.cost["default_rebar_price"] == 2.5
 

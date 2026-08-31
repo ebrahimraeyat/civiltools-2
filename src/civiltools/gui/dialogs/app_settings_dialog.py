@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QStyledItemDelegate,
     QTableWidget,
@@ -40,7 +41,46 @@ from civiltools.commands.optimization_settings import (
     save_optimization_settings,
 )
 from civiltools.config import Settings, default_report_preferences
-from civiltools.gui.dialogs.optimization_dialog import _format_dimension_step_cm
+
+
+def _format_dimension_step_cm(value_mm: float) -> int:
+    if value_mm <= 0:
+        return 0
+    return max(1, int(round(value_mm / 10.0)))
+
+
+def _set_table_rows(table: QTableWidget, rows) -> None:
+    table.setRowCount(len(rows))
+    for row_index, (key, value) in enumerate(rows):
+        table.setItem(row_index, 0, QTableWidgetItem(str(key)))
+        table.setItem(row_index, 1, QTableWidgetItem(str(value)))
+
+
+def _table_rows_as_dict(table: QTableWidget) -> dict[str, str]:
+    values = {}
+    for row_index in range(table.rowCount()):
+        key_item = table.item(row_index, 0)
+        value_item = table.item(row_index, 1)
+        if key_item is not None and value_item is not None and key_item.text().strip():
+            values[key_item.text().strip()] = value_item.text().strip()
+    return values
+
+
+def _remove_selected_rows(table: QTableWidget) -> None:
+    rows = {index.row() for index in table.selectedIndexes()}
+    for row in sorted(rows, reverse=True):
+        table.removeRow(row)
+
+
+def _parse_catalog(text: str) -> list[int | float]:
+    values = []
+    for raw_value in text.split(","):
+        value = raw_value.strip()
+        if not value:
+            continue
+        number = float(value)
+        values.append(int(number) if number.is_integer() else number)
+    return values
 
 
 def _normalize_custom_field_entry(raw_field, index: int) -> dict[str, str] | None:
@@ -128,8 +168,10 @@ class AppSettingsDialog(QDialog):
         return tab
 
     def _build_optimization_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
+        tab = QScrollArea()
+        tab.setWidgetResizable(True)
+        content = QWidget()
+        layout = QVBoxLayout(content)
         layout.addWidget(
             QLabel(
                 "Shared defaults every new Concrete Optimization run starts from — "
@@ -140,10 +182,10 @@ class AppSettingsDialog(QDialog):
         algorithm_box = QGroupBox("Algorithm")
         form = QFormLayout(algorithm_box)
         self._opt_algorithm_combo = QComboBox()
-        self._opt_algorithm_combo.addItem("SOS (Symbiotic Organisms Search)", "SOS")
         self._opt_algorithm_combo.addItem("DGBM (ML-assisted screening)", "DGBM")
+        self._opt_algorithm_combo.addItem("SOS (Symbiotic Organisms Search)", "SOS")
         if not dgbm_available():
-            self._opt_algorithm_combo.model().item(1).setEnabled(False)
+            self._opt_algorithm_combo.model().item(0).setEnabled(False)
         self._opt_algorithm_combo.currentIndexChanged.connect(self._on_opt_algorithm_changed)
         form.addRow("Algorithm", self._opt_algorithm_combo)
 
@@ -221,13 +263,93 @@ class AppSettingsDialog(QDialog):
         self._opt_bar_levels_spin = QSpinBox()
         self._opt_bar_levels_spin.setRange(1, 10)
         catalog_form.addRow("Longitudinal bar levels", self._opt_bar_levels_spin)
+        self._opt_bar_catalog_edit = QLineEdit()
+        catalog_form.addRow("Longitudinal bar sizes (mm)", self._opt_bar_catalog_edit)
         self._opt_concrete_fc_check = QCheckBox("Vary concrete f'c")
-        catalog_form.addRow("", self._opt_concrete_fc_check)
+        catalog_form.addRow(self._opt_concrete_fc_check)
+        self._opt_concrete_fc_catalog_edit = QLineEdit()
+        catalog_form.addRow("Concrete f'c values (MPa)", self._opt_concrete_fc_catalog_edit)
         self._opt_rebar_fy_check = QCheckBox("Vary rebar fy")
-        catalog_form.addRow("", self._opt_rebar_fy_check)
+        catalog_form.addRow(self._opt_rebar_fy_check)
+        self._opt_rebar_fy_catalog_edit = QLineEdit()
+        catalog_form.addRow("Rebar fy values (MPa)", self._opt_rebar_fy_catalog_edit)
         layout.addWidget(catalog_box)
+
+        materials_box = QGroupBox("Materials and Cost Defaults")
+        materials_form = QFormLayout(materials_box)
+        self._opt_tie_material_edit = QLineEdit()
+        materials_form.addRow("Tie material", self._opt_tie_material_edit)
+        self._opt_tie_size_spin = QSpinBox()
+        self._opt_tie_size_spin.setRange(6, 40)
+        materials_form.addRow("Tie size (mm)", self._opt_tie_size_spin)
+        self._opt_tie_spacing_spin = QDoubleSpinBox()
+        self._opt_tie_spacing_spin.setRange(10.0, 1000.0)
+        materials_form.addRow("Tie spacing (mm)", self._opt_tie_spacing_spin)
+        self._opt_cover_spin = QDoubleSpinBox()
+        self._opt_cover_spin.setRange(0.0, 200.0)
+        materials_form.addRow("Cover (mm)", self._opt_cover_spin)
+        self._opt_corner_bar_catalog_edit = QLineEdit()
+        self._opt_corner_bar_catalog_edit.setPlaceholderText(
+            "comma-separated bar sizes, ascending"
+        )
+        materials_form.addRow("Corner bar size catalog", self._opt_corner_bar_catalog_edit)
+
+        self._opt_rebar_fu_table = QTableWidget(0, 2)
+        self._opt_rebar_fu_table.setHorizontalHeaderLabels(["fy (MPa)", "fu (MPa)"])
+        self._configure_optimization_table(self._opt_rebar_fu_table)
+        materials_form.addRow("Rebar fy to fu", self._opt_rebar_fu_table)
+        materials_form.addRow(self._table_buttons(self._opt_rebar_fu_table))
+
+        self._opt_concrete_price_table = QTableWidget(0, 2)
+        self._opt_concrete_price_table.setHorizontalHeaderLabels(
+            ["f'c (MPa)", "Price / m3"]
+        )
+        self._configure_optimization_table(self._opt_concrete_price_table)
+        materials_form.addRow("Concrete prices", self._opt_concrete_price_table)
+        materials_form.addRow(self._table_buttons(self._opt_concrete_price_table))
+
+        self._opt_default_rebar_price_spin = QDoubleSpinBox()
+        self._opt_default_rebar_price_spin.setRange(0.0, 1e9)
+        self._opt_default_rebar_price_spin.setDecimals(3)
+        materials_form.addRow(
+            "Default rebar price / kg", self._opt_default_rebar_price_spin
+        )
+        self._opt_rebar_price_table = QTableWidget(0, 2)
+        self._opt_rebar_price_table.setHorizontalHeaderLabels(
+            ["Bar size (mm)", "Price / kg"]
+        )
+        self._configure_optimization_table(self._opt_rebar_price_table)
+        materials_form.addRow("Rebar price overrides", self._opt_rebar_price_table)
+        materials_form.addRow(self._table_buttons(self._opt_rebar_price_table))
+
+        self._opt_concrete_density_spin = QDoubleSpinBox()
+        self._opt_concrete_density_spin.setRange(1.0, 10000.0)
+        materials_form.addRow("Concrete density (kg/m3)", self._opt_concrete_density_spin)
+        self._opt_steel_density_spin = QDoubleSpinBox()
+        self._opt_steel_density_spin.setRange(1.0, 20000.0)
+        materials_form.addRow("Steel density (kg/m3)", self._opt_steel_density_spin)
+        layout.addWidget(materials_box)
         layout.addStretch()
+        tab.setWidget(content)
         return tab
+
+    @staticmethod
+    def _configure_optimization_table(table: QTableWidget) -> None:
+        table.setMinimumHeight(130)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+
+    @staticmethod
+    def _table_buttons(table: QTableWidget) -> QWidget:
+        widget = QWidget()
+        layout = QHBoxLayout(widget)
+        add_button = QPushButton("Add")
+        add_button.clicked.connect(lambda: table.setRowCount(table.rowCount() + 1))
+        remove_button = QPushButton("Remove Selected")
+        remove_button.clicked.connect(lambda: _remove_selected_rows(table))
+        layout.addWidget(add_button)
+        layout.addWidget(remove_button)
+        layout.addStretch(1)
+        return widget
 
     def _on_opt_algorithm_changed(self) -> None:
         self._opt_dgbm_box.setVisible(self._opt_algorithm_combo.currentData() == "DGBM")
@@ -305,7 +427,9 @@ class AppSettingsDialog(QDialog):
         custom_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         custom_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         custom_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self._custom_fields_table.setItemDelegateForColumn(2, RtlTextDelegate(self._custom_fields_table))
+        self._custom_fields_table.setItemDelegateForColumn(
+            2, RtlTextDelegate(self._custom_fields_table)
+        )
         custom_fields_layout.addWidget(self._custom_fields_table)
         custom_fields_buttons = QHBoxLayout()
         add_field_button = QPushButton("Add…")
@@ -381,10 +505,52 @@ class AppSettingsDialog(QDialog):
         self._opt_bar_levels_spin.setValue(
             int(catalog.get("longitudinal_bar_size", {}).get("levels", 1))
         )
+        self._opt_bar_catalog_edit.setText(
+            ", ".join(
+                str(value)
+                for value in catalog.get("longitudinal_bar_size", {}).get("catalog", [])
+            )
+        )
         self._opt_concrete_fc_check.setChecked(
             bool(catalog.get("concrete_fc", {}).get("enabled", False))
         )
+        self._opt_concrete_fc_catalog_edit.setText(
+            ", ".join(
+                str(value) for value in catalog.get("concrete_fc", {}).get("catalog", [])
+            )
+        )
         self._opt_rebar_fy_check.setChecked(bool(catalog.get("rebar_fy", {}).get("enabled", False)))
+        self._opt_rebar_fy_catalog_edit.setText(
+            ", ".join(str(value) for value in catalog.get("rebar_fy", {}).get("catalog", []))
+        )
+
+        detailing = settings["detailing"]
+        self._opt_tie_material_edit.setText(str(detailing.get("tie_material", "")))
+        self._opt_tie_size_spin.setValue(int(detailing.get("tie_size", 10)))
+        self._opt_tie_spacing_spin.setValue(float(detailing.get("tie_spacing", 100.0)))
+        self._opt_cover_spin.setValue(float(detailing.get("cover", 40.0)))
+        self._opt_corner_bar_catalog_edit.setText(
+            ", ".join(str(value) for value in detailing.get("corner_bar_size_catalog", []))
+        )
+        _set_table_rows(
+            self._opt_rebar_fu_table,
+            list(detailing.get("rebar_fu_by_fy", {}).items()),
+        )
+
+        cost = settings["cost"]
+        _set_table_rows(
+            self._opt_concrete_price_table,
+            list(cost.get("concrete_prices", {}).items()),
+        )
+        self._opt_default_rebar_price_spin.setValue(
+            float(cost.get("default_rebar_price", 0.0))
+        )
+        _set_table_rows(
+            self._opt_rebar_price_table,
+            list(cost.get("rebar_prices", {}).items()),
+        )
+        self._opt_concrete_density_spin.setValue(float(cost.get("concrete_density", 2400.0)))
+        self._opt_steel_density_spin.setValue(float(cost.get("steel_density", 7850.0)))
 
     def _load_report(self, report: dict) -> None:
         self._workers_spin.setValue(report.get("workers", 4))
@@ -597,12 +763,33 @@ class AppSettingsDialog(QDialog):
         bar_entry = current["catalog"].setdefault("longitudinal_bar_size", {})
         bar_entry["levels"] = self._opt_bar_levels_spin.value()
         bar_entry.setdefault("enabled", True)
-        current["catalog"].setdefault("concrete_fc", {})["enabled"] = (
-            self._opt_concrete_fc_check.isChecked()
+        bar_entry["catalog"] = _parse_catalog(self._opt_bar_catalog_edit.text())
+        concrete_entry = current["catalog"].setdefault("concrete_fc", {})
+        concrete_entry["enabled"] = self._opt_concrete_fc_check.isChecked()
+        concrete_entry["catalog"] = _parse_catalog(
+            self._opt_concrete_fc_catalog_edit.text()
         )
-        current["catalog"].setdefault("rebar_fy", {})["enabled"] = (
-            self._opt_rebar_fy_check.isChecked()
-        )
+        rebar_entry = current["catalog"].setdefault("rebar_fy", {})
+        rebar_entry["enabled"] = self._opt_rebar_fy_check.isChecked()
+        rebar_entry["catalog"] = _parse_catalog(self._opt_rebar_fy_catalog_edit.text())
+
+        current["detailing"] = {
+            "tie_material": self._opt_tie_material_edit.text().strip(),
+            "tie_size": self._opt_tie_size_spin.value(),
+            "tie_spacing": self._opt_tie_spacing_spin.value(),
+            "cover": self._opt_cover_spin.value(),
+            "rebar_fu_by_fy": _table_rows_as_dict(self._opt_rebar_fu_table),
+            "corner_bar_size_catalog": _parse_catalog(
+                self._opt_corner_bar_catalog_edit.text()
+            ),
+        }
+        current["cost"] = {
+            "concrete_prices": _table_rows_as_dict(self._opt_concrete_price_table),
+            "default_rebar_price": self._opt_default_rebar_price_spin.value(),
+            "rebar_prices": _table_rows_as_dict(self._opt_rebar_price_table),
+            "concrete_density": self._opt_concrete_density_spin.value(),
+            "steel_density": self._opt_steel_density_spin.value(),
+        }
         return current
 
     def _accept(self) -> None:
