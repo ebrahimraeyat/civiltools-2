@@ -13,7 +13,10 @@ import json
 
 import pytest
 
-from civiltools.building.optimization_builder import build_optimization_objects
+from civiltools.building.optimization_builder import (
+    build_optimization_objects,
+    get_current_design,
+)
 from civiltools.building.optimization_config import OptimizationRunConfig
 
 etabs_api_optimization = pytest.importorskip("etabs_api.optimization")
@@ -114,3 +117,43 @@ def test_build_optimization_objects_requires_catalog(tmp_path):
 
     with pytest.raises(ValueError):
         build_optimization_objects(rc, etabs=object())
+
+
+def test_get_current_design_maps_groups_to_choice_indices(tmp_path, monkeypatch):
+    rc = _base_run_config(tmp_path)
+    config, *_ = build_optimization_objects(rc, etabs=object())
+    members, groups = etabs_api_optimization.build_property_groups_from_catalog_file(
+        rc.catalog_json_path
+    )
+
+    def fake_read(etabs, beam_names, column_names):
+        assert list(beam_names) == ["B1"]
+        assert list(column_names) == ["C1"]
+        return {
+            "beams": {"B1": {"width": 340.0, "height": 500.0}},
+            "columns": {"C1": {"width": 500.0, "height": 450.0, "longitudinal_bar_size": 25}},
+        }
+
+    monkeypatch.setattr(
+        etabs_api_optimization, "read_current_member_properties", fake_read
+    )
+
+    design = get_current_design(object(), members, groups)
+
+    assert design is not None
+    # etabs_api rejects a seed_design whose keys are not exactly the design variables.
+    assert set(design) == {variable.name for variable in config.design_space().variables}
+
+    by_name = {group.name: group for group in groups}
+    decoded = {
+        name: dict(zip(by_name[name].properties, by_name[name].choices[index]))
+        for name, index in design.items()
+    }
+    beam_group = next(group for group in groups if group.members == ("B1",))
+    column_group = next(group for group in groups if group.members == ("C1",))
+    assert decoded[beam_group.name] == {"width": 350, "height": 500}
+    assert decoded[column_group.name] == {
+        "width": 500,
+        "height": 450,
+        "longitudinal_bar_size": 25,
+    }

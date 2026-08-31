@@ -122,10 +122,10 @@ class OptimizationWorker(QThread):
             # working copy (identical to the original at this point).
             seed_design = None
             try:
-                _, property_groups = build_property_groups_from_catalog_file(
+                members, property_groups = build_property_groups_from_catalog_file(
                     self.run_config.catalog_json_path
                 )
-                seed_design = get_current_design(self.source_etabs, config, property_groups)
+                seed_design = get_current_design(self.source_etabs, members, property_groups)
             except Exception:
                 pass  # Seeding is optional
 

@@ -7,7 +7,7 @@ lives in one place and can be unit-tested against a stub ``etabs``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -248,69 +248,52 @@ def dgbm_available() -> bool:
     return importlib.util.find_spec("lightgbm") is not None
 
 
+def _nearest_choice(value: Any, choices: Sequence[Any]) -> Any:
+    """Snap a current model value onto the closest catalog choice."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        numeric = [choice for choice in choices if isinstance(choice, (int, float))]
+        if numeric:
+            return min(numeric, key=lambda choice: abs(choice - value))
+    return value if value in choices else choices[0]
+
+
 def get_current_design(
     etabs: Any,
-    config: Any,
-    property_groups: dict[str, Any],
+    members: Sequence[Any],
+    property_groups: Sequence[Any],
 ) -> dict[str, int] | None:
-    """Read current member properties from ETABS and return as design indices.
+    """Map the model's current properties onto design-space choice indices.
 
-    Returns a design dictionary with indices into the property choices,
-    or None if the current design cannot be extracted (seeding is optional).
+    ``members``/``property_groups`` are the two values returned by
+    ``build_property_groups_from_catalog_file``. Keys are group names, matching
+    the design variables etabs_api validates ``seed_design`` against. Returns
+    None if the current design cannot be read (seeding is optional).
     """
+    from etabs_api.optimization import read_current_member_properties
+
     try:
-        design = {}
+        beam_names = [member.name for member in members if member.member_type == "beam"]
+        column_names = [member.name for member in members if member.member_type == "column"]
+        current = read_current_member_properties(etabs, beam_names, column_names)
+        current_by_member = {**current.get("beams", {}), **current.get("columns", {})}
 
-        for group_name, group_data in property_groups.items():
-            member_name = group_data["member"]
-            is_beam = group_data.get("is_beam", False)
-
-            # Get member properties from ETABS
+        design: dict[str, int] = {}
+        for group in property_groups:
+            current_props = next(
+                (current_by_member[name] for name in group.members if name in current_by_member),
+                None,
+            )
+            if current_props is None:
+                continue
+            target = tuple(
+                _nearest_choice(current_props.get(property_name), choices)
+                for property_name, choices in group.properties.items()
+            )
             try:
-                if is_beam:
-                    # For beams: get section property name and read from it
-                    sect = etabs.frame_obj.get_section_name(member_name)
-                    if not sect:
-                        return None
-                    # Read section properties (width, height, rebar, concrete grade)
-                    current_props = {
-                        "width": etabs.prop_frame.get_section_b3(sect),
-                        "height": etabs.prop_frame.get_section_d(sect),
-                    }
-                else:
-                    # For columns: similar approach
-                    sect = etabs.frame_obj.get_section_name(member_name)
-                    if not sect:
-                        return None
-                    current_props = {
-                        "width": etabs.prop_frame.get_section_b3(sect),
-                        "height": etabs.prop_frame.get_section_d(sect),
-                    }
-            except Exception:
-                return None
-
-            # Map current properties to indices in choices
-            for prop_name, prop_spec in group_data.get("properties", {}).items():
-                if prop_name not in current_props:
-                    continue
-
-                current_value = current_props.get(prop_name)
-                if current_value is None:
-                    continue
-
-                choices = prop_spec.get("choices", [])
-
-                # Find closest match in choices (for tolerance)
-                try:
-                    if isinstance(current_value, (int, float)) and choices:
-                        # Find exact match or closest value
-                        candidates = [c for c in choices if isinstance(c, (int, float))]
-                        if candidates:
-                            distances = [abs(c - current_value) for c in candidates]
-                            closest_index = distances.index(min(distances))
-                            design[f"{member_name}_{prop_name}"] = closest_index
-                except (ValueError, IndexError, TypeError):
-                    continue
+                design[group.name] = group.choices.index(target)
+            except ValueError:
+                # Combination filtered out by allowed_combinations — skip this group.
+                continue
 
         return design if design else None
     except Exception:
