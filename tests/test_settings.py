@@ -148,3 +148,35 @@ def test_legacy_company_engineer_values_fill_bilingual_keys(tmp_path):
     assert report["company_name_fa"] == "Legacy Co"
     assert report["engineer_en"] == "Legacy Engineer"
     assert report["engineer_fa"] == "Legacy Engineer"
+
+
+def test_slab_rebar_drawing_sets_are_normalized_and_completed(tmp_path):
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "drawing": {
+                    "active_slab_rebar_set": "Mahanit",
+                    "slab_rebar_sets": [
+                        {
+                            "name": "Mahanit",
+                            "values": {
+                                "continuous_top": "225",
+                                "bar_priority": ["phi16"],
+                                "allowed_bar_sizes": ["phi16"],
+                            },
+                        }
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    drawing = Settings(path=settings_path).get("drawing")
+    assert drawing["active_slab_rebar_set"] == "Mahanit"
+    drawing_set = drawing["slab_rebar_sets"][0]
+    assert drawing_set["values"]["continuous_top"] == 225.0
+    assert drawing_set["values"]["continuous_bottom"] == 113.0
+    assert drawing_set["values"]["bar_priority"][0] == "phi16"
+    assert drawing_set["values"]["allowed_bar_sizes"] == ["phi16"]

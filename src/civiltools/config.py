@@ -54,6 +54,70 @@ _SETTINGS_FILE = "settings.json"
 SETTINGS_SCHEMA_VERSION = 1
 MIN_REPORT_WORKERS = 1
 MAX_REPORT_WORKERS = 16
+SLAB_REBAR_BAR_SIZES = (
+    "phi8",
+    "phi10",
+    "phi12",
+    "phi14",
+    "phi16",
+    "phi18",
+    "phi20",
+    "phi22",
+    "phi25",
+)
+
+
+def default_slab_rebar_drawing_values() -> dict:
+    """Return a complete set of slab-rebar drawing parameters."""
+    return {
+        "layers": ["A"],
+        "separate_layers": False,
+        "top": True,
+        "bottom": True,
+        "apply_min_reinforcement": True,
+        "min_fc": 30.0,
+        "min_fy": 340.0,
+        "min_bw": 12.0,
+        "min_d": 27.0,
+        "cover": 25.0,
+        "continuous_top": 127.0,
+        "continuous_bottom": 113.0,
+        "region_threshold": 0.0,
+        "min_area_threshold": 0.0,
+        "extend_length": 0.0,
+        "min_bar_length": 0.0,
+        "allowed_bar_sizes": ["phi8", "phi10", "phi12"],
+        "bar_priority": [
+            "phi8",
+            "phi10",
+            "phi12",
+            "phi14",
+            "phi16",
+            "phi18",
+            "phi20",
+            "phi22",
+            "phi25",
+        ],
+        "single_size_only": True,
+        "max_bars_per_region": 4,
+        "auto_hook_at_boundary": True,
+        "automatic_hook_length": True,
+        "hook_length": 200.0,
+        "support_zone": 300.0,
+        "write_dxf": True,
+        "write_summary": False,
+        "open_output": True,
+    }
+
+
+def default_drawing_preferences() -> dict:
+    """Return application-wide drawing defaults."""
+    return {
+        "active_slab_rebar_set": "Default",
+        "slab_rebar_sets": [
+            {"name": "Default", "values": default_slab_rebar_drawing_values()}
+        ],
+    }
 
 
 def _default_report_sections() -> list[dict]:
@@ -97,6 +161,7 @@ def _default_settings() -> dict:
             "engineer_fa": "",
             "custom_project_fields": [],
         },
+        "drawing": default_drawing_preferences(),
     }
 
 
@@ -231,11 +296,121 @@ def _normalize_report(raw_report) -> dict:
     return normalized
 
 
+def _normalize_slab_rebar_values(raw_values) -> dict:
+    defaults = default_slab_rebar_drawing_values()
+    raw = raw_values if isinstance(raw_values, dict) else {}
+    normalized = copy.deepcopy(defaults)
+
+    boolean_keys = (
+        "separate_layers",
+        "top",
+        "bottom",
+        "apply_min_reinforcement",
+        "single_size_only",
+        "auto_hook_at_boundary",
+        "automatic_hook_length",
+        "write_dxf",
+        "write_summary",
+        "open_output",
+    )
+    for key in boolean_keys:
+        if key in raw:
+            normalized[key] = bool(raw[key])
+
+    numeric_keys = (
+        "min_fc",
+        "min_fy",
+        "min_bw",
+        "min_d",
+        "cover",
+        "continuous_top",
+        "continuous_bottom",
+        "region_threshold",
+        "min_area_threshold",
+        "extend_length",
+        "min_bar_length",
+        "hook_length",
+        "support_zone",
+    )
+    for key in numeric_keys:
+        try:
+            normalized[key] = float(raw.get(key, defaults[key]))
+        except (TypeError, ValueError):
+            normalized[key] = defaults[key]
+
+    try:
+        normalized["max_bars_per_region"] = int(
+            raw.get("max_bars_per_region", defaults["max_bars_per_region"])
+        )
+    except (TypeError, ValueError):
+        normalized["max_bars_per_region"] = defaults["max_bars_per_region"]
+
+    layers = raw.get("layers", defaults["layers"])
+    normalized["layers"] = (
+        [layer for layer in ("A", "B", "Other") if layer in layers]
+        if isinstance(layers, list)
+        else defaults["layers"]
+    )
+
+    priority = raw.get("bar_priority", defaults["bar_priority"])
+    if not isinstance(priority, list):
+        priority = defaults["bar_priority"]
+    normalized["bar_priority"] = [
+        size for size in priority if size in SLAB_REBAR_BAR_SIZES
+    ]
+    normalized["bar_priority"].extend(
+        size for size in SLAB_REBAR_BAR_SIZES if size not in normalized["bar_priority"]
+    )
+
+    allowed = raw.get("allowed_bar_sizes", defaults["allowed_bar_sizes"])
+    normalized["allowed_bar_sizes"] = (
+        [size for size in normalized["bar_priority"] if size in allowed]
+        if isinstance(allowed, list)
+        else defaults["allowed_bar_sizes"]
+    )
+    return normalized
+
+
+def _normalize_drawing(raw_drawing) -> dict:
+    raw = raw_drawing if isinstance(raw_drawing, dict) else {}
+    normalized_sets = []
+    seen_names = set()
+    raw_sets = raw.get("slab_rebar_sets", [])
+    if isinstance(raw_sets, list):
+        for raw_set in raw_sets:
+            if not isinstance(raw_set, dict):
+                continue
+            name = str(raw_set.get("name") or "").strip()
+            name_key = name.casefold()
+            if not name or name_key in seen_names:
+                continue
+            seen_names.add(name_key)
+            normalized_sets.append(
+                {
+                    "name": name,
+                    "values": _normalize_slab_rebar_values(raw_set.get("values")),
+                }
+            )
+
+    if not normalized_sets and "slab_rebar_sets" not in raw:
+        normalized_sets = default_drawing_preferences()["slab_rebar_sets"]
+
+    names = {drawing_set["name"] for drawing_set in normalized_sets}
+    active = str(raw.get("active_slab_rebar_set") or "").strip()
+    if active not in names:
+        active = normalized_sets[0]["name"] if normalized_sets else ""
+    return {
+        "active_slab_rebar_set": active,
+        "slab_rebar_sets": normalized_sets,
+    }
+
+
 def _normalize_settings(raw_data) -> dict:
     defaults = _default_settings()
     raw = copy.deepcopy(raw_data) if isinstance(raw_data, dict) else {}
     normalized = {**defaults, **raw}
     normalized["report"] = _normalize_report(raw.get("report"))
+    normalized["drawing"] = _normalize_drawing(raw.get("drawing"))
     normalized["settings_schema_version"] = SETTINGS_SCHEMA_VERSION
     return normalized
 

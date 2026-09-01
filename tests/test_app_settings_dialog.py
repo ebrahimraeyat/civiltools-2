@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QScrollArea, QTableWidgetItem
+from PySide6.QtWidgets import QDialog, QMessageBox, QScrollArea, QTableWidgetItem
 
 from civiltools.building.optimization_config import OptimizationRunConfig
 from civiltools.config import Settings
@@ -26,7 +26,8 @@ def test_settings_dialog_saves_general_and_report_preferences(qtbot, tmp_path, m
     dialog = AppSettingsDialog(settings)
     qtbot.addWidget(dialog)
 
-    assert dialog._tabs.count() == 3
+    assert dialog._tabs.count() == 4
+    assert dialog._tabs.tabText(dialog._drawing_tab_index) == "Drawing"
     assert isinstance(dialog._sections.itemDelegateForColumn(2), RtlTextDelegate)
     assert dialog._workers_spin.minimum() == 1
     assert dialog._workers_spin.maximum() == 16
@@ -139,8 +140,8 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert dialog._opt_step_widgets["beam_width"]["step"].value() == 5
     assert dialog._opt_step_widgets["beam_width"]["levels"].value() == 1
     assert dialog._opt_bar_levels_spin.value() == 1
-    assert isinstance(dialog._tabs.widget(2), QScrollArea)
-    assert dialog._tabs.widget(2).widget().layout() is not None
+    assert isinstance(dialog._tabs.widget(3), QScrollArea)
+    assert dialog._tabs.widget(3).widget().layout() is not None
     assert dialog._opt_bar_catalog_edit.text().startswith("8, 10, 12")
     assert dialog._opt_concrete_fc_catalog_edit.text() == "20, 25, 30, 35, 40, 45, 50"
     assert dialog._opt_rebar_fy_catalog_edit.text() == "300, 340, 400, 500"
@@ -165,4 +166,51 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert run_config.algorithm["population_size"] == 10
     assert run_config.detailing["tie_material"] == "AIII"
     assert run_config.cost["default_rebar_price"] == 2.5
+
+
+def test_settings_dialog_manages_and_saves_slab_rebar_sets(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
+    settings = Settings(path=tmp_path / "settings.json")
+    dialog = AppSettingsDialog(settings)
+    qtbot.addWidget(dialog)
+
+    from civiltools.config import default_slab_rebar_drawing_values
+    from civiltools.gui.dialogs.slab_rebar_set_dialog import SlabRebarSetDialog
+
+    edited_set = {
+        "name": "Mahanit",
+        "values": {
+            **default_slab_rebar_drawing_values(),
+            "continuous_top": 225.0,
+        },
+    }
+    monkeypatch.setattr(
+        SlabRebarSetDialog,
+        "exec",
+        lambda self: QDialog.DialogCode.Accepted,
+    )
+    monkeypatch.setattr(SlabRebarSetDialog, "drawing_set", lambda self: edited_set)
+    dialog._add_slab_rebar_set()
+    assert dialog._slab_rebar_sets_list.currentItem().text() == "Mahanit"
+
+    renamed_set = {**edited_set, "name": "Mahanit Office"}
+    monkeypatch.setattr(SlabRebarSetDialog, "drawing_set", lambda self: renamed_set)
+    dialog._edit_slab_rebar_set()
+    assert dialog._slab_rebar_sets_list.currentItem().text() == "Mahanit Office"
+    assert dialog._apply() is True
+
+    restored = Settings(path=tmp_path / "settings.json").get("drawing")
+    saved = next(item for item in restored["slab_rebar_sets"] if item["name"] == "Mahanit Office")
+    assert saved["values"]["continuous_top"] == 225.0
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *args, **kwargs: QMessageBox.StandardButton.Yes,
+    )
+    dialog._delete_slab_rebar_set()
+    assert all(item["name"] != "Mahanit Office" for item in dialog._slab_rebar_sets)
+    assert dialog._apply() is True
+    restored = Settings(path=tmp_path / "settings.json").get("drawing")
+    assert all(item["name"] != "Mahanit Office" for item in restored["slab_rebar_sets"])
 

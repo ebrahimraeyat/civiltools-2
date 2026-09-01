@@ -21,10 +21,12 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QStyle,
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
@@ -40,7 +42,7 @@ from civiltools.commands.optimization_settings import (
     load_optimization_settings,
     save_optimization_settings,
 )
-from civiltools.config import Settings, default_report_preferences
+from civiltools.config import Settings, default_drawing_preferences, default_report_preferences
 
 
 def _format_dimension_step_cm(value_mm: float) -> int:
@@ -135,6 +137,7 @@ class AppSettingsDialog(QDialog):
         self._tabs = QTabWidget()
         self._tabs.addTab(self._build_general_tab(), "General")
         self._tabs.addTab(self._build_report_tab(), "Report")
+        self._drawing_tab_index = self._tabs.addTab(self._build_drawing_tab(), "Drawing")
         self._tabs.addTab(self._build_optimization_tab(), "Optimization")
         layout.addWidget(self._tabs)
 
@@ -166,6 +169,47 @@ class AppSettingsDialog(QDialog):
         layout.addWidget(appearance_group)
         layout.addStretch()
         return tab
+
+    def _build_drawing_tab(self) -> QWidget:
+        tabs = QTabWidget()
+        slab_tab = QWidget()
+        layout = QVBoxLayout(slab_tab)
+        layout.addWidget(
+            QLabel(
+                "Named sets configure the slab-rebar drawing dialog, including scope, "
+                "optimizer, bar, hook, and output parameters."
+            )
+        )
+
+        self._slab_rebar_sets_list = QListWidget()
+        self._slab_rebar_sets_list.setAlternatingRowColors(True)
+        self._slab_rebar_sets_list.itemDoubleClicked.connect(self._edit_slab_rebar_set)
+        layout.addWidget(self._slab_rebar_sets_list, 1)
+
+        buttons = QHBoxLayout()
+        self._add_slab_set_button = QPushButton("Add Set")
+        self._add_slab_set_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogNewFolder)
+        )
+        self._add_slab_set_button.clicked.connect(self._add_slab_rebar_set)
+        self._edit_slab_set_button = QPushButton("Edit Set")
+        self._edit_slab_set_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView)
+        )
+        self._edit_slab_set_button.clicked.connect(self._edit_slab_rebar_set)
+        self._delete_slab_set_button = QPushButton("Delete Set")
+        self._delete_slab_set_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon)
+        )
+        self._delete_slab_set_button.clicked.connect(self._delete_slab_rebar_set)
+        buttons.addWidget(self._add_slab_set_button)
+        buttons.addWidget(self._edit_slab_set_button)
+        buttons.addWidget(self._delete_slab_set_button)
+        buttons.addStretch()
+        layout.addLayout(buttons)
+
+        tabs.addTab(slab_tab, "Slab")
+        return tabs
 
     def _build_optimization_tab(self) -> QWidget:
         tab = QScrollArea()
@@ -469,8 +513,102 @@ class AppSettingsDialog(QDialog):
     def _load(self) -> None:
         self._set_combo_data(self._appearance_combo, bool(self._settings.get("dark_theme", False)))
         self._set_combo_data(self._language_combo, self._settings.get("language", "en"))
-        self._load_report(copy.deepcopy(self._settings.get("report", default_report_preferences())))
+        report = self._settings.get("report") or default_report_preferences()
+        drawing = self._settings.get("drawing") or default_drawing_preferences()
+        self._load_report(copy.deepcopy(report))
+        self._load_drawing(
+            copy.deepcopy(drawing)
+        )
         self._load_optimization(load_optimization_settings())
+
+    def _load_drawing(self, drawing: dict) -> None:
+        self._slab_rebar_sets = copy.deepcopy(drawing.get("slab_rebar_sets", []))
+        self._active_slab_rebar_set = str(drawing.get("active_slab_rebar_set", ""))
+        self._refresh_slab_rebar_sets(self._active_slab_rebar_set)
+
+    def _refresh_slab_rebar_sets(self, selected_name: str = "") -> None:
+        self._slab_rebar_sets_list.clear()
+        selected_row = -1
+        for row, drawing_set in enumerate(self._slab_rebar_sets):
+            name = str(drawing_set.get("name", ""))
+            self._slab_rebar_sets_list.addItem(name)
+            if name == selected_name:
+                selected_row = row
+        if self._slab_rebar_sets:
+            self._slab_rebar_sets_list.setCurrentRow(max(selected_row, 0))
+
+    def _selected_slab_rebar_set_row(self) -> int:
+        return self._slab_rebar_sets_list.currentRow()
+
+    def _has_slab_rebar_set_name(self, name: str, exclude_row: int = -1) -> bool:
+        key = name.casefold()
+        return any(
+            row != exclude_row and str(drawing_set.get("name", "")).casefold() == key
+            for row, drawing_set in enumerate(self._slab_rebar_sets)
+        )
+
+    def _add_slab_rebar_set(self) -> None:
+        from civiltools.gui.dialogs.slab_rebar_set_dialog import SlabRebarSetDialog
+
+        dialog = SlabRebarSetDialog(parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        drawing_set = dialog.drawing_set()
+        if self._has_slab_rebar_set_name(drawing_set["name"]):
+            QMessageBox.warning(self, "Duplicate Set", "A drawing set with this name exists.")
+            return
+        self._slab_rebar_sets.append(drawing_set)
+        self._refresh_slab_rebar_sets(drawing_set["name"])
+
+    def _edit_slab_rebar_set(self, *_args) -> None:
+        row = self._selected_slab_rebar_set_row()
+        if row < 0:
+            return
+        from civiltools.gui.dialogs.slab_rebar_set_dialog import SlabRebarSetDialog
+
+        dialog = SlabRebarSetDialog(self._slab_rebar_sets[row], self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        drawing_set = dialog.drawing_set()
+        if self._has_slab_rebar_set_name(drawing_set["name"], exclude_row=row):
+            QMessageBox.warning(self, "Duplicate Set", "A drawing set with this name exists.")
+            return
+        old_name = self._slab_rebar_sets[row]["name"]
+        self._slab_rebar_sets[row] = drawing_set
+        if self._active_slab_rebar_set == old_name:
+            self._active_slab_rebar_set = drawing_set["name"]
+        self._refresh_slab_rebar_sets(drawing_set["name"])
+
+    def _delete_slab_rebar_set(self) -> None:
+        row = self._selected_slab_rebar_set_row()
+        if row < 0:
+            return
+        name = self._slab_rebar_sets[row]["name"]
+        answer = QMessageBox.question(
+            self,
+            "Delete Drawing Set",
+            f'Delete the drawing set "{name}"?',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        del self._slab_rebar_sets[row]
+        if self._active_slab_rebar_set == name:
+            self._active_slab_rebar_set = (
+                self._slab_rebar_sets[0]["name"] if self._slab_rebar_sets else ""
+            )
+        self._refresh_slab_rebar_sets(self._active_slab_rebar_set)
+
+    def _drawing_values(self) -> dict:
+        names = {drawing_set["name"] for drawing_set in self._slab_rebar_sets}
+        active = self._active_slab_rebar_set
+        if active not in names:
+            active = self._slab_rebar_sets[0]["name"] if self._slab_rebar_sets else ""
+        return {
+            "active_slab_rebar_set": active,
+            "slab_rebar_sets": copy.deepcopy(self._slab_rebar_sets),
+        }
 
     def _load_optimization(self, settings: dict) -> None:
         algorithm = settings["algorithm"]
@@ -732,6 +870,7 @@ class AppSettingsDialog(QDialog):
                 "dark_theme": self._appearance_combo.currentData(),
                 "language": self._language_combo.currentData(),
                 "report": report,
+                "drawing": self._drawing_values(),
             }
         )
         save_optimization_settings(self._optimization_values())

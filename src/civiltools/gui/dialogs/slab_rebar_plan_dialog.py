@@ -7,32 +7,34 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
     QDialog,
-    QVBoxLayout,
-    QHBoxLayout,
+    QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
-    QPushButton,
     QListWidget,
     QListWidgetItem,
-    QCheckBox,
-    QSpinBox,
-    QDoubleSpinBox,
-    QComboBox,
     QMessageBox,
-    QFileDialog,
+    QPushButton,
+    QSpinBox,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QVBoxLayout,
     QWidget,
 )
 
 from civiltools.commands.base import CommandResult
-from civiltools.gui.helpers import set_dialog_icon
+from civiltools.config import Settings, default_drawing_preferences
 from civiltools.gui.busy_dialog import BusyDialog
+from civiltools.gui.helpers import set_dialog_icon
 
 log = logging.getLogger(__name__)
 
@@ -40,11 +42,12 @@ log = logging.getLogger(__name__)
 class SlabRebarPlanDialog(QDialog):
     """Dialog for slab rebar plan generation with cache, preview, and DXF export."""
 
-    def __init__(self, etabs: Any = None, parent=None):
+    def __init__(self, etabs: Any = None, parent=None, settings: Settings | None = None):
         super().__init__(parent)
         self._etabs = etabs
+        self._settings = settings or Settings()
         self._result: CommandResult | None = None
-        
+
         # State
         self._cache_data: pd.DataFrame | None = None
         self._cache_time: float = 0.0
@@ -60,6 +63,7 @@ class SlabRebarPlanDialog(QDialog):
 
         self._build_ui()
         self._connect_signals()
+        self._load_drawing_sets()
 
     # ── UI Construction ─────────────────────────────────────────────────────
 
@@ -139,25 +143,25 @@ class SlabRebarPlanDialog(QDialog):
         # Layer & side filter
         filter_group = QGroupBox("Layer & Side Filters")
         filter_lay = QHBoxLayout(filter_group)
-        
+
         # Layers
         self.chk_layer_a = QCheckBox("Layer A")
         self.chk_layer_a.setChecked(True)
         filter_lay.addWidget(self.chk_layer_a)
-        
+
         self.chk_layer_b = QCheckBox("Layer B")
         filter_lay.addWidget(self.chk_layer_b)
-        
+
         self.chk_layer_other = QCheckBox("Layer Other")
         filter_lay.addWidget(self.chk_layer_other)
-        
+
         filter_lay.addSpacing(20)
-        
+
         self.chk_separate_layers = QCheckBox("Separate Layers (one plan per layer)")
         self.chk_separate_layers.setToolTip("When ON: generate separate DXF plans per layer")
         filter_lay.addWidget(self.chk_separate_layers)
         filter_lay.addStretch()
-        
+
         layout.addWidget(filter_group)
 
         # Top/Bottom
@@ -184,6 +188,22 @@ class SlabRebarPlanDialog(QDialog):
         right = QVBoxLayout()
         columns.addLayout(left, 1)
         columns.addLayout(right, 1)
+
+        set_group = QGroupBox("Drawing Set")
+        set_layout = QHBoxLayout(set_group)
+        set_layout.addWidget(QLabel("Slab rebar set:"))
+        self.combo_drawing_set = QComboBox()
+        self.combo_drawing_set.setToolTip(
+            "Apply a named slab-rebar drawing set from the application settings."
+        )
+        set_layout.addWidget(self.combo_drawing_set, 1)
+        self.btn_manage_drawing_sets = QPushButton("Manage Sets")
+        self.btn_manage_drawing_sets.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView)
+        )
+        self.btn_manage_drawing_sets.setToolTip("Open Settings > Drawing > Slab")
+        set_layout.addWidget(self.btn_manage_drawing_sets)
+        outer.addWidget(set_group)
         outer.addLayout(columns, 1)
 
         def _dspin(lo: float, hi: float, val: float, tip: str = "") -> QDoubleSpinBox:
@@ -441,8 +461,92 @@ class SlabRebarPlanDialog(QDialog):
         self.chk_hook_auto_len.toggled.connect(
             lambda checked: self.spin_hook_len.setEnabled(not checked)
         )
+        self.combo_drawing_set.currentIndexChanged.connect(
+            self._apply_selected_drawing_set
+        )
+        self.btn_manage_drawing_sets.clicked.connect(self._manage_drawing_sets)
 
     # ── Bar selection helpers ───────────────────────────────────────────────
+
+    def _load_drawing_sets(self, selected_name: str = "") -> None:
+        drawing = self._settings.get("drawing") or default_drawing_preferences()
+        drawing_sets = drawing.get("slab_rebar_sets", [])
+        active_name = selected_name or drawing.get("active_slab_rebar_set", "")
+        self.combo_drawing_set.blockSignals(True)
+        self.combo_drawing_set.clear()
+        selected_index = -1
+        for index, drawing_set in enumerate(drawing_sets):
+            self.combo_drawing_set.addItem(drawing_set["name"], drawing_set)
+            if drawing_set["name"] == active_name:
+                selected_index = index
+        if drawing_sets:
+            self.combo_drawing_set.setCurrentIndex(max(selected_index, 0))
+        self.combo_drawing_set.blockSignals(False)
+        self._apply_selected_drawing_set(persist=False)
+
+    def _apply_selected_drawing_set(self, _index: int = -1, persist: bool = True) -> None:
+        drawing_set = self.combo_drawing_set.currentData()
+        if not isinstance(drawing_set, dict):
+            return
+        values = drawing_set.get("values", {})
+        selected_layers = set(values.get("layers", []))
+        self.chk_layer_a.setChecked("A" in selected_layers)
+        self.chk_layer_b.setChecked("B" in selected_layers)
+        self.chk_layer_other.setChecked("Other" in selected_layers)
+        self.chk_separate_layers.setChecked(bool(values.get("separate_layers", False)))
+        self.chk_top.setChecked(bool(values.get("top", True)))
+        self.chk_bottom.setChecked(bool(values.get("bottom", True)))
+        self.chk_apply_min.setChecked(bool(values.get("apply_min_reinforcement", True)))
+        self.spin_min_fc.setValue(float(values.get("min_fc", 30.0)))
+        self.spin_min_fy.setValue(float(values.get("min_fy", 340.0)))
+        self.spin_min_bw.setValue(float(values.get("min_bw", 12.0)))
+        self.spin_min_d.setValue(float(values.get("min_d", 27.0)))
+        self.spin_cover.setValue(float(values.get("cover", 25.0)))
+        self.spin_cont_top.setValue(float(values.get("continuous_top", 125.0)))
+        self.spin_cont_bot.setValue(float(values.get("continuous_bottom", 113.0)))
+        self.spin_region_thr.setValue(float(values.get("region_threshold", 0.0)))
+        self.spin_min_area.setValue(float(values.get("min_area_threshold", 0.0)))
+        self.spin_extend.setValue(float(values.get("extend_length", 0.0)))
+        self.spin_min_bar.setValue(float(values.get("min_bar_length", 0.0)))
+        self._apply_bar_set(
+            values.get("bar_priority", []), values.get("allowed_bar_sizes", [])
+        )
+        self.chk_single_size.setChecked(bool(values.get("single_size_only", True)))
+        self.spin_max_bars.setValue(int(values.get("max_bars_per_region", 4)))
+        self.chk_auto_hook.setChecked(bool(values.get("auto_hook_at_boundary", True)))
+        self.chk_hook_auto_len.setChecked(bool(values.get("automatic_hook_length", True)))
+        self.spin_hook_len.setValue(float(values.get("hook_length", 200.0)))
+        self.spin_support_zone.setValue(float(values.get("support_zone", 300.0)))
+        self.chk_write_dxf.setChecked(bool(values.get("write_dxf", True)))
+        self.chk_write_summary.setChecked(bool(values.get("write_summary", False)))
+        self.chk_open_output.setChecked(bool(values.get("open_output", True)))
+
+        if persist:
+            drawing = self._settings.get("drawing") or default_drawing_preferences()
+            drawing["active_slab_rebar_set"] = drawing_set["name"]
+            self._settings.set("drawing", drawing)
+
+    def _apply_bar_set(self, priority: list[str], allowed: list[str]) -> None:
+        existing = {
+            self.bar_list.item(index).data(Qt.ItemDataRole.UserRole): self.bar_list.takeItem(index)
+            for index in range(self.bar_list.count() - 1, -1, -1)
+        }
+        ordered = [size for size in priority if size in existing]
+        ordered.extend(size for size in existing if size not in ordered)
+        for size in ordered:
+            item = existing[size]
+            item.setCheckState(
+                Qt.CheckState.Checked if size in allowed else Qt.CheckState.Unchecked
+            )
+            self.bar_list.addItem(item)
+
+    def _manage_drawing_sets(self) -> None:
+        from civiltools.gui.dialogs.app_settings_dialog import AppSettingsDialog
+
+        dialog = AppSettingsDialog(self._settings, self)
+        dialog._tabs.setCurrentIndex(dialog._drawing_tab_index)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._load_drawing_sets(self.combo_drawing_set.currentText())
 
     def _move_bar(self, direction: int):
         """Move the selected bar-size row up (-1) or down (+1) to change priority."""
@@ -572,7 +676,9 @@ class SlabRebarPlanDialog(QDialog):
         # Resolve bar size selection and priority
         allowed_sizes, bar_priority = self._get_bar_selection()
         if not allowed_sizes:
-            QMessageBox.warning(self, "Export", "Select at least one bar size in Strategy & Settings.")
+            QMessageBox.warning(
+                self, "Export", "Select at least one bar size in Strategy & Settings."
+            )
             return
 
         # Ask user for output path (default to the folder of the open ETABS model)
@@ -749,7 +855,7 @@ class SlabRebarPlanDialog(QDialog):
         """Populate checkable story list from cache."""
         if self._cache_data is None or self._cache_data.empty:
             return
-        
+
         self.story_list.clear()
         stories = sorted(self._cache_data["Story"].unique())
         for story in stories:
