@@ -277,7 +277,7 @@ class SlabRebarPlanDialog(QDialog):
         self.chk_write_dxf.setChecked(True)
         out_lay.addWidget(self.chk_write_dxf)
         self.chk_write_summary = QCheckBox("Write station summary table (Excel)")
-        self.chk_write_summary.setChecked(True)
+        self.chk_write_summary.setChecked(False)
         self.chk_write_summary.setToolTip(
             "Station-by-station comparison of ETABS demand, 1.33\u00d7 demand, "
             "continuous rebar and the rebar actually drawn."
