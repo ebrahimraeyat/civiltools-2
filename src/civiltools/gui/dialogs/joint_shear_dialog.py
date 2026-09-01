@@ -102,6 +102,7 @@ class JointShearDialog(QDialog):
         self._etabs  = etabs
         self._result: CommandResult | None = None
         self._worker: _Worker | None = None
+        self._structure_type = "Sway Intermediate"
 
         self.setWindowTitle("Joint Shear Check — ACI 318-19 §18.8")
         self.resize(1100, 700)
@@ -224,6 +225,7 @@ class JointShearDialog(QDialog):
         ductility_text = self._ductility_combo.currentText()
         ductility = "high" if "High" in ductility_text else "intermediate"
         structure_type = "Sway Special" if ductility == "high" else "Sway Intermediate"
+        self._structure_type = structure_type
         lambda_   = self._lambda_spin.value()
         cover_mm  = float(self._cover_spin.value())
 
@@ -322,7 +324,7 @@ class JointShearDialog(QDialog):
 
         self._result = CommandResult(title="Joint Shear", ok=all_ok, dataframe=df)
         self._report_params = {
-            "structure_type": structure_type,
+            "structure_type": self._structure_type,
             "show_js": mode != "software",
             "show_bc": mode != "software",
         }
