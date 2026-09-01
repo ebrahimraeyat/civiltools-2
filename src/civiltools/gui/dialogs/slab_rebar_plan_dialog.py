@@ -537,21 +537,31 @@ class SlabRebarPlanDialog(QDialog):
             service = SlabRebarService(self._etabs)
             return service.read_slab_rebars()
 
-        with BusyDialog("Reading ETABS Data…", "Fetching slab rebar design results…", parent=self) as dlg:
+        # Message boxes stay outside the `with` so the spinner is gone first.
+        with BusyDialog(
+            "Reading ETABS Data\u2026", "Fetching slab rebar design results\u2026", parent=self
+        ) as dlg:
             try:
                 self._cache_data = dlg.run(read_task)
-                self._read_count += 1
-                import time
-                self._cache_time = time.time()
-                self._update_cache_info()
-                self._populate_story_list()
-                self.btn_refresh.setEnabled(True)
-                self.btn_refresh_preview.setEnabled(True)
-                self.btn_export.setEnabled(True)
-                self.btn_summary_only.setEnabled(True)
-                QMessageBox.information(self, "Success", f"Loaded {len(self._cache_data)} rebar rows.")
             except Exception as e:
-                QMessageBox.critical(self, "Read Error", str(e))
+                error = str(e)
+            else:
+                error = None
+
+        if error is not None:
+            QMessageBox.critical(self, "Read Error", error)
+            return
+
+        self._read_count += 1
+        import time
+        self._cache_time = time.time()
+        self._update_cache_info()
+        self._populate_story_list()
+        self.btn_refresh.setEnabled(True)
+        self.btn_refresh_preview.setEnabled(True)
+        self.btn_export.setEnabled(True)
+        self.btn_summary_only.setEnabled(True)
+        QMessageBox.information(self, "Success", f"Loaded {len(self._cache_data)} rebar rows.")
 
     def _on_refresh(self):
         """Refresh cache from ETABS."""
@@ -668,8 +678,13 @@ class SlabRebarPlanDialog(QDialog):
             try:
                 export_result = dlg.run(export_task)
             except Exception as e:
-                QMessageBox.critical(self, "Export Error", str(e))
-                return
+                error = str(e)
+            else:
+                error = None
+
+        if error is not None:
+            QMessageBox.critical(self, "Export Error", error)
+            return
 
         self._summary_df = export_result.summary
         self._excel_path = export_result.excel_path
