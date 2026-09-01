@@ -575,11 +575,11 @@ class SlabRebarPlanDialog(QDialog):
             QMessageBox.warning(self, "Export", "Select at least one bar size in Strategy & Settings.")
             return
 
-        # Ask user for output path (optional; default to report folder)
+        # Ask user for output path (default to the folder of the open ETABS model)
         try:
-            report_folder = self._etabs.get_new_filename_in_folder_and_add_name("report", "slab_rebar_plan")[0]
+            default_folder = Path(self._etabs.get_filepath())
         except Exception:
-            report_folder = Path.home() / "Documents"
+            default_folder = Path.home() / "Documents"
 
         if write_dxf:
             caption = "Export Slab Rebar Plan to DXF"
@@ -592,7 +592,7 @@ class SlabRebarPlanDialog(QDialog):
                 ".xlsx",
             )
         path, _ = QFileDialog.getSaveFileName(
-            self, caption, str(Path(report_folder) / f"slab_rebar_plan{suffix}"), filt
+            self, caption, str(default_folder / f"slab_rebar_plan{suffix}"), filt
         )
         if not path:
             return
