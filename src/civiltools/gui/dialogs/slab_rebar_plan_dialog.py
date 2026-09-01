@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QWidget,
 )
 
 from civiltools.commands.base import CommandResult
@@ -47,6 +48,9 @@ class SlabRebarPlanDialog(QDialog):
         self._cache_data: pd.DataFrame | None = None
         self._cache_time: float = 0.0
         self._read_count: int = 0
+        self._summary_df: pd.DataFrame | None = None
+        self._excel_path: str | None = None
+        self.report_params: dict[str, Any] = {}
 
         self.setWindowTitle("Slab Rebar Plan")
         self.setMinimumSize(900, 700)
@@ -77,13 +81,27 @@ class SlabRebarPlanDialog(QDialog):
         preview_w = self._build_preview_tab()
         tabs.addTab(preview_w, "Preview")
 
+        # TAB 4: Summary Table
+        summary_w = self._build_summary_tab()
+        self._summary_tab_index = tabs.addTab(summary_w, "Summary Table")
+        self._tabs = tabs
+
         main_layout.addWidget(tabs, 1)
 
         # ── Bottom buttons ──────────────────────────────────────────────────
         btn_layout = QHBoxLayout()
-        self.btn_export = QPushButton("Export to DXF")
+        self.btn_export = QPushButton("Run && Export")
+        self.btn_export.setToolTip(
+            "Run the optimizer and write the outputs selected in Strategy & Settings"
+        )
         self.btn_export.setEnabled(False)
         btn_layout.addWidget(self.btn_export)
+        self.btn_summary_only = QPushButton("Summary Table Only")
+        self.btn_summary_only.setToolTip(
+            "Run the optimizer and write only the Excel station summary table"
+        )
+        self.btn_summary_only.setEnabled(False)
+        btn_layout.addWidget(self.btn_summary_only)
         btn_layout.addStretch()
         self.btn_close = QPushButton("Close")
         btn_layout.addWidget(self.btn_close)
@@ -91,7 +109,6 @@ class SlabRebarPlanDialog(QDialog):
 
     def _build_read_filter_tab(self) -> QWidget:
         """Build Read & Filter tab."""
-        from PySide6.QtWidgets import QWidget
         w = QWidget()
         layout = QVBoxLayout(w)
 
@@ -159,7 +176,6 @@ class SlabRebarPlanDialog(QDialog):
 
     def _build_strategy_tab(self) -> QWidget:
         """Build Strategy & Settings tab."""
-        from PySide6.QtWidgets import QWidget, QScrollArea
         w = QWidget()
         layout = QVBoxLayout(w)
 
@@ -335,12 +351,91 @@ class SlabRebarPlanDialog(QDialog):
         bars_lay.addLayout(row_max_bars)
 
         layout.addWidget(bars_group)
+
+        # ── 90° hooks & detailing ───────────────────────────────────────────
+        hook_group = QGroupBox("90\u00b0 Hooks && Detailing")
+        hook_lay = QVBoxLayout(hook_group)
+
+        self.chk_auto_hook = QCheckBox(
+            "Auto hooks at slab edges && openings (Straight / L-shape / U-shape)"
+        )
+        self.chk_auto_hook.setChecked(True)
+        self.chk_auto_hook.setToolTip(
+            "Detect bar ends that fall outside the slab boundary or inside an opening "
+            "and bend them 90\u00b0 into the slab."
+        )
+        hook_lay.addWidget(self.chk_auto_hook)
+
+        self.chk_hook_auto_len = QCheckBox("Hook length = 12 \u00d7 max bar diameter of the group")
+        self.chk_hook_auto_len.setChecked(True)
+        hook_lay.addWidget(self.chk_hook_auto_len)
+
+        row_hook_len = QHBoxLayout()
+        row_hook_len.addWidget(QLabel("Manual Hook Length (mm):"))
+        self.spin_hook_len = QDoubleSpinBox()
+        self.spin_hook_len.setRange(0, 1000)
+        self.spin_hook_len.setValue(200)
+        self.spin_hook_len.setEnabled(False)
+        row_hook_len.addWidget(self.spin_hook_len)
+        row_hook_len.addStretch()
+        hook_lay.addLayout(row_hook_len)
+
+        row_cover = QHBoxLayout()
+        row_cover.addWidget(QLabel("Cover (mm):"))
+        self.spin_cover = QDoubleSpinBox()
+        self.spin_cover.setRange(0, 200)
+        self.spin_cover.setValue(25)
+        row_cover.addWidget(self.spin_cover)
+        row_cover.addStretch()
+        hook_lay.addLayout(row_cover)
+
+        row_deff = QHBoxLayout()
+        row_deff.addWidget(QLabel("Effective Depth d (mm, 0 = auto):"))
+        self.spin_d_eff = QDoubleSpinBox()
+        self.spin_d_eff.setRange(0, 2000)
+        self.spin_d_eff.setValue(0)
+        row_deff.addWidget(self.spin_d_eff)
+        row_deff.addStretch()
+        hook_lay.addLayout(row_deff)
+
+        row_support = QHBoxLayout()
+        row_support.addWidget(QLabel("Support Zone (mm):"))
+        self.spin_support_zone = QDoubleSpinBox()
+        self.spin_support_zone.setRange(0, 5000)
+        self.spin_support_zone.setValue(300)
+        self.spin_support_zone.setToolTip(
+            "Fallback zone at strip ends used for hook assignment when no slab "
+            "boundary geometry is available."
+        )
+        row_support.addWidget(self.spin_support_zone)
+        row_support.addStretch()
+        hook_lay.addLayout(row_support)
+
+        layout.addWidget(hook_group)
+
+        # ── Output options ──────────────────────────────────────────────────
+        out_group = QGroupBox("Output")
+        out_lay = QVBoxLayout(out_group)
+        self.chk_write_dxf = QCheckBox("Write DXF plan(s)")
+        self.chk_write_dxf.setChecked(True)
+        out_lay.addWidget(self.chk_write_dxf)
+        self.chk_write_summary = QCheckBox("Write station summary table (Excel)")
+        self.chk_write_summary.setChecked(True)
+        self.chk_write_summary.setToolTip(
+            "Station-by-station comparison of ETABS demand, 1.33\u00d7 demand, "
+            "continuous rebar and the rebar actually drawn."
+        )
+        out_lay.addWidget(self.chk_write_summary)
+        self.chk_open_output = QCheckBox("Open generated files when finished")
+        self.chk_open_output.setChecked(True)
+        out_lay.addWidget(self.chk_open_output)
+        layout.addWidget(out_group)
+
         layout.addStretch()
         return w
 
     def _build_preview_tab(self) -> QWidget:
         """Build Preview tab."""
-        from PySide6.QtWidgets import QWidget
         w = QWidget()
         layout = QVBoxLayout(w)
 
@@ -366,15 +461,38 @@ class SlabRebarPlanDialog(QDialog):
 
         return w
 
+    def _build_summary_tab(self) -> QWidget:
+        """Build the station summary table tab."""
+        w = QWidget()
+        layout = QVBoxLayout(w)
+
+        info_lay = QHBoxLayout()
+        self.lbl_summary_info = QLabel("No summary table generated yet.")
+        info_lay.addWidget(self.lbl_summary_info)
+        info_lay.addStretch()
+        self.btn_open_summary = QPushButton("Open in Excel")
+        self.btn_open_summary.setEnabled(False)
+        info_lay.addWidget(self.btn_open_summary)
+        layout.addLayout(info_lay)
+
+        self.table_summary = QTableWidget()
+        layout.addWidget(self.table_summary)
+        return w
+
     def _connect_signals(self):
         """Wire up signal slots."""
         self.btn_read.clicked.connect(self._on_read)
         self.btn_refresh.clicked.connect(self._on_refresh)
         self.btn_refresh_preview.clicked.connect(self._on_refresh_preview)
         self.btn_export.clicked.connect(self._on_export)
-        self.btn_close.clicked.connect(self.reject)
+        self.btn_summary_only.clicked.connect(self._on_summary_only)
+        self.btn_open_summary.clicked.connect(self._on_open_summary)
+        self.btn_close.clicked.connect(self._on_close)
         self.btn_bar_up.clicked.connect(lambda: self._move_bar(-1))
         self.btn_bar_down.clicked.connect(lambda: self._move_bar(1))
+        self.chk_hook_auto_len.toggled.connect(
+            lambda checked: self.spin_hook_len.setEnabled(not checked)
+        )
 
     # ── Bar selection helpers ───────────────────────────────────────────────
 
@@ -430,6 +548,7 @@ class SlabRebarPlanDialog(QDialog):
                 self.btn_refresh.setEnabled(True)
                 self.btn_refresh_preview.setEnabled(True)
                 self.btn_export.setEnabled(True)
+                self.btn_summary_only.setEnabled(True)
                 QMessageBox.information(self, "Success", f"Loaded {len(self._cache_data)} rebar rows.")
             except Exception as e:
                 QMessageBox.critical(self, "Read Error", str(e))
@@ -447,7 +566,23 @@ class SlabRebarPlanDialog(QDialog):
         self._populate_preview_table()
 
     def _on_export(self):
-        """Export to DXF."""
+        """Run the optimizer and write the outputs selected in Strategy & Settings."""
+        if not (self.chk_write_dxf.isChecked() or self.chk_write_summary.isChecked()):
+            QMessageBox.warning(
+                self, "Output", "Select at least one output (DXF plan or summary table)."
+            )
+            return
+        self._run_export(
+            write_dxf=self.chk_write_dxf.isChecked(),
+            write_summary=self.chk_write_summary.isChecked(),
+        )
+
+    def _on_summary_only(self):
+        """Run the optimizer and write only the Excel station summary table."""
+        self._run_export(write_dxf=False, write_summary=True)
+
+    def _run_export(self, write_dxf: bool, write_summary: bool):
+        """Filter the cache, run the optimizer and write DXF / Excel outputs."""
         if self._cache_data is None or self._cache_data.empty:
             QMessageBox.warning(self, "Export", "No data to export. Read from ETABS first.")
             return
@@ -458,11 +593,11 @@ class SlabRebarPlanDialog(QDialog):
             item = self.story_list.item(i)
             if item.checkState() == Qt.CheckState.Checked:
                 selected_stories.append(item.text())
-        
+
         if not selected_stories:
             QMessageBox.warning(self, "Export", "No stories selected.")
             return
-        
+
         # Filter cache by selected stories
         filtered_data = self._cache_data[self._cache_data["Story"].isin(selected_stories)]
 
@@ -487,47 +622,156 @@ class SlabRebarPlanDialog(QDialog):
             report_folder = self._etabs.get_new_filename_in_folder_and_add_name("report", "slab_rebar_plan")[0]
         except Exception:
             report_folder = Path.home() / "Documents"
-        
+
+        if write_dxf:
+            caption = "Export Slab Rebar Plan to DXF"
+            filt = "DXF Files (*.dxf);;All Files (*)"
+            suffix = ".dxf"
+        else:
+            caption, filt, suffix = (
+                "Save Slab Rebar Summary Table",
+                "Excel Files (*.xlsx);;All Files (*)",
+                ".xlsx",
+            )
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export Slab Rebar Plan to DXF", 
-            str(report_folder / "slab_rebar_plan.dxf"),
-            "DXF Files (*.dxf);;All Files (*)"
+            self, caption, str(Path(report_folder) / f"slab_rebar_plan{suffix}"), filt
         )
         if not path:
             return
+        # The exporter derives both the .dxf and the _summary.xlsx name from this stem.
+        base_path = Path(path).with_suffix(".dxf")
+
+        optimizer_params = self._build_optimizer_params(allowed_sizes, bar_priority)
 
         def export_task():
-            from civiltools.dxf.slab_rebar_export import export_slab_rebar_dxf
-            return export_slab_rebar_dxf(
+            from civiltools.dxf.slab_rebar_export import run_slab_rebar_export
+            return run_slab_rebar_export(
                 etabs=self._etabs,
                 data=filtered_data,
-                output_file=path,
-                layers=[l for l, c in [("A", self.chk_layer_a), ("B", self.chk_layer_b), ("Other", self.chk_layer_other)] if c.isChecked()],
+                output_file=base_path,
+                layers=self._selected_layers(),
                 separate_layers=self.chk_separate_layers.isChecked(),
                 top=self.chk_top.isChecked(),
                 bottom=self.chk_bottom.isChecked(),
-                optimizer_params={
-                    "continuous_rebar_top": self.spin_cont_top.value(),
-                    "continuous_rebar_bot": self.spin_cont_bot.value(),
-                    "region_threshold": self.spin_region_thr.value(),
-                    "min_area_threshold": self.spin_min_area.value(),
-                    "extend_length": self.spin_extend.value(),
-                    "min_bar_length": self.spin_min_bar.value(),
-                    "max_bars_per_point": self.spin_max_bars.value(),
-                    "allowed_bar_sizes": allowed_sizes,
-                    "bar_priority": bar_priority,
-                    "single_size_only": self.chk_single_size.isChecked(),
-                }
+                optimizer_params=optimizer_params,
+                write_dxf=write_dxf,
+                write_summary=write_summary,
+                open_output=self.chk_open_output.isChecked(),
             )
 
-        with BusyDialog("Exporting…", "Generating DXF with optimized rebar layout…", parent=self) as dlg:
+        status = (
+            "Generating DXF with optimized rebar layout\u2026"
+            if write_dxf
+            else "Building station summary table\u2026"
+        )
+        with BusyDialog("Running Slab Rebar Optimizer…", status, parent=self) as dlg:
             try:
-                summary = dlg.run(export_task)
-                QMessageBox.information(self, "Export Complete", summary)
+                export_result = dlg.run(export_task)
             except Exception as e:
                 QMessageBox.critical(self, "Export Error", str(e))
+                return
+
+        self._summary_df = export_result.summary
+        self._excel_path = export_result.excel_path
+        self._populate_summary_table()
+        self._build_result(export_result, optimizer_params)
+        QMessageBox.information(self, "Run Complete", export_result.text)
+
+    def _on_open_summary(self):
+        """Open the generated Excel summary table."""
+        if not self._excel_path:
+            return
+        from civiltools.dxf.slab_rebar_export import open_path
+        open_path(self._excel_path)
+
+    def _on_close(self):
+        """Accept when a result is available so the main window shows a tab."""
+        if self._result is not None:
+            self.accept()
+        else:
+            self.reject()
 
     # ── Helpers ─────────────────────────────────────────────────────────────
+
+    def _selected_layers(self) -> list[str]:
+        """Return the checked rebar layer names."""
+        return [
+            name
+            for name, chk in (
+                ("A", self.chk_layer_a),
+                ("B", self.chk_layer_b),
+                ("Other", self.chk_layer_other),
+            )
+            if chk.isChecked()
+        ]
+
+    def _build_optimizer_params(
+        self, allowed_sizes: list[str], bar_priority: list[str]
+    ) -> dict[str, Any]:
+        """Collect optimizer/hook settings from the Strategy & Settings tab."""
+        from civiltools.building.slab_rebar_service import build_optimizer_params
+
+        hook_length = None if self.chk_hook_auto_len.isChecked() else self.spin_hook_len.value()
+        d_eff = self.spin_d_eff.value() or None
+        return build_optimizer_params(
+            continuous_rebar_top=self.spin_cont_top.value(),
+            continuous_rebar_bot=self.spin_cont_bot.value(),
+            region_threshold=self.spin_region_thr.value(),
+            min_area_threshold=self.spin_min_area.value(),
+            extend_length=self.spin_extend.value(),
+            min_bar_length=self.spin_min_bar.value(),
+            max_bars_per_point=self.spin_max_bars.value(),
+            allowed_bar_sizes=allowed_sizes,
+            bar_priority=bar_priority,
+            single_size_only=self.chk_single_size.isChecked(),
+            auto_hook_at_boundary=self.chk_auto_hook.isChecked(),
+            hook_length=hook_length,
+            cover=self.spin_cover.value(),
+            d_effective=d_eff,
+            support_zone=self.spin_support_zone.value(),
+        )
+
+    def _build_result(self, export_result: Any, optimizer_params: dict[str, Any]):
+        """Store a CommandResult so the main window can show the summary as a tab."""
+        summary = export_result.summary
+        if summary is None or summary.empty:
+            self._result = None
+            return
+        self.report_params = optimizer_params
+        self._result = CommandResult(
+            title="Slab Rebar Summary",
+            dataframe=summary,
+            summary=export_result.text,
+            ok=True,
+        )
+
+    def _populate_summary_table(self):
+        """Fill the Summary Table tab from the generated dataframe."""
+        df = self._summary_df
+        if df is None or df.empty:
+            self.table_summary.clear()
+            self.table_summary.setRowCount(0)
+            self.table_summary.setColumnCount(0)
+            self.lbl_summary_info.setText("No summary table generated yet.")
+            self.btn_open_summary.setEnabled(False)
+            return
+
+        self.table_summary.setColumnCount(len(df.columns))
+        self.table_summary.setHorizontalHeaderLabels([str(c) for c in df.columns])
+        self.table_summary.setRowCount(len(df))
+        for row_idx, (_, row) in enumerate(df.iterrows()):
+            for col_idx, value in enumerate(row):
+                text = f"{value:,.2f}" if isinstance(value, float) else str(value)
+                self.table_summary.setItem(row_idx, col_idx, QTableWidgetItem(text))
+        self.table_summary.resizeColumnsToContents()
+
+        info = f"{len(df)} stations"
+        if self._excel_path:
+            info += f" — {Path(self._excel_path).name}"
+        self.lbl_summary_info.setText(info)
+        self.btn_open_summary.setEnabled(bool(self._excel_path))
+        if getattr(self, "_summary_tab_index", None) is not None:
+            self._tabs.setCurrentIndex(self._summary_tab_index)
 
     def _update_cache_info(self):
         """Update cache info label."""

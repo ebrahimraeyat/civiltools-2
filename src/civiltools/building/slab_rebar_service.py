@@ -24,6 +24,47 @@ def compute_minimum_rebar_area(fc: float, fy: float, bw: float, d: float) -> flo
     )
 
 
+def build_optimizer_params(
+    continuous_rebar_top: float = 150.0,
+    continuous_rebar_bot: float = 300.0,
+    region_threshold: float = 0.0,
+    min_area_threshold: float = 0.0,
+    extend_length: float = 0.0,
+    min_bar_length: float = 0.0,
+    max_bars_per_point: int = 4,
+    allowed_bar_sizes: list[str] | None = None,
+    bar_priority: list[str] | None = None,
+    single_size_only: bool = True,
+    auto_hook_at_boundary: bool = True,
+    hook_length: float | None = None,
+    cover: float = 25.0,
+    d_effective: float | None = None,
+    support_zone: float = 300.0,
+) -> dict[str, Any]:
+    """Assemble a `rebars.OptimizerParams` kwargs dict from UI values.
+
+    `hook_length=None` lets the optimizer derive the 90° hook leg from the
+    largest bar of each region (12 x max db); `d_effective=None` means auto.
+    """
+    return {
+        "continuous_rebar_top": continuous_rebar_top,
+        "continuous_rebar_bot": continuous_rebar_bot,
+        "region_threshold": region_threshold,
+        "min_area_threshold": min_area_threshold,
+        "extend_length": extend_length,
+        "min_bar_length": min_bar_length,
+        "max_bars_per_point": max_bars_per_point,
+        "allowed_bar_sizes": allowed_bar_sizes,
+        "bar_priority": bar_priority,
+        "single_size_only": single_size_only,
+        "auto_hook_at_boundary": auto_hook_at_boundary,
+        "hook_length": hook_length,
+        "cover": cover,
+        "d_effective": d_effective,
+        "support_zone": support_zone,
+    }
+
+
 class SlabRebarService:
     """Isolate ETABS I/O and data transformation for slab rebar operations."""
 

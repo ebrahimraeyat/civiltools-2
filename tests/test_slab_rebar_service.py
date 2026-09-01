@@ -7,6 +7,7 @@ import pytest
 
 from civiltools.building.slab_rebar_service import (
     SlabRebarService,
+    build_optimizer_params,
     compute_minimum_rebar_area,
 )
 
@@ -45,3 +46,33 @@ def test_apply_minimum_reinforcement_empty_data():
 
 def test_apply_minimum_reinforcement_none_data():
     assert SlabRebarService.apply_minimum_reinforcement(None) is None
+
+
+def test_build_optimizer_params_auto_hook_defaults():
+    params = build_optimizer_params()
+    assert params["auto_hook_at_boundary"] is True
+    assert params["hook_length"] is None  # optimizer derives 12 x max bar diameter
+    assert params["d_effective"] is None
+    assert params["cover"] == 25.0
+
+
+def test_build_optimizer_params_manual_hook():
+    params = build_optimizer_params(
+        hook_length=200.0,
+        auto_hook_at_boundary=False,
+        d_effective=225.0,
+        allowed_bar_sizes=["phi10", "phi12"],
+    )
+    assert params["hook_length"] == 200.0
+    assert params["auto_hook_at_boundary"] is False
+    assert params["d_effective"] == 225.0
+    assert params["allowed_bar_sizes"] == ["phi10", "phi12"]
+
+
+def test_build_optimizer_params_matches_optimizer_fields():
+    from civiltools.dxf.slab_rebar_export import _ensure_rebars_importable
+
+    _ensure_rebars_importable()
+    optimizer_params = pytest.importorskip("rebars.optimizer").OptimizerParams
+    valid = set(optimizer_params.__dataclass_fields__)
+    assert set(build_optimizer_params()).issubset(valid)

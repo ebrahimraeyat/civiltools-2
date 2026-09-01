@@ -18,8 +18,11 @@ class SlabRebarPlanCommand(BaseCommand):
     command_id = "slab_rebar_plan"
     label = "Slab Rebar Plan"
     menu_path = "Tools"
-    tooltip = "Generate floor plans with optimized slab reinforcement from ETABS design data"
-    table_model = None  # Uses custom preview in dialog instead of tab result
+    tooltip = (
+        "Optimize slab reinforcement from ETABS design data, export DXF plans "
+        "and the station summary table"
+    )
+    table_model = "PandasModel"  # Station summary table returned by the dialog
     dialog_class = "civiltools.gui.dialogs.slab_rebar_plan_dialog.SlabRebarPlanDialog"
     requires_etabs = True
 
