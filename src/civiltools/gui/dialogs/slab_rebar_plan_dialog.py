@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QVBoxLayout,
     QHBoxLayout,
+    QFormLayout,
     QGroupBox,
     QLabel,
     QPushButton,
@@ -175,9 +176,23 @@ class SlabRebarPlanDialog(QDialog):
         return w
 
     def _build_strategy_tab(self) -> QWidget:
-        """Build Strategy & Settings tab."""
+        """Build Strategy & Settings tab as two side-by-side columns."""
         w = QWidget()
-        layout = QVBoxLayout(w)
+        outer = QVBoxLayout(w)
+        columns = QHBoxLayout()
+        left = QVBoxLayout()
+        right = QVBoxLayout()
+        columns.addLayout(left, 1)
+        columns.addLayout(right, 1)
+        outer.addLayout(columns, 1)
+
+        def _dspin(lo: float, hi: float, val: float, tip: str = "") -> QDoubleSpinBox:
+            spin = QDoubleSpinBox()
+            spin.setRange(lo, hi)
+            spin.setValue(val)
+            if tip:
+                spin.setToolTip(tip)
+            return spin
 
         # Minimum reinforcement (Mabhas 9 §9-11-5-1)
         self.grp_min_rebar = QGroupBox("Minimum Reinforcement Check (Mabhas 9 §9-11-5-1)")
@@ -193,116 +208,66 @@ class SlabRebarPlanDialog(QDialog):
         )
         min_rebar_lay.addWidget(self.chk_min_rebar_manual)
 
-        row_fc = QHBoxLayout()
-        row_fc.addWidget(QLabel("Concrete f'c (MPa):"))
-        self.spin_min_fc = QDoubleSpinBox()
-        self.spin_min_fc.setRange(10, 80)
-        self.spin_min_fc.setValue(30)
-        row_fc.addWidget(self.spin_min_fc)
-        row_fc.addStretch()
-        min_rebar_lay.addLayout(row_fc)
+        min_form = QFormLayout()
+        self.spin_min_fc = _dspin(10, 80, 30)
+        self.spin_min_fy = _dspin(200, 600, 340)
+        self.spin_min_bw = _dspin(1, 200, 12)
+        self.spin_min_d = _dspin(1, 200, 27)
+        min_form.addRow("Concrete f'c (MPa):", self.spin_min_fc)
+        min_form.addRow("Rebar fy (MPa):", self.spin_min_fy)
+        min_form.addRow("Web Width bw (cm):", self.spin_min_bw)
+        min_form.addRow("Effective Depth d (cm):", self.spin_min_d)
+        min_rebar_lay.addLayout(min_form)
 
-        row_fy = QHBoxLayout()
-        row_fy.addWidget(QLabel("Rebar fy (MPa):"))
-        self.spin_min_fy = QDoubleSpinBox()
-        self.spin_min_fy.setRange(200, 600)
-        self.spin_min_fy.setValue(340)
-        row_fy.addWidget(self.spin_min_fy)
-        row_fy.addStretch()
-        min_rebar_lay.addLayout(row_fy)
-
-        row_bw = QHBoxLayout()
-        row_bw.addWidget(QLabel("Web Width bw (cm):"))
-        self.spin_min_bw = QDoubleSpinBox()
-        self.spin_min_bw.setRange(1, 200)
-        self.spin_min_bw.setValue(12)
-        row_bw.addWidget(self.spin_min_bw)
-        row_bw.addStretch()
-        min_rebar_lay.addLayout(row_bw)
-
-        row_d = QHBoxLayout()
-        row_d.addWidget(QLabel("Effective Depth d (cm):"))
-        self.spin_min_d = QDoubleSpinBox()
-        self.spin_min_d.setRange(1, 200)
-        self.spin_min_d.setValue(27)
-        row_d.addWidget(self.spin_min_d)
-        row_d.addStretch()
-        min_rebar_lay.addLayout(row_d)
-
-        layout.addWidget(self.grp_min_rebar)
+        left.addWidget(self.grp_min_rebar)
 
         # Optimizer parameters
         opt_group = QGroupBox("Optimizer Parameters")
-        opt_lay = QVBoxLayout(opt_group)
+        opt_form = QFormLayout(opt_group)
+        self.spin_cont_top = _dspin(0, 1000, 150)
+        self.spin_cont_bot = _dspin(0, 1000, 300)
+        self.spin_region_thr = _dspin(0, 100000, 0)
+        self.spin_min_area = _dspin(0, 100000, 0)
+        self.spin_extend = _dspin(0, 10000, 0)
+        self.spin_min_bar = _dspin(0, 10000, 0)
+        opt_form.addRow("Continuous Rebar Top (mm):", self.spin_cont_top)
+        opt_form.addRow("Continuous Rebar Bottom (mm):", self.spin_cont_bot)
+        opt_form.addRow("Region Threshold (mm\u00b2):", self.spin_region_thr)
+        opt_form.addRow("Min Area Threshold (mm\u00b2):", self.spin_min_area)
+        opt_form.addRow("Extend Length (mm):", self.spin_extend)
+        opt_form.addRow("Min Bar Length (mm):", self.spin_min_bar)
 
-        # Continuous rebar top/bot
-        row_cont_top = QHBoxLayout()
-        row_cont_top.addWidget(QLabel("Continuous Rebar Top (mm):"))
-        self.spin_cont_top = QDoubleSpinBox()
-        self.spin_cont_top.setRange(0, 1000)
-        self.spin_cont_top.setValue(150)
-        row_cont_top.addWidget(self.spin_cont_top)
-        row_cont_top.addStretch()
-        opt_lay.addLayout(row_cont_top)
+        left.addWidget(opt_group)
 
-        row_cont_bot = QHBoxLayout()
-        row_cont_bot.addWidget(QLabel("Continuous Rebar Bottom (mm):"))
-        self.spin_cont_bot = QDoubleSpinBox()
-        self.spin_cont_bot.setRange(0, 1000)
-        self.spin_cont_bot.setValue(300)
-        row_cont_bot.addWidget(self.spin_cont_bot)
-        row_cont_bot.addStretch()
-        opt_lay.addLayout(row_cont_bot)
+        # ── Output options ──────────────────────────────────────────────────
+        out_group = QGroupBox("Output")
+        out_lay = QVBoxLayout(out_group)
+        self.chk_write_dxf = QCheckBox("Write DXF plan(s)")
+        self.chk_write_dxf.setChecked(True)
+        out_lay.addWidget(self.chk_write_dxf)
+        self.chk_write_summary = QCheckBox("Write station summary table (Excel)")
+        self.chk_write_summary.setChecked(True)
+        self.chk_write_summary.setToolTip(
+            "Station-by-station comparison of ETABS demand, 1.33\u00d7 demand, "
+            "continuous rebar and the rebar actually drawn."
+        )
+        out_lay.addWidget(self.chk_write_summary)
+        self.chk_open_output = QCheckBox("Open generated files when finished")
+        self.chk_open_output.setChecked(True)
+        out_lay.addWidget(self.chk_open_output)
 
-        # Region threshold
-        row_region = QHBoxLayout()
-        row_region.addWidget(QLabel("Region Threshold (mm²):"))
-        self.spin_region_thr = QDoubleSpinBox()
-        self.spin_region_thr.setRange(0, 100000)
-        self.spin_region_thr.setValue(0)
-        row_region.addWidget(self.spin_region_thr)
-        row_region.addStretch()
-        opt_lay.addLayout(row_region)
-
-        # Min area threshold
-        row_min_area = QHBoxLayout()
-        row_min_area.addWidget(QLabel("Min Area Threshold (mm²):"))
-        self.spin_min_area = QDoubleSpinBox()
-        self.spin_min_area.setRange(0, 100000)
-        self.spin_min_area.setValue(0)
-        row_min_area.addWidget(self.spin_min_area)
-        row_min_area.addStretch()
-        opt_lay.addLayout(row_min_area)
-
-        # Extend length
-        row_extend = QHBoxLayout()
-        row_extend.addWidget(QLabel("Extend Length (mm):"))
-        self.spin_extend = QDoubleSpinBox()
-        self.spin_extend.setRange(0, 10000)
-        self.spin_extend.setValue(0)
-        row_extend.addWidget(self.spin_extend)
-        row_extend.addStretch()
-        opt_lay.addLayout(row_extend)
-
-        # Min bar length
-        row_min_bar = QHBoxLayout()
-        row_min_bar.addWidget(QLabel("Min Bar Length (mm):"))
-        self.spin_min_bar = QDoubleSpinBox()
-        self.spin_min_bar.setRange(0, 10000)
-        self.spin_min_bar.setValue(0)
-        row_min_bar.addWidget(self.spin_min_bar)
-        row_min_bar.addStretch()
-        opt_lay.addLayout(row_min_bar)
-
-        layout.addWidget(opt_group)
+        left.addWidget(out_group)
+        left.addStretch()
 
         # ── Bar sizes & priority ────────────────────────────────────────────
         bars_group = QGroupBox("Bar Sizes && Priority")
         bars_lay = QVBoxLayout(bars_group)
-        bars_lay.addWidget(QLabel(
+        lbl_bars = QLabel(
             "Check the sizes to use. Drag or use the buttons to reorder priority "
             "(top = most preferred). Fewer sizes = less 12 m bar waste."
-        ))
+        )
+        lbl_bars.setWordWrap(True)
+        bars_lay.addWidget(lbl_bars)
 
         # Catalog of available bar sizes (name -> nominal diameter in mm)
         self._bar_catalog = {
@@ -310,12 +275,14 @@ class SlabRebarPlanDialog(QDialog):
             "phi18": 18, "phi20": 20, "phi22": 22, "phi25": 25,
         }
         # Default priority order (preferred first) and default selection
-        default_priority = ["phi12", "phi10", "phi14", "phi16", "phi18", "phi8", "phi20", "phi22", "phi25"]
+        default_priority = [
+            "phi12", "phi10", "phi14", "phi16", "phi18", "phi8", "phi20", "phi22", "phi25",
+        ]
         default_checked = {"phi10", "phi12"}
 
         self.bar_list = QListWidget()
         self.bar_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
-        self.bar_list.setMaximumHeight(220)
+        self.bar_list.setMaximumHeight(180)
         for name in default_priority:
             diam = self._bar_catalog[name]
             item = QListWidgetItem(f"\u03a6{diam}")
@@ -335,103 +302,57 @@ class SlabRebarPlanDialog(QDialog):
         bar_btn_row.addStretch()
         bars_lay.addLayout(bar_btn_row)
 
-        self.chk_single_size = QCheckBox(
-            "Single size per region (no mixed diameters, e.g. 3\u03a612 instead of 2\u03a68+1\u03a612)"
+        self.chk_single_size = QCheckBox("Single size per region (no mixed diameters)")
+        self.chk_single_size.setToolTip(
+            "Use e.g. 3\u03a612 instead of 2\u03a68+1\u03a612 within one region."
         )
         self.chk_single_size.setChecked(True)
         bars_lay.addWidget(self.chk_single_size)
 
-        row_max_bars = QHBoxLayout()
-        row_max_bars.addWidget(QLabel("Max bars per region:"))
+        bars_form = QFormLayout()
         self.spin_max_bars = QSpinBox()
         self.spin_max_bars.setRange(1, 10)
         self.spin_max_bars.setValue(4)
-        row_max_bars.addWidget(self.spin_max_bars)
-        row_max_bars.addStretch()
-        bars_lay.addLayout(row_max_bars)
+        bars_form.addRow("Max bars per region:", self.spin_max_bars)
+        bars_lay.addLayout(bars_form)
 
-        layout.addWidget(bars_group)
+        right.addWidget(bars_group)
 
         # ── 90° hooks & detailing ───────────────────────────────────────────
         hook_group = QGroupBox("90\u00b0 Hooks && Detailing")
         hook_lay = QVBoxLayout(hook_group)
 
-        self.chk_auto_hook = QCheckBox(
-            "Auto hooks at slab edges && openings (Straight / L-shape / U-shape)"
-        )
+        self.chk_auto_hook = QCheckBox("Auto hooks at slab edges && openings")
         self.chk_auto_hook.setChecked(True)
         self.chk_auto_hook.setToolTip(
             "Detect bar ends that fall outside the slab boundary or inside an opening "
-            "and bend them 90\u00b0 into the slab."
+            "and bend them 90\u00b0 into the slab (Straight / L-shape / U-shape)."
         )
         hook_lay.addWidget(self.chk_auto_hook)
 
-        self.chk_hook_auto_len = QCheckBox("Hook length = 12 \u00d7 max bar diameter of the group")
+        self.chk_hook_auto_len = QCheckBox("Hook length = 12 \u00d7 max bar diameter")
         self.chk_hook_auto_len.setChecked(True)
         hook_lay.addWidget(self.chk_hook_auto_len)
 
-        row_hook_len = QHBoxLayout()
-        row_hook_len.addWidget(QLabel("Manual Hook Length (mm):"))
-        self.spin_hook_len = QDoubleSpinBox()
-        self.spin_hook_len.setRange(0, 1000)
-        self.spin_hook_len.setValue(200)
+        hook_form = QFormLayout()
+        self.spin_hook_len = _dspin(0, 1000, 200)
         self.spin_hook_len.setEnabled(False)
-        row_hook_len.addWidget(self.spin_hook_len)
-        row_hook_len.addStretch()
-        hook_lay.addLayout(row_hook_len)
-
-        row_cover = QHBoxLayout()
-        row_cover.addWidget(QLabel("Cover (mm):"))
-        self.spin_cover = QDoubleSpinBox()
-        self.spin_cover.setRange(0, 200)
-        self.spin_cover.setValue(25)
-        row_cover.addWidget(self.spin_cover)
-        row_cover.addStretch()
-        hook_lay.addLayout(row_cover)
-
-        row_deff = QHBoxLayout()
-        row_deff.addWidget(QLabel("Effective Depth d (mm, 0 = auto):"))
-        self.spin_d_eff = QDoubleSpinBox()
-        self.spin_d_eff.setRange(0, 2000)
-        self.spin_d_eff.setValue(0)
-        row_deff.addWidget(self.spin_d_eff)
-        row_deff.addStretch()
-        hook_lay.addLayout(row_deff)
-
-        row_support = QHBoxLayout()
-        row_support.addWidget(QLabel("Support Zone (mm):"))
-        self.spin_support_zone = QDoubleSpinBox()
-        self.spin_support_zone.setRange(0, 5000)
-        self.spin_support_zone.setValue(300)
-        self.spin_support_zone.setToolTip(
+        self.spin_cover = _dspin(0, 200, 25)
+        self.spin_d_eff = _dspin(0, 2000, 0)
+        self.spin_support_zone = _dspin(
+            0, 5000, 300,
             "Fallback zone at strip ends used for hook assignment when no slab "
-            "boundary geometry is available."
+            "boundary geometry is available.",
         )
-        row_support.addWidget(self.spin_support_zone)
-        row_support.addStretch()
-        hook_lay.addLayout(row_support)
+        hook_form.addRow("Manual Hook Length (mm):", self.spin_hook_len)
+        hook_form.addRow("Cover (mm):", self.spin_cover)
+        hook_form.addRow("Effective Depth d (mm, 0 = auto):", self.spin_d_eff)
+        hook_form.addRow("Support Zone (mm):", self.spin_support_zone)
+        hook_lay.addLayout(hook_form)
 
-        layout.addWidget(hook_group)
+        right.addWidget(hook_group)
+        right.addStretch()
 
-        # ── Output options ──────────────────────────────────────────────────
-        out_group = QGroupBox("Output")
-        out_lay = QVBoxLayout(out_group)
-        self.chk_write_dxf = QCheckBox("Write DXF plan(s)")
-        self.chk_write_dxf.setChecked(True)
-        out_lay.addWidget(self.chk_write_dxf)
-        self.chk_write_summary = QCheckBox("Write station summary table (Excel)")
-        self.chk_write_summary.setChecked(True)
-        self.chk_write_summary.setToolTip(
-            "Station-by-station comparison of ETABS demand, 1.33\u00d7 demand, "
-            "continuous rebar and the rebar actually drawn."
-        )
-        out_lay.addWidget(self.chk_write_summary)
-        self.chk_open_output = QCheckBox("Open generated files when finished")
-        self.chk_open_output.setChecked(True)
-        out_lay.addWidget(self.chk_open_output)
-        layout.addWidget(out_group)
-
-        layout.addStretch()
         return w
 
     def _build_preview_tab(self) -> QWidget:
