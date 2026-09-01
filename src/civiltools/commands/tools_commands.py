@@ -1,9 +1,11 @@
 """Tools commands — match property, offset."""
 
 from __future__ import annotations
+
 from typing import Any
-from civiltools.commands.base import BaseCommand, CommandResult
+
 from civiltools.commands import register
+from civiltools.commands.base import BaseCommand, CommandResult
 
 
 @register
@@ -30,6 +32,20 @@ class OffsetCommand(BaseCommand):
     @classmethod
     def execute(cls, etabs, params: dict[str, Any] | None = None) -> CommandResult:
         return CommandResult(title="Offset", ok=True)
+
+
+@register
+class TransferLoadsCommand(BaseCommand):
+    command_id = "transfer_loads_between_models"
+    label = "Transfer Loads Between Models"
+    menu_path = "Tools"
+    tooltip = "Transfer joint reactions from one ETABS model as loads in another"
+    dialog_class = "civiltools.gui.dialogs.transfer_loads_dialog.TransferLoadsDialog"
+    requires_etabs = False
+
+    @classmethod
+    def execute(cls, etabs, params: dict[str, Any] | None = None) -> CommandResult:
+        return CommandResult(title="Transfer Loads", ok=True)
 
 
 @register
