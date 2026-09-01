@@ -25,8 +25,8 @@ def compute_minimum_rebar_area(fc: float, fy: float, bw: float, d: float) -> flo
 
 
 def build_optimizer_params(
-    continuous_rebar_top: float = 150.0,
-    continuous_rebar_bot: float = 300.0,
+    continuous_rebar_top: float = 125.0,
+    continuous_rebar_bot: float = 113.0,
     region_threshold: float = 0.0,
     min_area_threshold: float = 0.0,
     extend_length: float = 0.0,
@@ -188,8 +188,8 @@ class SlabRebarService:
     def get_optimizer_params(self) -> dict[str, float]:
         """Return default optimizer parameters."""
         return {
-            "continuous_rebar_top": 150,
-            "continuous_rebar_bot": 300,
+            "continuous_rebar_top": 125,
+            "continuous_rebar_bot": 113,
             "region_threshold": 0.0,
             "min_area_threshold": 0.0,
             "extend_length": 0.0,

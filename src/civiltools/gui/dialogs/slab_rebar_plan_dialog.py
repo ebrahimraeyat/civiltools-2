@@ -230,14 +230,39 @@ class SlabRebarPlanDialog(QDialog):
         # Optimizer parameters
         opt_group = QGroupBox("Optimizer Parameters")
         opt_form = QFormLayout(opt_group)
-        self.spin_cont_top = _dspin(0, 1000, 150)
-        self.spin_cont_bot = _dspin(0, 1000, 300)
-        self.spin_region_thr = _dspin(0, 100000, 0)
-        self.spin_min_area = _dspin(0, 100000, 0)
-        self.spin_extend = _dspin(0, 10000, 0)
-        self.spin_min_bar = _dspin(0, 10000, 0)
-        opt_form.addRow("Continuous Rebar Top (mm):", self.spin_cont_top)
-        opt_form.addRow("Continuous Rebar Bottom (mm):", self.spin_cont_bot)
+        self.spin_cont_top = _dspin(
+            0, 100000, 125,
+            "Area of the continuous top rebar already running along the whole strip. "
+            "The optimizer only designs the extra rebar needed above this area.",
+        )
+        self.spin_cont_bot = _dspin(
+            0, 100000, 113,
+            "Area of the continuous bottom rebar already running along the whole strip. "
+            "The optimizer only designs the extra rebar needed above this area.",
+        )
+        self.spin_region_thr = _dspin(
+            0, 100000, 0,
+            "Extra demand above the continuous rebar must exceed this area before an "
+            "extra-rebar region is started. 0 = start wherever demand exceeds the "
+            "continuous rebar.",
+        )
+        self.spin_min_area = _dspin(
+            0, 100000, 0,
+            "Regions whose peak extra demand is below this area are dropped from the "
+            "drawing. 0 = keep every region.",
+        )
+        self.spin_extend = _dspin(
+            0, 10000, 0,
+            "Length added to each end of a region for development/anchorage before the "
+            "bar length is rounded.",
+        )
+        self.spin_min_bar = _dspin(
+            0, 10000, 0,
+            "Shortest bar piece allowed. Shorter regions are stretched to this length; "
+            "if they still cannot reach it they are removed.",
+        )
+        opt_form.addRow("Continuous Rebar Top (mm\u00b2):", self.spin_cont_top)
+        opt_form.addRow("Continuous Rebar Bottom (mm\u00b2):", self.spin_cont_bot)
         opt_form.addRow("Region Threshold (mm\u00b2):", self.spin_region_thr)
         opt_form.addRow("Min Area Threshold (mm\u00b2):", self.spin_min_area)
         opt_form.addRow("Extend Length (mm):", self.spin_extend)

@@ -16,8 +16,8 @@ import pandas as pd
 log = logging.getLogger(__name__)
 
 DEFAULT_OPTIMIZER_PARAMS: dict[str, Any] = {
-    "continuous_rebar_top": 150,
-    "continuous_rebar_bot": 300,
+    "continuous_rebar_top": 125,
+    "continuous_rebar_bot": 113,
     "region_threshold": 0.0,
     "min_area_threshold": 0.0,
     "extend_length": 0.0,
