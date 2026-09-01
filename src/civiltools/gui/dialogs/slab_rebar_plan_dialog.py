@@ -194,11 +194,13 @@ class SlabRebarPlanDialog(QDialog):
                 spin.setToolTip(tip)
             return spin
 
-        # Minimum reinforcement (Mabhas 9 §9-11-5-1)
-        self.grp_min_rebar = QGroupBox("Minimum Reinforcement Check (Mabhas 9 §9-11-5-1)")
-        self.grp_min_rebar.setCheckable(True)
-        self.grp_min_rebar.setChecked(True)
+        # Section properties (also feed the Mabhas 9 §9-11-5-1 minimum check)
+        self.grp_min_rebar = QGroupBox("Section && Minimum Reinforcement")
         min_rebar_lay = QVBoxLayout(self.grp_min_rebar)
+
+        self.chk_apply_min = QCheckBox("Apply minimum reinforcement check (Mabhas 9 §9-11-5-1)")
+        self.chk_apply_min.setChecked(True)
+        min_rebar_lay.addWidget(self.chk_apply_min)
 
         self.chk_min_rebar_manual = QCheckBox("Manual fc / fy / bw / d")
         self.chk_min_rebar_manual.setChecked(True)
@@ -212,11 +214,15 @@ class SlabRebarPlanDialog(QDialog):
         self.spin_min_fc = _dspin(10, 80, 30)
         self.spin_min_fy = _dspin(200, 600, 340)
         self.spin_min_bw = _dspin(1, 200, 12)
-        self.spin_min_d = _dspin(1, 200, 27)
+        self.spin_min_d = _dspin(
+            1, 200, 27, "Also used as the effective depth d for rebar detailing."
+        )
+        self.spin_cover = _dspin(0, 200, 25)
         min_form.addRow("Concrete f'c (MPa):", self.spin_min_fc)
         min_form.addRow("Rebar fy (MPa):", self.spin_min_fy)
         min_form.addRow("Web Width bw (cm):", self.spin_min_bw)
         min_form.addRow("Effective Depth d (cm):", self.spin_min_d)
+        min_form.addRow("Cover (mm):", self.spin_cover)
         min_rebar_lay.addLayout(min_form)
 
         left.addWidget(self.grp_min_rebar)
@@ -337,16 +343,12 @@ class SlabRebarPlanDialog(QDialog):
         hook_form = QFormLayout()
         self.spin_hook_len = _dspin(0, 1000, 200)
         self.spin_hook_len.setEnabled(False)
-        self.spin_cover = _dspin(0, 200, 25)
-        self.spin_d_eff = _dspin(0, 2000, 0)
         self.spin_support_zone = _dspin(
             0, 5000, 300,
             "Fallback zone at strip ends used for hook assignment when no slab "
             "boundary geometry is available.",
         )
         hook_form.addRow("Manual Hook Length (mm):", self.spin_hook_len)
-        hook_form.addRow("Cover (mm):", self.spin_cover)
-        hook_form.addRow("Effective Depth d (mm, 0 = auto):", self.spin_d_eff)
         hook_form.addRow("Support Zone (mm):", self.spin_support_zone)
         hook_lay.addLayout(hook_form)
 
@@ -532,7 +534,7 @@ class SlabRebarPlanDialog(QDialog):
         # Filter cache by selected stories
         filtered_data = self._cache_data[self._cache_data["Story"].isin(selected_stories)]
 
-        if self.grp_min_rebar.isChecked():
+        if self.chk_apply_min.isChecked():
             from civiltools.building.slab_rebar_service import SlabRebarService
             filtered_data = SlabRebarService.apply_minimum_reinforcement(
                 filtered_data,
@@ -648,7 +650,6 @@ class SlabRebarPlanDialog(QDialog):
         from civiltools.building.slab_rebar_service import build_optimizer_params
 
         hook_length = None if self.chk_hook_auto_len.isChecked() else self.spin_hook_len.value()
-        d_eff = self.spin_d_eff.value() or None
         return build_optimizer_params(
             continuous_rebar_top=self.spin_cont_top.value(),
             continuous_rebar_bot=self.spin_cont_bot.value(),
@@ -663,7 +664,7 @@ class SlabRebarPlanDialog(QDialog):
             auto_hook_at_boundary=self.chk_auto_hook.isChecked(),
             hook_length=hook_length,
             cover=self.spin_cover.value(),
-            d_effective=d_eff,
+            d_effective=self.spin_min_d.value() * 10.0,  # cm -> mm
             support_zone=self.spin_support_zone.value(),
         )
 
