@@ -161,6 +161,11 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert dialog._opt_rebar_fy_catalog_edit.text() == "300, 340, 400, 500"
     assert dialog._opt_pmm_enabled_check.isChecked() is True
     assert dialog._opt_pmm_limit_spin.value() == 1.0
+    dialog._opt_control_settings_widgets["column_pmm"]["policy"].setCurrentIndex(
+        dialog._opt_control_settings_widgets["column_pmm"]["policy"].findData("soft")
+    )
+    dialog._opt_control_settings_widgets["column_pmm"]["penalty_weight"].setValue(4.5)
+    dialog._opt_control_settings_widgets["joint_shear"]["penalty_weight"].setValue(3.0)
     assert dialog._opt_torsion_enabled_check.isChecked() is True
     assert dialog._opt_torsion_severe_limit_spin.value() == 1.4
     assert dialog._opt_drift_enabled_check.isChecked() is True
@@ -200,6 +205,9 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert saved["catalog"]["concrete_fc"]["enabled"] is True
     assert saved["catalog"]["beam_width"]["enabled"] is False
     assert saved["controls"]["column_pmm_limit"] == 0.85
+    assert saved["controls"]["column_pmm_policy"] == "soft"
+    assert saved["controls"]["column_pmm_penalty_weight"] == 4.5
+    assert saved["controls"]["joint_shear_penalty_weight"] == 3.0
     assert saved["controls"]["torsion_enabled"] is False
     assert saved["detailing"]["tie_material"] == "AIII"
     assert saved["detailing"]["default_fu_factor"] == 1.3

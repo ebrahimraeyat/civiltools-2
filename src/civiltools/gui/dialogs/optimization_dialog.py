@@ -509,7 +509,7 @@ class OptimizationDialog(QDialog):
             ("drift", "Drift"),
             ("torsion", "Torsion"),
         )
-        self.control_settings_widgets: dict[str, dict[str, QWidget]] = {}
+        self.control_settings_widgets: dict[str, dict[str, Any]] = {}
         for row, (name, label) in enumerate(control_rows):
             controls_table.setItem(row, 0, QTableWidgetItem(label))
             enabled_cb = QCheckBox()
@@ -540,7 +540,8 @@ class OptimizationDialog(QDialog):
             "the final verification can still run all controls."
         )
         controls_layout.addWidget(self.fail_fast_hard_controls_cb)
-        layout.addWidget(controls_box)
+        controls_row = QHBoxLayout()
+        controls_row.addWidget(controls_box, 1)
 
         self.design_results_enabled_cb = self.control_settings_widgets["design_results"]["enabled"]
         self.pmm_enabled_cb = self.control_settings_widgets["column_pmm"]["enabled"]
@@ -593,7 +594,8 @@ class OptimizationDialog(QDialog):
         self.joint_shear_limit_box = QDoubleSpinBox()
         self.joint_shear_limit_box.setRange(0.1, 5.0)
         controls_form.addRow("Joint shear limit", self.joint_shear_limit_box)
-        layout.addWidget(limits_box)
+        controls_row.addWidget(limits_box, 1)
+        layout.addLayout(controls_row)
 
         geometry_box = QGroupBox("Geometric Constraints")
         geometry_layout = QVBoxLayout(geometry_box)

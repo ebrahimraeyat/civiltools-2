@@ -447,50 +447,97 @@ class AppSettingsDialog(QDialog):
         controls_tab = QWidget()
         controls_layout = QVBoxLayout(controls_tab)
         controls_box = QGroupBox("Engineering Controls")
-        controls_form = QFormLayout(controls_box)
-        self._opt_pmm_enabled_check = QCheckBox("Column PMM ratio")
+        controls_box_layout = QVBoxLayout(controls_box)
+        controls_table = QTableWidget(5, 4)
+        controls_table.setHorizontalHeaderLabels(
+            ["Control", "Enabled", "Policy", "Penalty weight"]
+        )
+        controls_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        control_rows = (
+            ("design_results", "Design Results"),
+            ("column_pmm", "Column PMM"),
+            ("joint_shear", "Joint Shear"),
+            ("drift", "Drift"),
+            ("torsion", "Torsion"),
+        )
+        self._opt_control_settings_widgets: dict[str, dict[str, Any]] = {}
+        for row, (name, label) in enumerate(control_rows):
+            controls_table.setItem(row, 0, QTableWidgetItem(label))
+            enabled_check = QCheckBox()
+            policy_combo = QComboBox()
+            policy_combo.addItem("Hard", "hard")
+            policy_combo.addItem("Soft", "soft")
+            penalty_spin = QDoubleSpinBox()
+            penalty_spin.setRange(0.01, 1000.0)
+            penalty_spin.setDecimals(2)
+            penalty_spin.setSingleStep(0.5)
+            controls_table.setCellWidget(row, 1, enabled_check)
+            controls_table.setCellWidget(row, 2, policy_combo)
+            controls_table.setCellWidget(row, 3, penalty_spin)
+            self._opt_control_settings_widgets[name] = {
+                "enabled": enabled_check,
+                "policy": policy_combo,
+                "penalty_weight": penalty_spin,
+            }
+        controls_table.resizeColumnsToContents()
+        controls_box_layout.addWidget(controls_table)
+
+        self._opt_design_results_enabled_check = self._opt_control_settings_widgets[
+            "design_results"
+        ]["enabled"]
+        self._opt_pmm_enabled_check = self._opt_control_settings_widgets["column_pmm"][
+            "enabled"
+        ]
         self._opt_pmm_limit_spin = QDoubleSpinBox()
         self._opt_pmm_limit_spin.setRange(0.1, 5.0)
-        controls_form.addRow(self._opt_pmm_enabled_check, self._opt_pmm_limit_spin)
-        self._opt_torsion_enabled_check = QCheckBox("Torsional irregularity")
+        self._opt_torsion_enabled_check = self._opt_control_settings_widgets["torsion"][
+            "enabled"
+        ]
         self._opt_torsion_severe_limit_spin = QDoubleSpinBox()
         self._opt_torsion_severe_limit_spin.setRange(0.1, 5.0)
         self._opt_torsion_severe_limit_spin.setToolTip(
             "Ratio above which the torsion penalty grows even faster"
         )
-        controls_form.addRow(
-            self._opt_torsion_enabled_check,
-            self._opt_torsion_severe_limit_spin,
-        )
         self._opt_torsion_penalty_factor_spin = QDoubleSpinBox()
         self._opt_torsion_penalty_factor_spin.setRange(1.0, 50.0)
-        controls_form.addRow("Torsion penalty factor", self._opt_torsion_penalty_factor_spin)
         self._opt_torsion_severe_penalty_factor_spin = QDoubleSpinBox()
         self._opt_torsion_severe_penalty_factor_spin.setRange(1.0, 100.0)
-        controls_form.addRow(
-            "Torsion severe penalty factor",
-            self._opt_torsion_severe_penalty_factor_spin,
-        )
-        self._opt_torsion_penalty_weight_spin = QDoubleSpinBox()
-        self._opt_torsion_penalty_weight_spin.setRange(0.1, 100.0)
-        controls_form.addRow("Torsion penalty weight", self._opt_torsion_penalty_weight_spin)
-        self._opt_drift_enabled_check = QCheckBox("Story drift")
+        self._opt_torsion_penalty_weight_spin = self._opt_control_settings_widgets[
+            "torsion"
+        ]["penalty_weight"]
+        self._opt_drift_enabled_check = self._opt_control_settings_widgets["drift"]["enabled"]
         self._opt_drift_torsion_limit_spin = QDoubleSpinBox()
         self._opt_drift_torsion_limit_spin.setRange(0.1, 5.0)
         self._opt_drift_torsion_limit_spin.setToolTip(
             "Torsion ratio above which Max Drift is used instead of Avg Drift"
         )
-        controls_form.addRow(self._opt_drift_enabled_check, self._opt_drift_torsion_limit_spin)
         self._opt_drift_analysis_mode_combo = QComboBox()
         self._opt_drift_analysis_mode_combo.addItem("Use model setting", "model")
         self._opt_drift_analysis_mode_combo.addItem("Static analysis", "static")
         self._opt_drift_analysis_mode_combo.addItem("Dynamic analysis", "dynamic")
-        controls_form.addRow("Drift analysis mode", self._opt_drift_analysis_mode_combo)
-        self._opt_joint_shear_enabled_check = QCheckBox("Joint shear ratio")
+        self._opt_joint_shear_enabled_check = self._opt_control_settings_widgets["joint_shear"][
+            "enabled"
+        ]
         self._opt_joint_shear_limit_spin = QDoubleSpinBox()
         self._opt_joint_shear_limit_spin.setRange(0.1, 5.0)
-        controls_form.addRow(self._opt_joint_shear_enabled_check, self._opt_joint_shear_limit_spin)
-        controls_layout.addWidget(controls_box)
+
+        limits_box = QGroupBox("Control Limits and Parameters")
+        limits_form = QFormLayout(limits_box)
+        limits_form.addRow("Column PMM limit", self._opt_pmm_limit_spin)
+        limits_form.addRow("Torsion severe limit", self._opt_torsion_severe_limit_spin)
+        limits_form.addRow("Torsion penalty factor", self._opt_torsion_penalty_factor_spin)
+        limits_form.addRow(
+            "Torsion severe penalty factor",
+            self._opt_torsion_severe_penalty_factor_spin,
+        )
+        limits_form.addRow("Drift / torsion limit", self._opt_drift_torsion_limit_spin)
+        limits_form.addRow("Drift analysis mode", self._opt_drift_analysis_mode_combo)
+        limits_form.addRow("Joint shear limit", self._opt_joint_shear_limit_spin)
+
+        controls_row = QHBoxLayout()
+        controls_row.addWidget(controls_box, 1)
+        controls_row.addWidget(limits_box, 1)
+        controls_layout.addLayout(controls_row)
 
         geometry_box = QGroupBox("Geometric Constraints")
         geometry_layout = QVBoxLayout(geometry_box)
@@ -846,6 +893,25 @@ class AppSettingsDialog(QDialog):
         self._opt_steel_density_spin.setValue(float(cost.get("steel_density", 7850.0)))
 
         controls = settings["controls"]
+        control_defaults = {
+            "design_results": (True, "hard", 1.0),
+            "column_pmm": (True, "hard", 1.0),
+            "joint_shear": (True, "hard", 1.0),
+            "drift": (True, "hard", 1.0),
+            "torsion": (True, "soft", 2.0),
+        }
+        for name, (default_enabled, default_policy, default_weight) in control_defaults.items():
+            widgets = self._opt_control_settings_widgets[name]
+            widgets["enabled"].setChecked(
+                bool(controls.get(f"{name}_enabled", default_enabled))
+            )
+            policy_index = widgets["policy"].findData(
+                str(controls.get(f"{name}_policy", default_policy))
+            )
+            widgets["policy"].setCurrentIndex(max(policy_index, 0))
+            widgets["penalty_weight"].setValue(
+                float(controls.get(f"{name}_penalty_weight", default_weight))
+            )
         self._opt_pmm_enabled_check.setChecked(bool(controls.get("column_pmm_enabled", True)))
         self._opt_pmm_limit_spin.setValue(float(controls.get("column_pmm_limit", 1.0)))
         self._opt_torsion_enabled_check.setChecked(bool(controls.get("torsion_enabled", True)))
@@ -1138,9 +1204,27 @@ class AppSettingsDialog(QDialog):
         }
         current.setdefault("controls", {}).update(
             {
+                "design_results_enabled": self._opt_control_settings_widgets[
+                    "design_results"
+                ]["enabled"].isChecked(),
+                "design_results_policy": self._opt_control_settings_widgets[
+                    "design_results"
+                ]["policy"].currentData(),
+                "design_results_penalty_weight": self._opt_control_settings_widgets[
+                    "design_results"
+                ]["penalty_weight"].value(),
                 "column_pmm_enabled": self._opt_pmm_enabled_check.isChecked(),
+                "column_pmm_policy": self._opt_control_settings_widgets["column_pmm"][
+                    "policy"
+                ].currentData(),
+                "column_pmm_penalty_weight": self._opt_control_settings_widgets[
+                    "column_pmm"
+                ]["penalty_weight"].value(),
                 "column_pmm_limit": self._opt_pmm_limit_spin.value(),
                 "torsion_enabled": self._opt_torsion_enabled_check.isChecked(),
+                "torsion_policy": self._opt_control_settings_widgets["torsion"][
+                    "policy"
+                ].currentData(),
                 "torsion_severe_limit": self._opt_torsion_severe_limit_spin.value(),
                 "torsion_penalty_factor": self._opt_torsion_penalty_factor_spin.value(),
                 "torsion_severe_penalty_factor": (
@@ -1148,9 +1232,21 @@ class AppSettingsDialog(QDialog):
                 ),
                 "torsion_penalty_weight": self._opt_torsion_penalty_weight_spin.value(),
                 "drift_enabled": self._opt_drift_enabled_check.isChecked(),
+                "drift_policy": self._opt_control_settings_widgets["drift"][
+                    "policy"
+                ].currentData(),
+                "drift_penalty_weight": self._opt_control_settings_widgets["drift"][
+                    "penalty_weight"
+                ].value(),
                 "drift_torsion_limit": self._opt_drift_torsion_limit_spin.value(),
                 "drift_analysis_mode": self._opt_drift_analysis_mode_combo.currentData(),
                 "joint_shear_enabled": self._opt_joint_shear_enabled_check.isChecked(),
+                "joint_shear_policy": self._opt_control_settings_widgets["joint_shear"][
+                    "policy"
+                ].currentData(),
+                "joint_shear_penalty_weight": self._opt_control_settings_widgets[
+                    "joint_shear"
+                ]["penalty_weight"].value(),
                 "joint_shear_limit": self._opt_joint_shear_limit_spin.value(),
             }
         )
