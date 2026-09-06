@@ -158,7 +158,8 @@ def build_optimization_objects(
     """Build ``(config, evaluator, algorithm, settings, dgbm_settings)`` for a run."""
     from etabs_api.optimization import (
         AutoCatalogApplyDesignConfig,
-        ControlSpec,
+        ControlConfiguration,
+        ControlSetup,
         DGBMSettings,
         DriftAnalysisMode,
         DriftColumns,
@@ -245,78 +246,103 @@ def build_optimization_objects(
     quantity_collector = ETABSMaterialCostCollector(cost_config)
 
     controls_cfg = run_config.controls
-    controls: list[ControlSpec] = [
-        ControlSpec("design_results", design_results_control, policy="hard"),
+    control_callbacks: dict[str, Callable] = {
+        "design_results": design_results_control,
+    }
+    control_configurations = [
+        ControlConfiguration(
+            name="design_results",
+            enabled=bool(controls_cfg.get("design_results_enabled", True)),
+            policy=str(controls_cfg.get("design_results_policy", "hard")),
+            penalty_weight=float(controls_cfg.get("design_results_penalty_weight", 1.0)),
+            order=10,
+        ),
     ]
     if controls_cfg.get("column_pmm_enabled", True):
-        controls.append(
-            ControlSpec(
-                "column_pmm",
-                make_column_pmm_control(
-                    float(controls_cfg.get("column_pmm_limit", 1.0)),
-                    ratio_column=_COLUMN_PMM_RATIO_COLUMN,
-                ),
-                policy="hard",
+        control_callbacks["column_pmm"] = make_column_pmm_control(
+            float(controls_cfg.get("column_pmm_limit", 1.0)),
+            ratio_column=_COLUMN_PMM_RATIO_COLUMN,
+        )
+        control_configurations.append(
+            ControlConfiguration(
+                name="column_pmm",
+                enabled=True,
+                policy=str(controls_cfg.get("column_pmm_policy", "hard")),
+                penalty_weight=float(controls_cfg.get("column_pmm_penalty_weight", 1.0)),
+                order=20,
             )
         )
     # Torsion must be evaluated before drift: drift reuses whatever dataset
     # torsion fetched (including a forced dynamic rerun for tall, irregular buildings).
     if controls_cfg.get("torsion_enabled", True):
-        controls.append(
-            ControlSpec(
-                "torsion",
-                make_torsion_control(
-                    torsion_limit=float(controls_cfg.get("drift_torsion_limit", 1.2)),
-                    severe_torsion_limit=float(controls_cfg.get("torsion_severe_limit", 1.4)),
-                    torsional_penalty_factor=float(
-                        controls_cfg.get("torsion_penalty_factor", 3.0)
-                    ),
-                    severe_penalty_factor=float(
-                        controls_cfg.get("torsion_severe_penalty_factor", 10.0)
-                    ),
-                    ratio_column=_TORSION_RATIO_COLUMN,
-                ),
-                policy="soft",
+        control_callbacks["torsion"] = make_torsion_control(
+            torsion_limit=float(controls_cfg.get("drift_torsion_limit", 1.2)),
+            severe_torsion_limit=float(controls_cfg.get("torsion_severe_limit", 1.4)),
+            torsional_penalty_factor=float(controls_cfg.get("torsion_penalty_factor", 3.0)),
+            severe_penalty_factor=float(
+                controls_cfg.get("torsion_severe_penalty_factor", 10.0)
+            ),
+            ratio_column=_TORSION_RATIO_COLUMN,
+        )
+        control_configurations.append(
+            ControlConfiguration(
+                name="torsion",
+                enabled=True,
+                policy=str(controls_cfg.get("torsion_policy", "soft")),
                 penalty_weight=float(controls_cfg.get("torsion_penalty_weight", 2.0)),
+                order=30,
             )
         )
     if controls_cfg.get("drift_enabled", True):
-        controls.append(
-            ControlSpec(
-                "drift",
-                make_drift_control(
-                    torsion_limit=float(controls_cfg.get("drift_torsion_limit", 1.2)),
-                    analysis_mode=cast(
-                        DriftAnalysisMode,
-                        str(controls_cfg.get("drift_analysis_mode", "model")),
-                    ),
-                    drift_columns=DriftColumns(
-                        average=_DRIFT_AVERAGE_COLUMN,
-                        maximum=_DRIFT_MAXIMUM_COLUMN,
-                        allowable=_DRIFT_ALLOWABLE_COLUMN,
-                    ),
-                    torsion_ratio_column=_TORSION_RATIO_COLUMN,
-                ),
-                policy="hard",
+        control_callbacks["drift"] = make_drift_control(
+            torsion_limit=float(controls_cfg.get("drift_torsion_limit", 1.2)),
+            analysis_mode=cast(
+                DriftAnalysisMode,
+                str(controls_cfg.get("drift_analysis_mode", "model")),
+            ),
+            drift_columns=DriftColumns(
+                average=_DRIFT_AVERAGE_COLUMN,
+                maximum=_DRIFT_MAXIMUM_COLUMN,
+                allowable=_DRIFT_ALLOWABLE_COLUMN,
+            ),
+            torsion_ratio_column=_TORSION_RATIO_COLUMN,
+        )
+        control_configurations.append(
+            ControlConfiguration(
+                name="drift",
+                enabled=True,
+                policy=str(controls_cfg.get("drift_policy", "hard")),
+                penalty_weight=float(controls_cfg.get("drift_penalty_weight", 1.0)),
+                order=40,
             )
         )
     if controls_cfg.get("joint_shear_enabled", True):
-        controls.append(
-            ControlSpec(
-                "joint_shear",
-                make_joint_shear_control(
-                    limit=float(controls_cfg.get("joint_shear_limit", 1.0)),
-                    ratio_columns=_JOINT_SHEAR_RATIO_COLUMNS,
-                ),
-                policy="hard",
+        control_callbacks["joint_shear"] = make_joint_shear_control(
+            limit=float(controls_cfg.get("joint_shear_limit", 1.0)),
+            ratio_columns=_JOINT_SHEAR_RATIO_COLUMNS,
+        )
+        control_configurations.append(
+            ControlConfiguration(
+                name="joint_shear",
+                enabled=True,
+                policy=str(controls_cfg.get("joint_shear_policy", "hard")),
+                penalty_weight=float(controls_cfg.get("joint_shear_penalty_weight", 1.0)),
+                order=50,
             )
         )
+
+    control_setup = ControlSetup(
+        controls=tuple(control_configurations),
+        fail_fast_hard_controls=bool(controls_cfg.get("fail_fast_hard_controls", False)),
+    )
+    controls = control_setup.bind(control_callbacks)
 
     evaluator = ETABSConcreteEvaluator(
         etabs,
         apply_design,
         quantity_collector=quantity_collector,
-        controls=tuple(controls),
+        controls=controls,
+        fail_fast_hard_controls=control_setup.fail_fast_hard_controls,
         cancel_requested=cancel_requested,
     )
 

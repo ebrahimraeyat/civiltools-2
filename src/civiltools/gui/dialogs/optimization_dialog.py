@@ -497,15 +497,64 @@ class OptimizationDialog(QDialog):
         widget = QWidget()
         layout = QVBoxLayout(widget)
 
-        controls_box = QGroupBox("Engineering Controls (hard constraints)")
-        controls_form = QFormLayout(controls_box)
-        self.pmm_enabled_cb = QCheckBox("Column PMM ratio")
+        controls_box = QGroupBox("Engineering Controls")
+        controls_layout = QVBoxLayout(controls_box)
+        controls_table = QTableWidget(5, 4)
+        controls_table.setHorizontalHeaderLabels(["Control", "Enabled", "Policy", "Penalty weight"])
+        controls_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        control_rows = (
+            ("design_results", "Design Results"),
+            ("column_pmm", "Column PMM"),
+            ("joint_shear", "Joint Shear"),
+            ("drift", "Drift"),
+            ("torsion", "Torsion"),
+        )
+        self.control_settings_widgets: dict[str, dict[str, QWidget]] = {}
+        for row, (name, label) in enumerate(control_rows):
+            controls_table.setItem(row, 0, QTableWidgetItem(label))
+            enabled_cb = QCheckBox()
+            enabled_cb.setToolTip(f"Evaluate the {label} control")
+            policy_combo = QComboBox()
+            policy_combo.addItem("Hard", "hard")
+            policy_combo.addItem("Soft", "soft")
+            penalty_box = QDoubleSpinBox()
+            penalty_box.setRange(0.01, 1000.0)
+            penalty_box.setDecimals(2)
+            penalty_box.setSingleStep(0.5)
+            penalty_box.setToolTip("Weight applied to this control violation")
+            controls_table.setCellWidget(row, 1, enabled_cb)
+            controls_table.setCellWidget(row, 2, policy_combo)
+            controls_table.setCellWidget(row, 3, penalty_box)
+            self.control_settings_widgets[name] = {
+                "enabled": enabled_cb,
+                "policy": policy_combo,
+                "penalty_weight": penalty_box,
+            }
+        controls_table.resizeColumnsToContents()
+        controls_layout.addWidget(controls_table)
+        self.fail_fast_hard_controls_cb = QCheckBox(
+            "Stop after the first failed hard control"
+        )
+        self.fail_fast_hard_controls_cb.setToolTip(
+            "Skip later controls during the search after a hard constraint fails; "
+            "the final verification can still run all controls."
+        )
+        controls_layout.addWidget(self.fail_fast_hard_controls_cb)
+        layout.addWidget(controls_box)
+
+        self.design_results_enabled_cb = self.control_settings_widgets["design_results"]["enabled"]
+        self.pmm_enabled_cb = self.control_settings_widgets["column_pmm"]["enabled"]
         self.pmm_limit_box = QDoubleSpinBox()
         self.pmm_limit_box.setRange(0.1, 5.0)
-        controls_form.addRow(self.pmm_enabled_cb, self.pmm_limit_box)
+        self.torsion_enabled_cb = self.control_settings_widgets["torsion"]["enabled"]
+        self.drift_enabled_cb = self.control_settings_widgets["drift"]["enabled"]
+        self.joint_shear_enabled_cb = self.control_settings_widgets["joint_shear"]["enabled"]
+
+        limits_box = QGroupBox("Control Limits and Parameters")
+        controls_form = QFormLayout(limits_box)
+        controls_form.addRow("Column PMM limit", self.pmm_limit_box)
         # Torsion is evaluated before drift (shares the drift/torsion dataset);
         # keep its row above the drift row to mirror that evaluation order.
-        self.torsion_enabled_cb = QCheckBox("Torsional irregularity (soft)")
         self.torsion_severe_limit_box = QDoubleSpinBox()
         self.torsion_severe_limit_box.setRange(0.1, 5.0)
         self.torsion_severe_limit_box.setToolTip(
@@ -526,27 +575,25 @@ class OptimizationDialog(QDialog):
         controls_form.addRow(
             "Torsion severe penalty factor", self.torsion_severe_penalty_factor_box
         )
-        self.torsion_penalty_weight_box = QDoubleSpinBox()
-        self.torsion_penalty_weight_box.setRange(0.1, 100.0)
-        controls_form.addRow("Torsion penalty weight", self.torsion_penalty_weight_box)
-        self.drift_enabled_cb = QCheckBox("Story drift")
+        self.torsion_penalty_weight_box = self.control_settings_widgets["torsion"][
+            "penalty_weight"
+        ]
         self.drift_torsion_limit_box = QDoubleSpinBox()
         self.drift_torsion_limit_box.setRange(0.1, 5.0)
         self.drift_torsion_limit_box.setToolTip(
             "Torsion ratio above which 'Max Drift' is used instead of 'Avg Drift' "
             "(also the torsional-irregularity threshold)"
         )
-        controls_form.addRow(self.drift_enabled_cb, self.drift_torsion_limit_box)
+        controls_form.addRow("Drift / torsion limit", self.drift_torsion_limit_box)
         self.drift_analysis_mode_combo = QComboBox()
         self.drift_analysis_mode_combo.addItem("Use model setting", "model")
         self.drift_analysis_mode_combo.addItem("Static analysis", "static")
         self.drift_analysis_mode_combo.addItem("Dynamic analysis", "dynamic")
         controls_form.addRow("Drift analysis mode", self.drift_analysis_mode_combo)
-        self.joint_shear_enabled_cb = QCheckBox("Joint shear ratio")
         self.joint_shear_limit_box = QDoubleSpinBox()
         self.joint_shear_limit_box.setRange(0.1, 5.0)
-        controls_form.addRow(self.joint_shear_enabled_cb, self.joint_shear_limit_box)
-        layout.addWidget(controls_box)
+        controls_form.addRow("Joint shear limit", self.joint_shear_limit_box)
+        layout.addWidget(limits_box)
 
         geometry_box = QGroupBox("Geometric Constraints")
         geometry_layout = QVBoxLayout(geometry_box)
@@ -1081,6 +1128,29 @@ class OptimizationDialog(QDialog):
         self.steel_density_box.setValue(float(cost.get("steel_density", 7850.0)))
 
         controls = rc.controls
+        control_defaults = {
+            "design_results": (True, "hard", 1.0),
+            "column_pmm": (True, "hard", 1.0),
+            "joint_shear": (True, "hard", 1.0),
+            "drift": (True, "hard", 1.0),
+            "torsion": (True, "soft", 2.0),
+        }
+        for name, (default_enabled, default_policy, default_weight) in control_defaults.items():
+            widgets = self.control_settings_widgets[name]
+            enabled = widgets["enabled"]
+            policy = widgets["policy"]
+            penalty_weight = widgets["penalty_weight"]
+            enabled.setChecked(bool(controls.get(f"{name}_enabled", default_enabled)))
+            policy_index = policy.findData(
+                str(controls.get(f"{name}_policy", default_policy))
+            )
+            policy.setCurrentIndex(max(policy_index, 0))
+            penalty_weight.setValue(
+                float(controls.get(f"{name}_penalty_weight", default_weight))
+            )
+        self.fail_fast_hard_controls_cb.setChecked(
+            bool(controls.get("fail_fast_hard_controls", False))
+        )
         self.pmm_enabled_cb.setChecked(bool(controls.get("column_pmm_enabled", True)))
         self.pmm_limit_box.setValue(float(controls.get("column_pmm_limit", 1.0)))
         self.torsion_enabled_cb.setChecked(bool(controls.get("torsion_enabled", True)))
@@ -1227,18 +1297,43 @@ class OptimizationDialog(QDialog):
         }
 
         rc.controls = {
+            "design_results_enabled": self.design_results_enabled_cb.isChecked(),
+            "design_results_policy": self.control_settings_widgets["design_results"][
+                "policy"
+            ].currentData(),
+            "design_results_penalty_weight": self.control_settings_widgets["design_results"][
+                "penalty_weight"
+            ].value(),
             "column_pmm_enabled": self.pmm_enabled_cb.isChecked(),
+            "column_pmm_policy": self.control_settings_widgets["column_pmm"][
+                "policy"
+            ].currentData(),
+            "column_pmm_penalty_weight": self.control_settings_widgets["column_pmm"][
+                "penalty_weight"
+            ].value(),
             "column_pmm_limit": self.pmm_limit_box.value(),
             "torsion_enabled": self.torsion_enabled_cb.isChecked(),
+            "torsion_policy": self.control_settings_widgets["torsion"]["policy"].currentData(),
             "torsion_severe_limit": self.torsion_severe_limit_box.value(),
             "torsion_penalty_factor": self.torsion_penalty_factor_box.value(),
             "torsion_severe_penalty_factor": self.torsion_severe_penalty_factor_box.value(),
             "torsion_penalty_weight": self.torsion_penalty_weight_box.value(),
             "drift_enabled": self.drift_enabled_cb.isChecked(),
+            "drift_policy": self.control_settings_widgets["drift"]["policy"].currentData(),
+            "drift_penalty_weight": self.control_settings_widgets["drift"][
+                "penalty_weight"
+            ].value(),
             "drift_torsion_limit": self.drift_torsion_limit_box.value(),
             "drift_analysis_mode": self.drift_analysis_mode_combo.currentData(),
             "joint_shear_enabled": self.joint_shear_enabled_cb.isChecked(),
+            "joint_shear_policy": self.control_settings_widgets["joint_shear"][
+                "policy"
+            ].currentData(),
+            "joint_shear_penalty_weight": self.control_settings_widgets["joint_shear"][
+                "penalty_weight"
+            ].value(),
             "joint_shear_limit": self.joint_shear_limit_box.value(),
+            "fail_fast_hard_controls": self.fail_fast_hard_controls_cb.isChecked(),
         }
 
         rc.geometric = {
