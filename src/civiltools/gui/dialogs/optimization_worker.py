@@ -24,12 +24,12 @@ __all__ = ["OptimizationWorker", "save_as_working_model"]
 def save_as_working_model(etabs: Any, *, folder_name: str = "optimization_results") -> Path:
     """Save the live ETABS model under a new, related name and return that path.
 
-    Uses ``File.SaveAs`` so the running session switches to the new file; since it
-    never writes to the original path, the original ``.edb`` on disk is untouched.
+    Delegates target-path construction and saving to ``etabs_api`` so this flow
+    follows the shared ETABS model-save convention. It never writes to the original
+    ``.edb`` path.
     """
     try:
-        source = getattr(etabs, "etabs", etabs)
-        model_path = source.SapModel.GetModelFilename()
+        model_path = etabs.SapModel.GetModelFilename()
     except Exception:
         return Path()
 
@@ -39,18 +39,12 @@ def save_as_working_model(etabs: Any, *, folder_name: str = "optimization_result
     if source_path.parent.name == folder_name:
         return source_path
 
-    target_dir = source_path.parent / folder_name
-    target_dir.mkdir(parents=True, exist_ok=True)
-
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    target_path = target_dir / f"{source_path.stem}_opt_{stamp}.edb"
-    counter = 1
-    while target_path.exists():
-        target_path = target_dir / f"{source_path.stem}_opt_{stamp}_{counter}.edb"
-        counter += 1
-
-    source.SapModel.File.SaveAs(str(target_path))
-    return target_path
+    _, target_path = etabs.save_in_folder_and_add_name(
+        folder_name=folder_name,
+        name=f"opt_{stamp}",
+    )
+    return Path(target_path)
 
 
 class OptimizationWorker(QThread):
@@ -132,6 +126,7 @@ class OptimizationWorker(QThread):
             # Check if run_concrete_optimization supports seed_design parameter
             sig = inspect.signature(run_concrete_optimization)
             supports_seed = "seed_design" in sig.parameters
+            supports_baseline = "evaluate_current_model" in sig.parameters
 
             kwargs = {
                 "algorithm": algorithm,
@@ -142,6 +137,10 @@ class OptimizationWorker(QThread):
 
             if supports_seed and seed_design:
                 kwargs["seed_design"] = seed_design
+            if supports_baseline:
+                kwargs["evaluate_current_model"] = bool(
+                    self.run_config.algorithm.get("evaluate_current_model", True)
+                )
 
             result = run_concrete_optimization(
                 config,

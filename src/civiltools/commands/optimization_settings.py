@@ -38,6 +38,7 @@ def _default_settings() -> dict[str, Any]:
             "tie_spacing": 100.0,
             "cover": 40.0,
             "rebar_fu_by_fy": {"300": 500, "340": 500, "400": 600, "500": 650},
+            "default_fu_factor": 1.25,
             "corner_bar_size_catalog": [8, 10, 12, 14, 16, 18, 20, 22, 25, 28, 30, 32],
         },
         "cost": {
@@ -52,15 +53,22 @@ def _default_settings() -> dict[str, Any]:
         "controls": {
             "column_pmm_enabled": True,
             "column_pmm_limit": 1.0,
+            "column_pmm_ratio_column": "PMMRatio",
             "torsion_enabled": True,
+            "torsion_ratio_column": "Ratio",
             "torsion_severe_limit": 1.4,
             "torsion_penalty_factor": 3.0,
             "torsion_severe_penalty_factor": 10.0,
             "torsion_penalty_weight": 2.0,
             "drift_enabled": True,
             "drift_torsion_limit": 1.2,
+            "drift_analysis_mode": "model",
+            "drift_average_column": "Avg Drift",
+            "drift_maximum_column": "Max Drift",
+            "drift_allowable_column": "Allowable Drift",
             "joint_shear_enabled": True,
             "joint_shear_limit": 1.0,
+            "joint_shear_ratio_columns": ["JSMajRatio", "JSMinRatio"],
         },
         "geometric": {
             "beam_within_column_enabled": False,
@@ -87,7 +95,10 @@ def _default_settings() -> dict[str, Any]:
             "dgbm_minimum_samples": 6,
             "dgbm_retrain_interval": 4,
             "dgbm_exploration_rate": 0.05,
+            "dgbm_promising_margin": 0.25,
             "dgbm_minimum_real_evaluations_per_iteration": 1,
+            "dgbm_n_estimators": 100,
+            "evaluate_current_model": True,
         },
     }
 

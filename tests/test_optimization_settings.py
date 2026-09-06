@@ -53,39 +53,34 @@ def test_dimension_step_display_uses_cm_without_decimals():
     assert _format_dimension_step_cm(75.0) == 8
 
 
-def test_save_as_working_model_uses_saveas_and_keeps_original_intact(tmp_path):
-    from pathlib import Path
-
+def test_save_as_working_model_uses_etabs_api_helper_and_keeps_original_intact(tmp_path):
     from civiltools.gui.dialogs.optimization_worker import save_as_working_model
 
     original = tmp_path / "original_model.edb"
     original.write_bytes(b"model-data")
 
-    class FakeFile:
-        def __init__(self):
-            self.saved_as = []
-
-        def SaveAs(self, path):  # noqa: N802 - mirrors ETABS COM API
-            self.saved_as.append(path)
-            Path(path).write_bytes(b"model-data")
-
     class FakeSapModel:
-        def __init__(self):
-            self.File = FakeFile()
-
         def GetModelFilename(self):  # noqa: N802 - mirrors ETABS COM API
             return str(original)
 
     class FakeEtabs:
         def __init__(self):
             self.SapModel = FakeSapModel()
+            self.save_calls = []
+
+        def save_in_folder_and_add_name(self, *, folder_name, name):
+            self.save_calls.append((folder_name, name))
+            target = original.parent / folder_name / f"{original.stem}_{name}.EDB"
+            target.parent.mkdir()
+            target.write_bytes(b"model-data")
+            return original, target
 
     etabs = FakeEtabs()
     saved_path = save_as_working_model(etabs)
 
     assert saved_path is not None
     assert saved_path.parent.name == "optimization_results"
-    assert etabs.SapModel.File.saved_as == [str(saved_path)]
-    # SaveAs must never target the original path.
-    assert str(original) not in etabs.SapModel.File.saved_as
+    expected_name = "opt_" + saved_path.stem.rsplit("_opt_", 1)[1]
+    assert etabs.save_calls == [("optimization_results", expected_name)]
+    assert saved_path != original
     assert original.read_bytes() == b"model-data"

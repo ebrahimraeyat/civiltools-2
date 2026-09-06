@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from civiltools.building.optimization_config import OptimizationRunConfig
 
@@ -78,6 +78,8 @@ def build_optimization_objects(
         AutoCatalogApplyDesignConfig,
         ControlSpec,
         DGBMSettings,
+        DriftAnalysisMode,
+        DriftColumns,
         ETABSConcreteEvaluator,
         ETABSMaterialCostCollector,
         GroupedConcreteOptimizationConfig,
@@ -142,6 +144,7 @@ def build_optimization_objects(
             tie_space=float(detailing["tie_spacing"]),
             cover=float(detailing["cover"]),
             rebar_fu_by_fy={int(k): int(v) for k, v in detailing.get("rebar_fu_by_fy", {}).items()},
+            default_fu_factor=float(detailing.get("default_fu_factor", 1.25)),
             corner_bar_size_catalog=tuple(detailing.get("corner_bar_size_catalog", ())),
             use_next_corner_bar_size=bool(geometric.get("use_next_corner_bar_size", False)),
         )
@@ -154,6 +157,8 @@ def build_optimization_objects(
         rebar_prices={int(k): float(v) for k, v in cost.get("rebar_prices", {}).items()},
         concrete_density=float(cost.get("concrete_density", 2400.0)),
         steel_density=float(cost.get("steel_density", 7850.0)),
+        corner_bar_size_catalog=tuple(detailing.get("corner_bar_size_catalog", ())),
+        use_next_corner_bar_size=bool(geometric.get("use_next_corner_bar_size", False)),
     )
     quantity_collector = ETABSMaterialCostCollector(cost_config)
 
@@ -165,7 +170,13 @@ def build_optimization_objects(
         controls.append(
             ControlSpec(
                 "column_pmm",
-                make_column_pmm_control(float(controls_cfg.get("column_pmm_limit", 1.0))),
+                make_column_pmm_control(
+                    float(controls_cfg.get("column_pmm_limit", 1.0)),
+                    ratio_column=(
+                        str(controls_cfg.get("column_pmm_ratio_column", "PMMRatio")).strip()
+                        or "PMMRatio"
+                    ),
+                ),
                 policy="hard",
             )
         )
@@ -184,6 +195,10 @@ def build_optimization_objects(
                     severe_penalty_factor=float(
                         controls_cfg.get("torsion_severe_penalty_factor", 10.0)
                     ),
+                    ratio_column=(
+                        str(controls_cfg.get("torsion_ratio_column", "Ratio")).strip()
+                        or "Ratio"
+                    ),
                 ),
                 policy="soft",
                 penalty_weight=float(controls_cfg.get("torsion_penalty_weight", 2.0)),
@@ -194,7 +209,22 @@ def build_optimization_objects(
             ControlSpec(
                 "drift",
                 make_drift_control(
-                    torsion_limit=float(controls_cfg.get("drift_torsion_limit", 1.2))
+                    torsion_limit=float(controls_cfg.get("drift_torsion_limit", 1.2)),
+                    analysis_mode=cast(
+                        DriftAnalysisMode,
+                        str(controls_cfg.get("drift_analysis_mode", "model")),
+                    ),
+                    drift_columns=DriftColumns(
+                        average=str(controls_cfg.get("drift_average_column", "Avg Drift")),
+                        maximum=str(controls_cfg.get("drift_maximum_column", "Max Drift")),
+                        allowable=str(
+                            controls_cfg.get("drift_allowable_column", "Allowable Drift")
+                        ),
+                    ),
+                    torsion_ratio_column=(
+                        str(controls_cfg.get("torsion_ratio_column", "Ratio")).strip()
+                        or "Ratio"
+                    ),
                 ),
                 policy="hard",
             )
@@ -203,7 +233,16 @@ def build_optimization_objects(
         controls.append(
             ControlSpec(
                 "joint_shear",
-                make_joint_shear_control(limit=float(controls_cfg.get("joint_shear_limit", 1.0))),
+                make_joint_shear_control(
+                    limit=float(controls_cfg.get("joint_shear_limit", 1.0)),
+                    ratio_columns=tuple(
+                        column.strip()
+                        for column in controls_cfg.get(
+                            "joint_shear_ratio_columns", ("JSMajRatio", "JSMinRatio")
+                        )
+                        if str(column).strip()
+                    ),
+                ),
                 policy="hard",
             )
         )
@@ -235,6 +274,8 @@ def build_optimization_objects(
             minimum_real_evaluations_per_iteration=int(
                 algo_cfg.get("dgbm_minimum_real_evaluations_per_iteration", 1)
             ),
+            promising_margin=float(algo_cfg.get("dgbm_promising_margin", 0.25)),
+            n_estimators=int(algo_cfg.get("dgbm_n_estimators", 100)),
         )
         settings = None  # run_concrete_optimization rejects passing both for DGBM
 

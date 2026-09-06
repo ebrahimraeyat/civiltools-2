@@ -259,6 +259,11 @@ class AppSettingsDialog(QDialog):
         patience_row_widget = QWidget()
         patience_row_widget.setLayout(patience_row)
         form.addRow("Patience", patience_row_widget)
+        self._opt_evaluate_current_model_check = QCheckBox("Evaluate current model as baseline")
+        self._opt_evaluate_current_model_check.setToolTip(
+            "Score the open model before candidate sections are assigned."
+        )
+        form.addRow(self._opt_evaluate_current_model_check)
         layout.addWidget(algorithm_box)
 
         self._opt_dgbm_box = QGroupBox("DGBM Settings")
@@ -276,9 +281,16 @@ class AppSettingsDialog(QDialog):
         self._opt_dgbm_exploration_rate_spin.setRange(0.0, 1.0)
         self._opt_dgbm_exploration_rate_spin.setSingleStep(0.05)
         dgbm_form.addRow("Exploration rate", self._opt_dgbm_exploration_rate_spin)
+        self._opt_dgbm_promising_margin_spin = QDoubleSpinBox()
+        self._opt_dgbm_promising_margin_spin.setRange(0.0, 10.0)
+        self._opt_dgbm_promising_margin_spin.setSingleStep(0.05)
+        dgbm_form.addRow("Promising margin", self._opt_dgbm_promising_margin_spin)
         self._opt_dgbm_min_real_evals_spin = QSpinBox()
         self._opt_dgbm_min_real_evals_spin.setRange(1, 100)
         dgbm_form.addRow("Min. real evaluations / iteration", self._opt_dgbm_min_real_evals_spin)
+        self._opt_dgbm_n_estimators_spin = QSpinBox()
+        self._opt_dgbm_n_estimators_spin.setRange(1, 5000)
+        dgbm_form.addRow("LightGBM estimators", self._opt_dgbm_n_estimators_spin)
         layout.addWidget(self._opt_dgbm_box)
 
         catalog_box = QGroupBox("Catalog Defaults")
@@ -332,6 +344,10 @@ class AppSettingsDialog(QDialog):
         self._opt_cover_spin = QDoubleSpinBox()
         self._opt_cover_spin.setRange(0.0, 200.0)
         materials_form.addRow("Cover (mm)", self._opt_cover_spin)
+        self._opt_default_fu_factor_spin = QDoubleSpinBox()
+        self._opt_default_fu_factor_spin.setRange(1.01, 5.0)
+        self._opt_default_fu_factor_spin.setSingleStep(0.05)
+        materials_form.addRow("Default fu / fy factor", self._opt_default_fu_factor_spin)
         self._opt_corner_bar_catalog_edit = QLineEdit()
         self._opt_corner_bar_catalog_edit.setPlaceholderText(
             "comma-separated bar sizes, ascending"
@@ -373,6 +389,28 @@ class AppSettingsDialog(QDialog):
         self._opt_steel_density_spin.setRange(1.0, 20000.0)
         materials_form.addRow("Steel density (kg/m3)", self._opt_steel_density_spin)
         layout.addWidget(materials_box)
+
+        controls_box = QGroupBox("ETABS Result Columns")
+        controls_form = QFormLayout(controls_box)
+        self._opt_pmm_ratio_column_edit = QLineEdit()
+        controls_form.addRow("Column PMM ratio column", self._opt_pmm_ratio_column_edit)
+        self._opt_torsion_ratio_column_edit = QLineEdit()
+        controls_form.addRow("Torsion ratio column", self._opt_torsion_ratio_column_edit)
+        self._opt_drift_analysis_mode_combo = QComboBox()
+        self._opt_drift_analysis_mode_combo.addItem("Use model setting", "model")
+        self._opt_drift_analysis_mode_combo.addItem("Static analysis", "static")
+        self._opt_drift_analysis_mode_combo.addItem("Dynamic analysis", "dynamic")
+        controls_form.addRow("Drift analysis mode", self._opt_drift_analysis_mode_combo)
+        self._opt_drift_average_column_edit = QLineEdit()
+        controls_form.addRow("Average drift column", self._opt_drift_average_column_edit)
+        self._opt_drift_maximum_column_edit = QLineEdit()
+        controls_form.addRow("Maximum drift column", self._opt_drift_maximum_column_edit)
+        self._opt_drift_allowable_column_edit = QLineEdit()
+        controls_form.addRow("Allowable drift column", self._opt_drift_allowable_column_edit)
+        self._opt_joint_shear_ratio_columns_edit = QLineEdit()
+        self._opt_joint_shear_ratio_columns_edit.setPlaceholderText("comma-separated column names")
+        controls_form.addRow("Joint shear ratio columns", self._opt_joint_shear_ratio_columns_edit)
+        layout.addWidget(controls_box)
         layout.addStretch()
         tab.setWidget(content)
         return tab
@@ -622,6 +660,9 @@ class AppSettingsDialog(QDialog):
         patience = algorithm.get("patience")
         self._opt_patience_check.setChecked(patience is not None)
         self._opt_patience_spin.setValue(int(patience) if patience is not None else 2)
+        self._opt_evaluate_current_model_check.setChecked(
+            bool(algorithm.get("evaluate_current_model", True))
+        )
         self._opt_dgbm_warmup_spin.setValue(int(algorithm.get("dgbm_warmup_iterations", 0)))
         self._opt_dgbm_min_samples_spin.setValue(int(algorithm.get("dgbm_minimum_samples", 6)))
         self._opt_dgbm_retrain_interval_spin.setValue(
@@ -630,8 +671,14 @@ class AppSettingsDialog(QDialog):
         self._opt_dgbm_exploration_rate_spin.setValue(
             float(algorithm.get("dgbm_exploration_rate", 0.05))
         )
+        self._opt_dgbm_promising_margin_spin.setValue(
+            float(algorithm.get("dgbm_promising_margin", 0.25))
+        )
         self._opt_dgbm_min_real_evals_spin.setValue(
             int(algorithm.get("dgbm_minimum_real_evaluations_per_iteration", 1))
+        )
+        self._opt_dgbm_n_estimators_spin.setValue(
+            int(algorithm.get("dgbm_n_estimators", 100))
         )
         self._on_opt_algorithm_changed()
 
@@ -667,6 +714,9 @@ class AppSettingsDialog(QDialog):
         self._opt_tie_size_spin.setValue(int(detailing.get("tie_size", 10)))
         self._opt_tie_spacing_spin.setValue(float(detailing.get("tie_spacing", 100.0)))
         self._opt_cover_spin.setValue(float(detailing.get("cover", 40.0)))
+        self._opt_default_fu_factor_spin.setValue(
+            float(detailing.get("default_fu_factor", 1.25))
+        )
         self._opt_corner_bar_catalog_edit.setText(
             ", ".join(str(value) for value in detailing.get("corner_bar_size_catalog", []))
         )
@@ -689,6 +739,30 @@ class AppSettingsDialog(QDialog):
         )
         self._opt_concrete_density_spin.setValue(float(cost.get("concrete_density", 2400.0)))
         self._opt_steel_density_spin.setValue(float(cost.get("steel_density", 7850.0)))
+
+        controls = settings["controls"]
+        self._opt_pmm_ratio_column_edit.setText(
+            str(controls.get("column_pmm_ratio_column", "PMMRatio"))
+        )
+        self._opt_torsion_ratio_column_edit.setText(
+            str(controls.get("torsion_ratio_column", "Ratio"))
+        )
+        index = self._opt_drift_analysis_mode_combo.findData(
+            str(controls.get("drift_analysis_mode", "model"))
+        )
+        self._opt_drift_analysis_mode_combo.setCurrentIndex(max(index, 0))
+        self._opt_drift_average_column_edit.setText(
+            str(controls.get("drift_average_column", "Avg Drift"))
+        )
+        self._opt_drift_maximum_column_edit.setText(
+            str(controls.get("drift_maximum_column", "Max Drift"))
+        )
+        self._opt_drift_allowable_column_edit.setText(
+            str(controls.get("drift_allowable_column", "Allowable Drift"))
+        )
+        self._opt_joint_shear_ratio_columns_edit.setText(
+            ", ".join(controls.get("joint_shear_ratio_columns", ["JSMajRatio", "JSMinRatio"]))
+        )
 
     def _load_report(self, report: dict) -> None:
         self._workers_spin.setValue(report.get("workers", 4))
@@ -886,13 +960,16 @@ class AppSettingsDialog(QDialog):
             "patience": (
                 self._opt_patience_spin.value() if self._opt_patience_check.isChecked() else None
             ),
+            "evaluate_current_model": self._opt_evaluate_current_model_check.isChecked(),
             "dgbm_warmup_iterations": self._opt_dgbm_warmup_spin.value(),
             "dgbm_minimum_samples": self._opt_dgbm_min_samples_spin.value(),
             "dgbm_retrain_interval": self._opt_dgbm_retrain_interval_spin.value(),
             "dgbm_exploration_rate": self._opt_dgbm_exploration_rate_spin.value(),
+            "dgbm_promising_margin": self._opt_dgbm_promising_margin_spin.value(),
             "dgbm_minimum_real_evaluations_per_iteration": (
                 self._opt_dgbm_min_real_evals_spin.value()
             ),
+            "dgbm_n_estimators": self._opt_dgbm_n_estimators_spin.value(),
         }
         for key, widgets in self._opt_step_widgets.items():
             entry = current["catalog"].setdefault(key, {})
@@ -917,6 +994,7 @@ class AppSettingsDialog(QDialog):
             "tie_size": self._opt_tie_size_spin.value(),
             "tie_spacing": self._opt_tie_spacing_spin.value(),
             "cover": self._opt_cover_spin.value(),
+            "default_fu_factor": self._opt_default_fu_factor_spin.value(),
             "rebar_fu_by_fy": _table_rows_as_dict(self._opt_rebar_fu_table),
             "corner_bar_size_catalog": _parse_catalog(
                 self._opt_corner_bar_catalog_edit.text()
@@ -929,6 +1007,19 @@ class AppSettingsDialog(QDialog):
             "concrete_density": self._opt_concrete_density_spin.value(),
             "steel_density": self._opt_steel_density_spin.value(),
         }
+        current["controls"].update({
+            "column_pmm_ratio_column": self._opt_pmm_ratio_column_edit.text().strip(),
+            "torsion_ratio_column": self._opt_torsion_ratio_column_edit.text().strip(),
+            "drift_analysis_mode": self._opt_drift_analysis_mode_combo.currentData(),
+            "drift_average_column": self._opt_drift_average_column_edit.text().strip(),
+            "drift_maximum_column": self._opt_drift_maximum_column_edit.text().strip(),
+            "drift_allowable_column": self._opt_drift_allowable_column_edit.text().strip(),
+            "joint_shear_ratio_columns": [
+                column.strip()
+                for column in self._opt_joint_shear_ratio_columns_edit.text().split(",")
+                if column.strip()
+            ],
+        })
         return current
 
     def _accept(self) -> None:

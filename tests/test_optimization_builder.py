@@ -88,6 +88,8 @@ def test_build_optimization_objects_dgbm_uses_dgbm_settings(tmp_path):
     rc.algorithm["algorithm"] = "DGBM"
     rc.algorithm["population_size"] = 4
     rc.algorithm["max_iterations"] = 2
+    rc.algorithm["dgbm_promising_margin"] = 0.4
+    rc.algorithm["dgbm_n_estimators"] = 25
 
     config, evaluator, algorithm, settings, dgbm_settings = build_optimization_objects(
         rc, etabs=object()
@@ -97,6 +99,8 @@ def test_build_optimization_objects_dgbm_uses_dgbm_settings(tmp_path):
     assert settings is None
     assert dgbm_settings is not None
     assert dgbm_settings.optimization.population_size == 4
+    assert dgbm_settings.promising_margin == 0.4
+    assert dgbm_settings.n_estimators == 25
 
 
 def test_build_optimization_objects_disabled_controls_are_excluded(tmp_path):

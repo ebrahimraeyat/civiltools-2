@@ -446,6 +446,10 @@ class OptimizationDialog(QDialog):
         self.cover_box = QDoubleSpinBox()
         self.cover_box.setRange(0.0, 200.0)
         detailing_form.addRow("Cover (mm)", self.cover_box)
+        self.default_fu_factor_box = QDoubleSpinBox()
+        self.default_fu_factor_box.setRange(1.01, 5.0)
+        self.default_fu_factor_box.setSingleStep(0.05)
+        detailing_form.addRow("Default fu / fy factor", self.default_fu_factor_box)
         self.corner_bar_catalog_edit = QLineEdit()
         self.corner_bar_catalog_edit.setPlaceholderText("comma-separated bar sizes, ascending")
         detailing_form.addRow("Corner bar size catalog", self.corner_bar_catalog_edit)
@@ -506,6 +510,8 @@ class OptimizationDialog(QDialog):
         self.pmm_limit_box = QDoubleSpinBox()
         self.pmm_limit_box.setRange(0.1, 5.0)
         controls_form.addRow(self.pmm_enabled_cb, self.pmm_limit_box)
+        self.pmm_ratio_column_edit = QLineEdit()
+        controls_form.addRow("Column PMM ratio column", self.pmm_ratio_column_edit)
         # Torsion is evaluated before drift (shares the drift/torsion dataset);
         # keep its row above the drift row to mirror that evaluation order.
         self.torsion_enabled_cb = QCheckBox("Torsional irregularity (soft)")
@@ -515,6 +521,8 @@ class OptimizationDialog(QDialog):
             "Ratio above which the torsion penalty grows even faster (severe irregularity)"
         )
         controls_form.addRow(self.torsion_enabled_cb, self.torsion_severe_limit_box)
+        self.torsion_ratio_column_edit = QLineEdit()
+        controls_form.addRow("Torsion ratio column", self.torsion_ratio_column_edit)
         self.torsion_penalty_factor_box = QDoubleSpinBox()
         self.torsion_penalty_factor_box.setRange(1.0, 50.0)
         self.torsion_penalty_factor_box.setToolTip(
@@ -540,10 +548,24 @@ class OptimizationDialog(QDialog):
             "(also the torsional-irregularity threshold)"
         )
         controls_form.addRow(self.drift_enabled_cb, self.drift_torsion_limit_box)
+        self.drift_analysis_mode_combo = QComboBox()
+        self.drift_analysis_mode_combo.addItem("Use model setting", "model")
+        self.drift_analysis_mode_combo.addItem("Static analysis", "static")
+        self.drift_analysis_mode_combo.addItem("Dynamic analysis", "dynamic")
+        controls_form.addRow("Drift analysis mode", self.drift_analysis_mode_combo)
+        self.drift_average_column_edit = QLineEdit()
+        controls_form.addRow("Average drift column", self.drift_average_column_edit)
+        self.drift_maximum_column_edit = QLineEdit()
+        controls_form.addRow("Maximum drift column", self.drift_maximum_column_edit)
+        self.drift_allowable_column_edit = QLineEdit()
+        controls_form.addRow("Allowable drift column", self.drift_allowable_column_edit)
         self.joint_shear_enabled_cb = QCheckBox("Joint shear ratio")
         self.joint_shear_limit_box = QDoubleSpinBox()
         self.joint_shear_limit_box.setRange(0.1, 5.0)
         controls_form.addRow(self.joint_shear_enabled_cb, self.joint_shear_limit_box)
+        self.joint_shear_ratio_columns_edit = QLineEdit()
+        self.joint_shear_ratio_columns_edit.setPlaceholderText("comma-separated column names")
+        controls_form.addRow("Joint shear ratio columns", self.joint_shear_ratio_columns_edit)
         layout.addWidget(controls_box)
 
         geometry_box = QGroupBox("Geometric Constraints")
@@ -635,9 +657,21 @@ class OptimizationDialog(QDialog):
         self.dgbm_exploration_rate_box.setRange(0.0, 1.0)
         self.dgbm_exploration_rate_box.setSingleStep(0.05)
         dgbm_form.addRow("Exploration rate", self.dgbm_exploration_rate_box)
+        self.dgbm_promising_margin_box = QDoubleSpinBox()
+        self.dgbm_promising_margin_box.setRange(0.0, 10.0)
+        self.dgbm_promising_margin_box.setSingleStep(0.05)
+        dgbm_form.addRow("Promising margin", self.dgbm_promising_margin_box)
         self.dgbm_min_real_evals_box = QSpinBox()
         self.dgbm_min_real_evals_box.setRange(1, 100)
         dgbm_form.addRow("Min. real evaluations / iteration", self.dgbm_min_real_evals_box)
+        self.dgbm_n_estimators_box = QSpinBox()
+        self.dgbm_n_estimators_box.setRange(1, 5000)
+        dgbm_form.addRow("LightGBM estimators", self.dgbm_n_estimators_box)
+        self.evaluate_current_model_cb = QCheckBox("Evaluate current model as baseline")
+        self.evaluate_current_model_cb.setToolTip(
+            "Score the open model before candidate sections are assigned."
+        )
+        dgbm_form.addRow(self.evaluate_current_model_cb)
         layout.addWidget(self.dgbm_box)
         layout.addStretch(1)
         return widget
@@ -722,7 +756,14 @@ class OptimizationDialog(QDialog):
         ax = self.run_chart_figure.add_subplot(111)
         prices = [record["Price"] for record in self._history_rows]
         xs = list(range(1, len(prices) + 1))
-        colors = ["#2e7d32" if record["feasible"] else "#d32f2f" for record in self._history_rows]
+        colors = [
+            "#6a1b9a"
+            if record.get("is_baseline")
+            else "#2e7d32"
+            if record["feasible"]
+            else "#d32f2f"
+            for record in self._history_rows
+        ]
         ax.scatter(xs, prices, c=colors, s=50, alpha=0.8)
         if len(prices) > 1:
             ax.plot(xs, prices, color="#1e88e5", linewidth=1.2, alpha=0.7)
@@ -762,7 +803,7 @@ class OptimizationDialog(QDialog):
     def _on_evaluation(self, record: dict[str, Any]) -> None:
         if not self._control_columns:
             self._control_columns = list(record.get("controls", {}).keys())
-            headers = ["#", "Price", "Feasible", "Rebar (kg)", "Concrete (m3)", "Cost"]
+            headers = ["#", "Kind", "Price", "Feasible", "Rebar (kg)", "Concrete (m3)", "Cost"]
             headers += [self._control_label(name) for name in self._control_columns]
             self.run_history_table.setColumnCount(len(headers))
             self.run_history_table.setHorizontalHeaderLabels(headers)
@@ -771,17 +812,20 @@ class OptimizationDialog(QDialog):
         row = self.run_history_table.rowCount()
         self.run_history_table.insertRow(row)
         self.run_history_table.setItem(row, 0, QTableWidgetItem(str(row + 1)))
-        self.run_history_table.setItem(row, 1, QTableWidgetItem(f"{record['Price']:.3f}"))
+        self.run_history_table.setItem(
+            row, 1, QTableWidgetItem("Baseline" if record.get("is_baseline") else "Candidate")
+        )
+        self.run_history_table.setItem(row, 2, QTableWidgetItem(f"{record['Price']:.3f}"))
         feasible_item = QTableWidgetItem("Yes" if record["feasible"] else "No")
         feasible_item.setBackground(QColor("#c8e6c9" if record["feasible"] else "#ffcdd2"))
-        self.run_history_table.setItem(row, 2, feasible_item)
-        self.run_history_table.setItem(row, 3, QTableWidgetItem(f"{record['rebar_quantity']:.1f}"))
+        self.run_history_table.setItem(row, 3, feasible_item)
+        self.run_history_table.setItem(row, 4, QTableWidgetItem(f"{record['rebar_quantity']:.1f}"))
         self.run_history_table.setItem(
-            row, 4, QTableWidgetItem(f"{record['concrete_quantity']:.2f}")
+            row, 5, QTableWidgetItem(f"{record['concrete_quantity']:.2f}")
         )
         cost = record.get("material_cost")
         self.run_history_table.setItem(
-            row, 5, QTableWidgetItem(f"{cost:.2f}" if cost is not None else "-")
+            row, 6, QTableWidgetItem(f"{cost:.2f}" if cost is not None else "-")
         )
         for offset, name in enumerate(self._control_columns):
             control = record.get("controls", {}).get(name, {})
@@ -790,7 +834,7 @@ class OptimizationDialog(QDialog):
             text = f"{ratio * 100:.0f}%" if ratio is not None else "-"
             item = QTableWidgetItem(text)
             item.setBackground(QColor("#c8e6c9" if passed else "#ffcdd2"))
-            self.run_history_table.setItem(row, 6 + offset, item)
+            self.run_history_table.setItem(row, 7 + offset, item)
         self.run_history_table.resizeColumnsToContents()
         self.run_history_table.scrollToBottom()
         self._refresh_run_chart()
@@ -897,7 +941,7 @@ class OptimizationDialog(QDialog):
 
         from civiltools.gui.result_widget import ResultWidget
 
-        best_record = result.best_record.as_dict()
+        best_record = getattr(result, "best_overall_record", result.best_record).as_dict()
         cost = best_record.get("material_cost")
         summary = (
             f"Best Price {best_record['Price']:.3f} — "
@@ -947,7 +991,12 @@ class OptimizationDialog(QDialog):
         try:
             with BusyDialog("Applying Best Design…", parent=self):
                 _, evaluator, _, _, _ = build_optimization_objects(self.run_config, self._etabs)
-                evaluation = evaluator(self._optimization_result.best_design)
+                best_design = getattr(
+                    self._optimization_result,
+                    "best_overall_record",
+                    self._optimization_result.best_record,
+                ).design
+                evaluation = evaluator(best_design)
         except Exception as exc:
             QMessageBox.critical(self, "Optimization", f"Could not verify best design: {exc}")
             return
@@ -986,7 +1035,11 @@ class OptimizationDialog(QDialog):
             )
             return
         if self._optimization_result is not None and getattr(self, "_history_df", None) is not None:
-            best_record = self._optimization_result.best_record.as_dict()
+            best_record = getattr(
+                self._optimization_result,
+                "best_overall_record",
+                self._optimization_result.best_record,
+            ).as_dict()
             self.result = CommandResult(
                 title="Concrete Optimization",
                 dataframe=self._history_df,
@@ -1024,6 +1077,7 @@ class OptimizationDialog(QDialog):
         self.tie_size_box.setValue(int(detailing.get("tie_size", 10)))
         self.tie_spacing_box.setValue(float(detailing.get("tie_spacing", 100.0)))
         self.cover_box.setValue(float(detailing.get("cover", 40.0)))
+        self.default_fu_factor_box.setValue(float(detailing.get("default_fu_factor", 1.25)))
         self.corner_bar_catalog_edit.setText(
             ", ".join(str(v) for v in detailing.get("corner_bar_size_catalog", []))
         )
@@ -1049,7 +1103,9 @@ class OptimizationDialog(QDialog):
         controls = rc.controls
         self.pmm_enabled_cb.setChecked(bool(controls.get("column_pmm_enabled", True)))
         self.pmm_limit_box.setValue(float(controls.get("column_pmm_limit", 1.0)))
+        self.pmm_ratio_column_edit.setText(str(controls.get("column_pmm_ratio_column", "PMMRatio")))
         self.torsion_enabled_cb.setChecked(bool(controls.get("torsion_enabled", True)))
+        self.torsion_ratio_column_edit.setText(str(controls.get("torsion_ratio_column", "Ratio")))
         self.torsion_severe_limit_box.setValue(float(controls.get("torsion_severe_limit", 1.4)))
         self.torsion_penalty_factor_box.setValue(
             float(controls.get("torsion_penalty_factor", 3.0))
@@ -1062,8 +1118,24 @@ class OptimizationDialog(QDialog):
         )
         self.drift_enabled_cb.setChecked(bool(controls.get("drift_enabled", True)))
         self.drift_torsion_limit_box.setValue(float(controls.get("drift_torsion_limit", 1.2)))
+        index = self.drift_analysis_mode_combo.findData(
+            str(controls.get("drift_analysis_mode", "model"))
+        )
+        self.drift_analysis_mode_combo.setCurrentIndex(max(index, 0))
+        self.drift_average_column_edit.setText(
+            str(controls.get("drift_average_column", "Avg Drift"))
+        )
+        self.drift_maximum_column_edit.setText(
+            str(controls.get("drift_maximum_column", "Max Drift"))
+        )
+        self.drift_allowable_column_edit.setText(
+            str(controls.get("drift_allowable_column", "Allowable Drift"))
+        )
         self.joint_shear_enabled_cb.setChecked(bool(controls.get("joint_shear_enabled", True)))
         self.joint_shear_limit_box.setValue(float(controls.get("joint_shear_limit", 1.0)))
+        self.joint_shear_ratio_columns_edit.setText(
+            ", ".join(controls.get("joint_shear_ratio_columns", ["JSMajRatio", "JSMinRatio"]))
+        )
 
         geometric = rc.geometric
         self.beam_within_column_cb.setChecked(
@@ -1100,8 +1172,15 @@ class OptimizationDialog(QDialog):
         self.dgbm_min_samples_box.setValue(int(algorithm.get("dgbm_minimum_samples", 20)))
         self.dgbm_retrain_interval_box.setValue(int(algorithm.get("dgbm_retrain_interval", 10)))
         self.dgbm_exploration_rate_box.setValue(float(algorithm.get("dgbm_exploration_rate", 0.15)))
+        self.dgbm_promising_margin_box.setValue(
+            float(algorithm.get("dgbm_promising_margin", 0.25))
+        )
         self.dgbm_min_real_evals_box.setValue(
             int(algorithm.get("dgbm_minimum_real_evaluations_per_iteration", 1))
+        )
+        self.dgbm_n_estimators_box.setValue(int(algorithm.get("dgbm_n_estimators", 100)))
+        self.evaluate_current_model_cb.setChecked(
+            bool(algorithm.get("evaluate_current_model", True))
         )
         self._on_algorithm_changed()
 
@@ -1164,6 +1243,7 @@ class OptimizationDialog(QDialog):
             "tie_size": self.tie_size_box.value(),
             "tie_spacing": self.tie_spacing_box.value(),
             "cover": self.cover_box.value(),
+            "default_fu_factor": self.default_fu_factor_box.value(),
             "rebar_fu_by_fy": self._table_rows_as_dict(self.rebar_fu_table),
             "corner_bar_size_catalog": [
                 self._parse_choice(v)
@@ -1183,15 +1263,26 @@ class OptimizationDialog(QDialog):
         rc.controls = {
             "column_pmm_enabled": self.pmm_enabled_cb.isChecked(),
             "column_pmm_limit": self.pmm_limit_box.value(),
+            "column_pmm_ratio_column": self.pmm_ratio_column_edit.text().strip(),
             "torsion_enabled": self.torsion_enabled_cb.isChecked(),
+            "torsion_ratio_column": self.torsion_ratio_column_edit.text().strip(),
             "torsion_severe_limit": self.torsion_severe_limit_box.value(),
             "torsion_penalty_factor": self.torsion_penalty_factor_box.value(),
             "torsion_severe_penalty_factor": self.torsion_severe_penalty_factor_box.value(),
             "torsion_penalty_weight": self.torsion_penalty_weight_box.value(),
             "drift_enabled": self.drift_enabled_cb.isChecked(),
             "drift_torsion_limit": self.drift_torsion_limit_box.value(),
+            "drift_analysis_mode": self.drift_analysis_mode_combo.currentData(),
+            "drift_average_column": self.drift_average_column_edit.text().strip(),
+            "drift_maximum_column": self.drift_maximum_column_edit.text().strip(),
+            "drift_allowable_column": self.drift_allowable_column_edit.text().strip(),
             "joint_shear_enabled": self.joint_shear_enabled_cb.isChecked(),
             "joint_shear_limit": self.joint_shear_limit_box.value(),
+            "joint_shear_ratio_columns": [
+                column.strip()
+                for column in self.joint_shear_ratio_columns_edit.text().split(",")
+                if column.strip()
+            ],
         }
 
         rc.geometric = {
@@ -1212,7 +1303,10 @@ class OptimizationDialog(QDialog):
             "dgbm_minimum_samples": self.dgbm_min_samples_box.value(),
             "dgbm_retrain_interval": self.dgbm_retrain_interval_box.value(),
             "dgbm_exploration_rate": self.dgbm_exploration_rate_box.value(),
+            "dgbm_promising_margin": self.dgbm_promising_margin_box.value(),
             "dgbm_minimum_real_evaluations_per_iteration": self.dgbm_min_real_evals_box.value(),
+            "dgbm_n_estimators": self.dgbm_n_estimators_box.value(),
+            "evaluate_current_model": self.evaluate_current_model_cb.isChecked(),
         }
         self.run_config = rc
         return rc

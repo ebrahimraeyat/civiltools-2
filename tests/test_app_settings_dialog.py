@@ -135,6 +135,9 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert dialog._opt_dgbm_min_samples_spin.value() == 6
     assert dialog._opt_dgbm_retrain_interval_spin.value() == 4
     assert dialog._opt_dgbm_exploration_rate_spin.value() == 0.05
+    assert dialog._opt_dgbm_promising_margin_spin.value() == 0.25
+    assert dialog._opt_dgbm_n_estimators_spin.value() == 100
+    assert dialog._opt_evaluate_current_model_check.isChecked() is True
     assert dialog._opt_concrete_fc_check.isChecked() is False
     assert dialog._opt_rebar_fy_check.isChecked() is False
     assert dialog._opt_step_widgets["beam_width"]["step"].value() == 5
@@ -149,6 +152,10 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     dialog._opt_population_spin.setValue(10)
     dialog._opt_concrete_fc_check.setChecked(True)
     dialog._opt_tie_material_edit.setText("AIII")
+    dialog._opt_default_fu_factor_spin.setValue(1.3)
+    dialog._opt_drift_analysis_mode_combo.setCurrentIndex(
+        dialog._opt_drift_analysis_mode_combo.findData("dynamic")
+    )
     dialog._opt_default_rebar_price_spin.setValue(2.5)
     dialog._opt_concrete_price_table.setItem(0, 1, QTableWidgetItem("125"))
     assert dialog._apply() is True
@@ -159,6 +166,8 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert saved["algorithm"]["population_size"] == 10
     assert saved["catalog"]["concrete_fc"]["enabled"] is True
     assert saved["detailing"]["tie_material"] == "AIII"
+    assert saved["detailing"]["default_fu_factor"] == 1.3
+    assert saved["controls"]["drift_analysis_mode"] == "dynamic"
     assert saved["cost"]["default_rebar_price"] == 2.5
     assert saved["cost"]["concrete_prices"]["20"] == "125"
 
