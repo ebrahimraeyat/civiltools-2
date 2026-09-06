@@ -21,6 +21,82 @@ _DRIFT_ALLOWABLE_COLUMN = "Allowable Drift"
 _JOINT_SHEAR_RATIO_COLUMNS = ("JSMajRatio", "JSMinRatio")
 
 
+def _resolve_catalog_members(
+    run_config: OptimizationRunConfig,
+    etabs: Any,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    beam_names = None if run_config.use_all_members else tuple(run_config.beam_names)
+    column_names = None if run_config.use_all_members else tuple(run_config.column_names)
+    if beam_names is None or column_names is None:
+        auto_beams, auto_columns = etabs.frame_obj.get_beams_columns(type_=2)
+        if beam_names is None:
+            beam_names = tuple(auto_beams)
+        if column_names is None:
+            column_names = tuple(auto_columns)
+    return tuple(beam_names), tuple(column_names)
+
+
+def _section_for_member(etabs: Any, member_name: str) -> str:
+    try:
+        return str(etabs.SapModel.FrameObj.GetSection(member_name)[0])
+    except Exception as exc:
+        message = f"Could not read section assignment for member {member_name!r}: {exc}"
+        raise ValueError(message) from exc
+
+
+def _section_type_label(etabs: Any, section: str) -> str:
+    get_type_oapi = getattr(etabs.prop_frame, "get_type_oapi", None)
+    if not callable(get_type_oapi):
+        return ""
+    try:
+        section_type = get_type_oapi(section)
+    except Exception:
+        return ""
+    if section_type is None:
+        return ""
+    return f" (OAPI type {section_type})"
+
+
+def _validate_catalog_members(
+    run_config: OptimizationRunConfig,
+    etabs: Any,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    beam_names, column_names = _resolve_catalog_members(run_config, etabs)
+    problems: list[str] = []
+    checks = (
+        ("Beam", beam_names, etabs.prop_frame.get_rebar_beam),
+        ("Column", column_names, etabs.prop_frame.get_rebar_column),
+    )
+    for member_type, member_names, get_rebar in checks:
+        for member_name in member_names:
+            section = _section_for_member(etabs, member_name)
+            if not section:
+                problems.append(f"{member_type} {member_name!r} has no assigned section")
+                continue
+            if etabs.prop_frame.get_rectangle(section) is None:
+                details = _section_type_label(etabs, section)
+                problems.append(
+                    f"{member_type} {member_name!r} uses section {section!r}{details}, "
+                    "which is not rectangular"
+                )
+                continue
+            if get_rebar(section) is None:
+                problems.append(
+                    f"{member_type} {member_name!r} uses section {section!r}, "
+                    "which has no concrete rebar data"
+                )
+
+    if problems:
+        shown = "\n".join(f"- {problem}" for problem in problems[:20])
+        if len(problems) > 20:
+            shown += f"\n- ... and {len(problems) - 20} more"
+        raise ValueError(
+            "Concrete optimization catalog supports only rectangular concrete "
+            f"beam/column sections.\n{shown}"
+        )
+    return beam_names, column_names
+
+
 def generate_catalog_for_run_config(run_config: OptimizationRunConfig, etabs: Any) -> Path:
     """Read current member properties and write the editable auto-catalog JSON."""
     from etabs_api.optimization import (
@@ -62,8 +138,7 @@ def generate_catalog_for_run_config(run_config: OptimizationRunConfig, etabs: An
         rebar_fy=_catalog_tolerance("rebar_fy", DEFAULT_REBAR_FY_CATALOG),
     )
 
-    beam_names = None if run_config.use_all_members else (run_config.beam_names or None)
-    column_names = None if run_config.use_all_members else (run_config.column_names or None)
+    beam_names, column_names = _validate_catalog_members(run_config, etabs)
     json_path = Path(run_config.catalog_json_path) if run_config.catalog_json_path else None
     return generate_editable_catalog(
         etabs,

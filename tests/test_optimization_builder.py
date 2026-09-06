@@ -15,6 +15,7 @@ import pytest
 
 from civiltools.building.optimization_builder import (
     build_optimization_objects,
+    generate_catalog_for_run_config,
     get_current_design,
 )
 from civiltools.building.optimization_config import OptimizationRunConfig
@@ -59,6 +60,59 @@ def _base_run_config(tmp_path) -> OptimizationRunConfig:
     rc.detailing["rebar_fu_by_fy"] = {"400": 600, "500": 650}
     rc.cost["concrete_prices"] = {"30": 100.0}
     return rc
+
+
+class _CatalogEtabsStub:
+    software = "ETABS"
+
+    def __init__(self):
+        self.frame_obj = self.FrameObj()
+        self.SapModel = self.SapModelStub()
+        self.prop_frame = self.PropFrame()
+
+    def set_current_unit(self, force, length):
+        raise AssertionError("catalog generation should fail before upstream ETABS reads")
+
+    class FrameObj:
+        def get_beams_columns(self, type_=None):
+            return ["B1"], []
+
+    class SapModelStub:
+        FrameObj = None
+
+        def __init__(self):
+            self.FrameObj = self.FrameObjStub()
+
+        class FrameObjStub:
+            def GetSection(self, member_name):  # noqa: N802 - ETABS COM method name
+                return ("T_BEAM", 0)
+
+    class PropFrame:
+        def get_rectangle(self, section):
+            return None
+
+        def get_type_oapi(self, section):
+            return 24
+
+        def get_rebar_beam(self, section):
+            return ("REBAR",)
+
+        def get_rebar_column(self, section):
+            return ("REBAR",)
+
+
+def test_generate_catalog_reports_non_rectangular_members(tmp_path):
+    rc = _base_run_config(tmp_path)
+    rc.catalog_json_path = str(tmp_path / "generated_catalog.json")
+    rc.use_all_members = True
+
+    with pytest.raises(ValueError) as exc_info:
+        generate_catalog_for_run_config(rc, _CatalogEtabsStub())
+
+    message = str(exc_info.value)
+    assert "rectangular concrete beam/column sections" in message
+    assert "B1" in message
+    assert "T_BEAM" in message
 
 
 def test_build_optimization_objects_sos(tmp_path):
