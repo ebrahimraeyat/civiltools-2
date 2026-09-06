@@ -140,6 +140,12 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert dialog._opt_evaluate_current_model_check.isChecked() is True
     assert dialog._opt_concrete_fc_check.isChecked() is False
     assert dialog._opt_rebar_fy_check.isChecked() is False
+    assert dialog._optimization_settings_tabs.count() == 3
+    assert [
+        dialog._optimization_settings_tabs.tabText(index)
+        for index in range(dialog._optimization_settings_tabs.count())
+    ] == ["Algorithm", "Catalog Defaults", "Materials and Price"]
+    assert dialog._opt_step_widgets["beam_width"]["enabled"].isChecked() is True
     assert dialog._opt_step_widgets["beam_width"]["step"].value() == 5
     assert dialog._opt_step_widgets["beam_width"]["levels"].value() == 1
     assert dialog._opt_bar_levels_spin.value() == 1
@@ -157,6 +163,7 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
 
     dialog._opt_population_spin.setValue(10)
     dialog._opt_concrete_fc_check.setChecked(True)
+    dialog._opt_step_widgets["beam_width"]["enabled"].setChecked(False)
     dialog._opt_tie_material_edit.setText("AIII")
     dialog._opt_default_fu_factor_spin.setValue(1.3)
     dialog._opt_drift_analysis_mode_combo.setCurrentIndex(
@@ -171,6 +178,7 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     saved = load_optimization_settings()
     assert saved["algorithm"]["population_size"] == 10
     assert saved["catalog"]["concrete_fc"]["enabled"] is True
+    assert saved["catalog"]["beam_width"]["enabled"] is False
     assert saved["detailing"]["tie_material"] == "AIII"
     assert saved["detailing"]["default_fu_factor"] == 1.3
     assert saved["controls"]["drift_analysis_mode"] == "dynamic"

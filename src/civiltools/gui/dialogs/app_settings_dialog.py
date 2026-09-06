@@ -222,6 +222,11 @@ class AppSettingsDialog(QDialog):
                 "configure once here instead of per model."
             )
         )
+        self._optimization_settings_tabs = QTabWidget()
+        layout.addWidget(self._optimization_settings_tabs)
+
+        algorithm_tab = QWidget()
+        algorithm_layout = QVBoxLayout(algorithm_tab)
 
         algorithm_box = QGroupBox("Algorithm")
         form = QFormLayout(algorithm_box)
@@ -264,7 +269,7 @@ class AppSettingsDialog(QDialog):
             "Score the open model before candidate sections are assigned."
         )
         form.addRow(self._opt_evaluate_current_model_check)
-        layout.addWidget(algorithm_box)
+        algorithm_layout.addWidget(algorithm_box)
 
         self._opt_dgbm_box = QGroupBox("DGBM Settings")
         dgbm_form = QFormLayout(self._opt_dgbm_box)
@@ -291,8 +296,21 @@ class AppSettingsDialog(QDialog):
         self._opt_dgbm_n_estimators_spin = QSpinBox()
         self._opt_dgbm_n_estimators_spin.setRange(1, 5000)
         dgbm_form.addRow("LightGBM estimators", self._opt_dgbm_n_estimators_spin)
-        layout.addWidget(self._opt_dgbm_box)
+        algorithm_layout.addWidget(self._opt_dgbm_box)
 
+        drift_box = QGroupBox("Drift Defaults")
+        drift_form = QFormLayout(drift_box)
+        self._opt_drift_analysis_mode_combo = QComboBox()
+        self._opt_drift_analysis_mode_combo.addItem("Use model setting", "model")
+        self._opt_drift_analysis_mode_combo.addItem("Static analysis", "static")
+        self._opt_drift_analysis_mode_combo.addItem("Dynamic analysis", "dynamic")
+        drift_form.addRow("Analysis mode", self._opt_drift_analysis_mode_combo)
+        algorithm_layout.addWidget(drift_box)
+        algorithm_layout.addStretch()
+        self._optimization_settings_tabs.addTab(algorithm_tab, "Algorithm")
+
+        catalog_tab = QWidget()
+        catalog_layout = QVBoxLayout(catalog_tab)
         catalog_box = QGroupBox("Catalog Defaults")
         catalog_form = QFormLayout(catalog_box)
         self._opt_step_widgets: dict[str, dict[str, QWidget]] = {}
@@ -303,18 +321,24 @@ class AppSettingsDialog(QDialog):
             ("beam_height", "Beam height"),
         ):
             row = QHBoxLayout()
+            enabled_check = QCheckBox("Vary")
             step_box = QSpinBox()
             step_box.setRange(1, 1000)
             step_box.setSuffix(" cm")
             levels_box = QSpinBox()
             levels_box.setRange(1, 10)
             levels_box.setPrefix("levels: ")
+            row.addWidget(enabled_check)
             row.addWidget(step_box)
             row.addWidget(levels_box)
             row_widget = QWidget()
             row_widget.setLayout(row)
             catalog_form.addRow(label, row_widget)
-            self._opt_step_widgets[key] = {"step": step_box, "levels": levels_box}
+            self._opt_step_widgets[key] = {
+                "enabled": enabled_check,
+                "step": step_box,
+                "levels": levels_box,
+            }
 
         self._opt_bar_levels_spin = QSpinBox()
         self._opt_bar_levels_spin.setRange(1, 10)
@@ -329,8 +353,12 @@ class AppSettingsDialog(QDialog):
         catalog_form.addRow(self._opt_rebar_fy_check)
         self._opt_rebar_fy_catalog_edit = QLineEdit()
         catalog_form.addRow("Rebar fy values (MPa)", self._opt_rebar_fy_catalog_edit)
-        layout.addWidget(catalog_box)
+        catalog_layout.addWidget(catalog_box)
+        catalog_layout.addStretch()
+        self._optimization_settings_tabs.addTab(catalog_tab, "Catalog Defaults")
 
+        materials_tab = QWidget()
+        materials_layout = QVBoxLayout(materials_tab)
         materials_box = QGroupBox("Materials and Cost Defaults")
         materials_form = QFormLayout(materials_box)
         self._opt_tie_material_edit = QLineEdit()
@@ -388,16 +416,9 @@ class AppSettingsDialog(QDialog):
         self._opt_steel_density_spin = QDoubleSpinBox()
         self._opt_steel_density_spin.setRange(1.0, 20000.0)
         materials_form.addRow("Steel density (kg/m3)", self._opt_steel_density_spin)
-        layout.addWidget(materials_box)
-
-        drift_box = QGroupBox("Drift Defaults")
-        drift_form = QFormLayout(drift_box)
-        self._opt_drift_analysis_mode_combo = QComboBox()
-        self._opt_drift_analysis_mode_combo.addItem("Use model setting", "model")
-        self._opt_drift_analysis_mode_combo.addItem("Static analysis", "static")
-        self._opt_drift_analysis_mode_combo.addItem("Dynamic analysis", "dynamic")
-        drift_form.addRow("Analysis mode", self._opt_drift_analysis_mode_combo)
-        layout.addWidget(drift_box)
+        materials_layout.addWidget(materials_box)
+        materials_layout.addStretch()
+        self._optimization_settings_tabs.addTab(materials_tab, "Materials and Price")
         layout.addStretch()
         tab.setWidget(content)
         return tab
@@ -672,6 +693,7 @@ class AppSettingsDialog(QDialog):
         catalog = settings["catalog"]
         for key, widgets in self._opt_step_widgets.items():
             entry = catalog.get(key, {})
+            widgets["enabled"].setChecked(bool(entry.get("enabled", True)))
             widgets["step"].setValue(_format_dimension_step_cm(float(entry.get("step", 50.0))))
             widgets["levels"].setValue(int(entry.get("levels", 1)))
         self._opt_bar_levels_spin.setValue(
@@ -942,9 +964,9 @@ class AppSettingsDialog(QDialog):
         }
         for key, widgets in self._opt_step_widgets.items():
             entry = current["catalog"].setdefault(key, {})
+            entry["enabled"] = widgets["enabled"].isChecked()
             entry["step"] = float(widgets["step"].value()) * 10.0
             entry["levels"] = widgets["levels"].value()
-            entry.setdefault("enabled", True)
         bar_entry = current["catalog"].setdefault("longitudinal_bar_size", {})
         bar_entry["levels"] = self._opt_bar_levels_spin.value()
         bar_entry.setdefault("enabled", True)
