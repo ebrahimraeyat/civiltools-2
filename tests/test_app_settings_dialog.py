@@ -148,6 +148,12 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert dialog._opt_bar_catalog_edit.text().startswith("8, 10, 12")
     assert dialog._opt_concrete_fc_catalog_edit.text() == "20, 25, 30, 35, 40, 45, 50"
     assert dialog._opt_rebar_fy_catalog_edit.text() == "300, 340, 400, 500"
+    assert not hasattr(dialog, "_opt_pmm_ratio_column_edit")
+    assert not hasattr(dialog, "_opt_torsion_ratio_column_edit")
+    assert not hasattr(dialog, "_opt_drift_average_column_edit")
+    assert not hasattr(dialog, "_opt_drift_maximum_column_edit")
+    assert not hasattr(dialog, "_opt_drift_allowable_column_edit")
+    assert not hasattr(dialog, "_opt_joint_shear_ratio_columns_edit")
 
     dialog._opt_population_spin.setValue(10)
     dialog._opt_concrete_fc_check.setChecked(True)

@@ -390,27 +390,14 @@ class AppSettingsDialog(QDialog):
         materials_form.addRow("Steel density (kg/m3)", self._opt_steel_density_spin)
         layout.addWidget(materials_box)
 
-        controls_box = QGroupBox("ETABS Result Columns")
-        controls_form = QFormLayout(controls_box)
-        self._opt_pmm_ratio_column_edit = QLineEdit()
-        controls_form.addRow("Column PMM ratio column", self._opt_pmm_ratio_column_edit)
-        self._opt_torsion_ratio_column_edit = QLineEdit()
-        controls_form.addRow("Torsion ratio column", self._opt_torsion_ratio_column_edit)
+        drift_box = QGroupBox("Drift Defaults")
+        drift_form = QFormLayout(drift_box)
         self._opt_drift_analysis_mode_combo = QComboBox()
         self._opt_drift_analysis_mode_combo.addItem("Use model setting", "model")
         self._opt_drift_analysis_mode_combo.addItem("Static analysis", "static")
         self._opt_drift_analysis_mode_combo.addItem("Dynamic analysis", "dynamic")
-        controls_form.addRow("Drift analysis mode", self._opt_drift_analysis_mode_combo)
-        self._opt_drift_average_column_edit = QLineEdit()
-        controls_form.addRow("Average drift column", self._opt_drift_average_column_edit)
-        self._opt_drift_maximum_column_edit = QLineEdit()
-        controls_form.addRow("Maximum drift column", self._opt_drift_maximum_column_edit)
-        self._opt_drift_allowable_column_edit = QLineEdit()
-        controls_form.addRow("Allowable drift column", self._opt_drift_allowable_column_edit)
-        self._opt_joint_shear_ratio_columns_edit = QLineEdit()
-        self._opt_joint_shear_ratio_columns_edit.setPlaceholderText("comma-separated column names")
-        controls_form.addRow("Joint shear ratio columns", self._opt_joint_shear_ratio_columns_edit)
-        layout.addWidget(controls_box)
+        drift_form.addRow("Analysis mode", self._opt_drift_analysis_mode_combo)
+        layout.addWidget(drift_box)
         layout.addStretch()
         tab.setWidget(content)
         return tab
@@ -741,28 +728,10 @@ class AppSettingsDialog(QDialog):
         self._opt_steel_density_spin.setValue(float(cost.get("steel_density", 7850.0)))
 
         controls = settings["controls"]
-        self._opt_pmm_ratio_column_edit.setText(
-            str(controls.get("column_pmm_ratio_column", "PMMRatio"))
-        )
-        self._opt_torsion_ratio_column_edit.setText(
-            str(controls.get("torsion_ratio_column", "Ratio"))
-        )
         index = self._opt_drift_analysis_mode_combo.findData(
             str(controls.get("drift_analysis_mode", "model"))
         )
         self._opt_drift_analysis_mode_combo.setCurrentIndex(max(index, 0))
-        self._opt_drift_average_column_edit.setText(
-            str(controls.get("drift_average_column", "Avg Drift"))
-        )
-        self._opt_drift_maximum_column_edit.setText(
-            str(controls.get("drift_maximum_column", "Max Drift"))
-        )
-        self._opt_drift_allowable_column_edit.setText(
-            str(controls.get("drift_allowable_column", "Allowable Drift"))
-        )
-        self._opt_joint_shear_ratio_columns_edit.setText(
-            ", ".join(controls.get("joint_shear_ratio_columns", ["JSMajRatio", "JSMinRatio"]))
-        )
 
     def _load_report(self, report: dict) -> None:
         self._workers_spin.setValue(report.get("workers", 4))
@@ -1007,19 +976,9 @@ class AppSettingsDialog(QDialog):
             "concrete_density": self._opt_concrete_density_spin.value(),
             "steel_density": self._opt_steel_density_spin.value(),
         }
-        current["controls"].update({
-            "column_pmm_ratio_column": self._opt_pmm_ratio_column_edit.text().strip(),
-            "torsion_ratio_column": self._opt_torsion_ratio_column_edit.text().strip(),
-            "drift_analysis_mode": self._opt_drift_analysis_mode_combo.currentData(),
-            "drift_average_column": self._opt_drift_average_column_edit.text().strip(),
-            "drift_maximum_column": self._opt_drift_maximum_column_edit.text().strip(),
-            "drift_allowable_column": self._opt_drift_allowable_column_edit.text().strip(),
-            "joint_shear_ratio_columns": [
-                column.strip()
-                for column in self._opt_joint_shear_ratio_columns_edit.text().split(",")
-                if column.strip()
-            ],
-        })
+        current["controls"]["drift_analysis_mode"] = (
+            self._opt_drift_analysis_mode_combo.currentData()
+        )
         return current
 
     def _accept(self) -> None:

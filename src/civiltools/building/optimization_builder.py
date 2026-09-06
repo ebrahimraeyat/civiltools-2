@@ -13,6 +13,13 @@ from typing import Any, cast
 
 from civiltools.building.optimization_config import OptimizationRunConfig
 
+_COLUMN_PMM_RATIO_COLUMN = "PMMRatio"
+_TORSION_RATIO_COLUMN = "Ratio"
+_DRIFT_AVERAGE_COLUMN = "Avg Drift"
+_DRIFT_MAXIMUM_COLUMN = "Max Drift"
+_DRIFT_ALLOWABLE_COLUMN = "Allowable Drift"
+_JOINT_SHEAR_RATIO_COLUMNS = ("JSMajRatio", "JSMinRatio")
+
 
 def generate_catalog_for_run_config(run_config: OptimizationRunConfig, etabs: Any) -> Path:
     """Read current member properties and write the editable auto-catalog JSON."""
@@ -172,10 +179,7 @@ def build_optimization_objects(
                 "column_pmm",
                 make_column_pmm_control(
                     float(controls_cfg.get("column_pmm_limit", 1.0)),
-                    ratio_column=(
-                        str(controls_cfg.get("column_pmm_ratio_column", "PMMRatio")).strip()
-                        or "PMMRatio"
-                    ),
+                    ratio_column=_COLUMN_PMM_RATIO_COLUMN,
                 ),
                 policy="hard",
             )
@@ -195,10 +199,7 @@ def build_optimization_objects(
                     severe_penalty_factor=float(
                         controls_cfg.get("torsion_severe_penalty_factor", 10.0)
                     ),
-                    ratio_column=(
-                        str(controls_cfg.get("torsion_ratio_column", "Ratio")).strip()
-                        or "Ratio"
-                    ),
+                    ratio_column=_TORSION_RATIO_COLUMN,
                 ),
                 policy="soft",
                 penalty_weight=float(controls_cfg.get("torsion_penalty_weight", 2.0)),
@@ -215,16 +216,11 @@ def build_optimization_objects(
                         str(controls_cfg.get("drift_analysis_mode", "model")),
                     ),
                     drift_columns=DriftColumns(
-                        average=str(controls_cfg.get("drift_average_column", "Avg Drift")),
-                        maximum=str(controls_cfg.get("drift_maximum_column", "Max Drift")),
-                        allowable=str(
-                            controls_cfg.get("drift_allowable_column", "Allowable Drift")
-                        ),
+                        average=_DRIFT_AVERAGE_COLUMN,
+                        maximum=_DRIFT_MAXIMUM_COLUMN,
+                        allowable=_DRIFT_ALLOWABLE_COLUMN,
                     ),
-                    torsion_ratio_column=(
-                        str(controls_cfg.get("torsion_ratio_column", "Ratio")).strip()
-                        or "Ratio"
-                    ),
+                    torsion_ratio_column=_TORSION_RATIO_COLUMN,
                 ),
                 policy="hard",
             )
@@ -235,13 +231,7 @@ def build_optimization_objects(
                 "joint_shear",
                 make_joint_shear_control(
                     limit=float(controls_cfg.get("joint_shear_limit", 1.0)),
-                    ratio_columns=tuple(
-                        column.strip()
-                        for column in controls_cfg.get(
-                            "joint_shear_ratio_columns", ("JSMajRatio", "JSMinRatio")
-                        )
-                        if str(column).strip()
-                    ),
+                    ratio_columns=_JOINT_SHEAR_RATIO_COLUMNS,
                 ),
                 policy="hard",
             )

@@ -510,8 +510,6 @@ class OptimizationDialog(QDialog):
         self.pmm_limit_box = QDoubleSpinBox()
         self.pmm_limit_box.setRange(0.1, 5.0)
         controls_form.addRow(self.pmm_enabled_cb, self.pmm_limit_box)
-        self.pmm_ratio_column_edit = QLineEdit()
-        controls_form.addRow("Column PMM ratio column", self.pmm_ratio_column_edit)
         # Torsion is evaluated before drift (shares the drift/torsion dataset);
         # keep its row above the drift row to mirror that evaluation order.
         self.torsion_enabled_cb = QCheckBox("Torsional irregularity (soft)")
@@ -521,8 +519,6 @@ class OptimizationDialog(QDialog):
             "Ratio above which the torsion penalty grows even faster (severe irregularity)"
         )
         controls_form.addRow(self.torsion_enabled_cb, self.torsion_severe_limit_box)
-        self.torsion_ratio_column_edit = QLineEdit()
-        controls_form.addRow("Torsion ratio column", self.torsion_ratio_column_edit)
         self.torsion_penalty_factor_box = QDoubleSpinBox()
         self.torsion_penalty_factor_box.setRange(1.0, 50.0)
         self.torsion_penalty_factor_box.setToolTip(
@@ -553,19 +549,10 @@ class OptimizationDialog(QDialog):
         self.drift_analysis_mode_combo.addItem("Static analysis", "static")
         self.drift_analysis_mode_combo.addItem("Dynamic analysis", "dynamic")
         controls_form.addRow("Drift analysis mode", self.drift_analysis_mode_combo)
-        self.drift_average_column_edit = QLineEdit()
-        controls_form.addRow("Average drift column", self.drift_average_column_edit)
-        self.drift_maximum_column_edit = QLineEdit()
-        controls_form.addRow("Maximum drift column", self.drift_maximum_column_edit)
-        self.drift_allowable_column_edit = QLineEdit()
-        controls_form.addRow("Allowable drift column", self.drift_allowable_column_edit)
         self.joint_shear_enabled_cb = QCheckBox("Joint shear ratio")
         self.joint_shear_limit_box = QDoubleSpinBox()
         self.joint_shear_limit_box.setRange(0.1, 5.0)
         controls_form.addRow(self.joint_shear_enabled_cb, self.joint_shear_limit_box)
-        self.joint_shear_ratio_columns_edit = QLineEdit()
-        self.joint_shear_ratio_columns_edit.setPlaceholderText("comma-separated column names")
-        controls_form.addRow("Joint shear ratio columns", self.joint_shear_ratio_columns_edit)
         layout.addWidget(controls_box)
 
         geometry_box = QGroupBox("Geometric Constraints")
@@ -1103,9 +1090,7 @@ class OptimizationDialog(QDialog):
         controls = rc.controls
         self.pmm_enabled_cb.setChecked(bool(controls.get("column_pmm_enabled", True)))
         self.pmm_limit_box.setValue(float(controls.get("column_pmm_limit", 1.0)))
-        self.pmm_ratio_column_edit.setText(str(controls.get("column_pmm_ratio_column", "PMMRatio")))
         self.torsion_enabled_cb.setChecked(bool(controls.get("torsion_enabled", True)))
-        self.torsion_ratio_column_edit.setText(str(controls.get("torsion_ratio_column", "Ratio")))
         self.torsion_severe_limit_box.setValue(float(controls.get("torsion_severe_limit", 1.4)))
         self.torsion_penalty_factor_box.setValue(
             float(controls.get("torsion_penalty_factor", 3.0))
@@ -1122,20 +1107,8 @@ class OptimizationDialog(QDialog):
             str(controls.get("drift_analysis_mode", "model"))
         )
         self.drift_analysis_mode_combo.setCurrentIndex(max(index, 0))
-        self.drift_average_column_edit.setText(
-            str(controls.get("drift_average_column", "Avg Drift"))
-        )
-        self.drift_maximum_column_edit.setText(
-            str(controls.get("drift_maximum_column", "Max Drift"))
-        )
-        self.drift_allowable_column_edit.setText(
-            str(controls.get("drift_allowable_column", "Allowable Drift"))
-        )
         self.joint_shear_enabled_cb.setChecked(bool(controls.get("joint_shear_enabled", True)))
         self.joint_shear_limit_box.setValue(float(controls.get("joint_shear_limit", 1.0)))
-        self.joint_shear_ratio_columns_edit.setText(
-            ", ".join(controls.get("joint_shear_ratio_columns", ["JSMajRatio", "JSMinRatio"]))
-        )
 
         geometric = rc.geometric
         self.beam_within_column_cb.setChecked(
@@ -1263,9 +1236,7 @@ class OptimizationDialog(QDialog):
         rc.controls = {
             "column_pmm_enabled": self.pmm_enabled_cb.isChecked(),
             "column_pmm_limit": self.pmm_limit_box.value(),
-            "column_pmm_ratio_column": self.pmm_ratio_column_edit.text().strip(),
             "torsion_enabled": self.torsion_enabled_cb.isChecked(),
-            "torsion_ratio_column": self.torsion_ratio_column_edit.text().strip(),
             "torsion_severe_limit": self.torsion_severe_limit_box.value(),
             "torsion_penalty_factor": self.torsion_penalty_factor_box.value(),
             "torsion_severe_penalty_factor": self.torsion_severe_penalty_factor_box.value(),
@@ -1273,16 +1244,8 @@ class OptimizationDialog(QDialog):
             "drift_enabled": self.drift_enabled_cb.isChecked(),
             "drift_torsion_limit": self.drift_torsion_limit_box.value(),
             "drift_analysis_mode": self.drift_analysis_mode_combo.currentData(),
-            "drift_average_column": self.drift_average_column_edit.text().strip(),
-            "drift_maximum_column": self.drift_maximum_column_edit.text().strip(),
-            "drift_allowable_column": self.drift_allowable_column_edit.text().strip(),
             "joint_shear_enabled": self.joint_shear_enabled_cb.isChecked(),
             "joint_shear_limit": self.joint_shear_limit_box.value(),
-            "joint_shear_ratio_columns": [
-                column.strip()
-                for column in self.joint_shear_ratio_columns_edit.text().split(",")
-                if column.strip()
-            ],
         }
 
         rc.geometric = {

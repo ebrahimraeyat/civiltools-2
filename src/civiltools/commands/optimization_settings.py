@@ -53,9 +53,7 @@ def _default_settings() -> dict[str, Any]:
         "controls": {
             "column_pmm_enabled": True,
             "column_pmm_limit": 1.0,
-            "column_pmm_ratio_column": "PMMRatio",
             "torsion_enabled": True,
-            "torsion_ratio_column": "Ratio",
             "torsion_severe_limit": 1.4,
             "torsion_penalty_factor": 3.0,
             "torsion_severe_penalty_factor": 10.0,
@@ -63,12 +61,8 @@ def _default_settings() -> dict[str, Any]:
             "drift_enabled": True,
             "drift_torsion_limit": 1.2,
             "drift_analysis_mode": "model",
-            "drift_average_column": "Avg Drift",
-            "drift_maximum_column": "Max Drift",
-            "drift_allowable_column": "Allowable Drift",
             "joint_shear_enabled": True,
             "joint_shear_limit": 1.0,
-            "joint_shear_ratio_columns": ["JSMajRatio", "JSMinRatio"],
         },
         "geometric": {
             "beam_within_column_enabled": False,
