@@ -140,11 +140,16 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert dialog._opt_evaluate_current_model_check.isChecked() is True
     assert dialog._opt_concrete_fc_check.isChecked() is False
     assert dialog._opt_rebar_fy_check.isChecked() is False
-    assert dialog._optimization_settings_tabs.count() == 3
+    assert dialog._optimization_settings_tabs.count() == 4
     assert [
         dialog._optimization_settings_tabs.tabText(index)
         for index in range(dialog._optimization_settings_tabs.count())
-    ] == ["Algorithm", "Catalog Defaults", "Materials and Price"]
+    ] == [
+        "Algorithm",
+        "Catalog Defaults",
+        "Materials and Price",
+        "Controls and Constraints",
+    ]
     assert dialog._opt_step_widgets["beam_width"]["enabled"].isChecked() is True
     assert dialog._opt_step_widgets["beam_width"]["step"].value() == 5
     assert dialog._opt_step_widgets["beam_width"]["levels"].value() == 1
@@ -154,6 +159,17 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert dialog._opt_bar_catalog_edit.text().startswith("8, 10, 12")
     assert dialog._opt_concrete_fc_catalog_edit.text() == "20, 25, 30, 35, 40, 45, 50"
     assert dialog._opt_rebar_fy_catalog_edit.text() == "300, 340, 400, 500"
+    assert dialog._opt_pmm_enabled_check.isChecked() is True
+    assert dialog._opt_pmm_limit_spin.value() == 1.0
+    assert dialog._opt_torsion_enabled_check.isChecked() is True
+    assert dialog._opt_torsion_severe_limit_spin.value() == 1.4
+    assert dialog._opt_drift_enabled_check.isChecked() is True
+    assert dialog._opt_drift_torsion_limit_spin.value() == 1.2
+    assert dialog._opt_joint_shear_enabled_check.isChecked() is True
+    assert dialog._opt_joint_shear_limit_spin.value() == 1.0
+    assert dialog._opt_beam_within_column_check.isChecked() is False
+    assert dialog._opt_stacked_column_check.isChecked() is False
+    assert dialog._opt_stacked_checks_list.count() == 7
     assert not hasattr(dialog, "_opt_pmm_ratio_column_edit")
     assert not hasattr(dialog, "_opt_torsion_ratio_column_edit")
     assert not hasattr(dialog, "_opt_drift_average_column_edit")
@@ -164,6 +180,10 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     dialog._opt_population_spin.setValue(10)
     dialog._opt_concrete_fc_check.setChecked(True)
     dialog._opt_step_widgets["beam_width"]["enabled"].setChecked(False)
+    dialog._opt_pmm_limit_spin.setValue(0.85)
+    dialog._opt_torsion_enabled_check.setChecked(False)
+    dialog._opt_beam_within_column_check.setChecked(True)
+    dialog._opt_stacked_checks_list.item(0).setCheckState(Qt.CheckState.Unchecked)
     dialog._opt_tie_material_edit.setText("AIII")
     dialog._opt_default_fu_factor_spin.setValue(1.3)
     dialog._opt_drift_analysis_mode_combo.setCurrentIndex(
@@ -179,9 +199,13 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert saved["algorithm"]["population_size"] == 10
     assert saved["catalog"]["concrete_fc"]["enabled"] is True
     assert saved["catalog"]["beam_width"]["enabled"] is False
+    assert saved["controls"]["column_pmm_limit"] == 0.85
+    assert saved["controls"]["torsion_enabled"] is False
     assert saved["detailing"]["tie_material"] == "AIII"
     assert saved["detailing"]["default_fu_factor"] == 1.3
     assert saved["controls"]["drift_analysis_mode"] == "dynamic"
+    assert saved["geometric"]["beam_within_column_enabled"] is True
+    assert "section_area" not in saved["geometric"]["stacked_column_checks"]
     assert saved["cost"]["default_rebar_price"] == 2.5
     assert saved["cost"]["concrete_prices"]["20"] == "125"
 
@@ -189,6 +213,8 @@ def test_settings_dialog_saves_optimization_defaults(qtbot, tmp_path, monkeypatc
     assert run_config.algorithm["population_size"] == 10
     assert run_config.detailing["tie_material"] == "AIII"
     assert run_config.cost["default_rebar_price"] == 2.5
+    assert run_config.controls["torsion_enabled"] is False
+    assert run_config.geometric["beam_within_column_enabled"] is True
 
 
 def test_settings_dialog_manages_and_saves_slab_rebar_sets(qtbot, tmp_path, monkeypatch):

@@ -137,16 +137,9 @@ class OptimizationDialog(QDialog):
         return Path(model_file) if model_file else None
 
     def _load_run_config(self) -> OptimizationRunConfig:
-        run_config = OptimizationRunConfig.from_global_defaults()
         if self._model_path is not None:
-            existing = OptimizationRunConfig.load_for_model(self._model_path)
-            if existing is not None:
-                run_config.use_all_members = existing.use_all_members
-                run_config.beam_names = existing.beam_names
-                run_config.column_names = existing.column_names
-                run_config.roof_column_exclusions = existing.roof_column_exclusions
-                run_config.catalog_json_path = existing.catalog_json_path
-        return run_config
+            return OptimizationRunConfig.for_model(self._model_path)
+        return OptimizationRunConfig.from_global_defaults()
 
     # ── UI construction ──────────────────────────────────────────────
 

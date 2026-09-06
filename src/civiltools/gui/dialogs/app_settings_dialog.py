@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -44,6 +45,16 @@ from civiltools.commands.optimization_settings import (
 )
 from civiltools.config import Settings, default_drawing_preferences, default_report_preferences
 
+STACKED_COLUMN_CHECK_CHOICES = (
+    "section_area",
+    "corner_rebar_size",
+    "longitudinal_rebar_size",
+    "total_rebar_area",
+    "section_dimension",
+    "rebar_number",
+    "material",
+)
+
 
 def _format_dimension_step_cm(value_mm: float) -> int:
     if value_mm <= 0:
@@ -83,6 +94,27 @@ def _parse_catalog(text: str) -> list[int | float]:
         number = float(value)
         values.append(int(number) if number.is_integer() else number)
     return values
+
+
+def _fill_checked_list(
+    list_widget: QListWidget, names: list[str], checked_names: set[str] | None = None
+) -> None:
+    list_widget.clear()
+    for name in names:
+        list_widget.addItem(name)
+    for index in range(list_widget.count()):
+        item = list_widget.item(index)
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        checked = checked_names is None or item.text() in checked_names
+        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+
+
+def _checked_items(list_widget: QListWidget) -> list[str]:
+    return [
+        list_widget.item(index).text()
+        for index in range(list_widget.count())
+        if list_widget.item(index).checkState() == Qt.CheckState.Checked
+    ]
 
 
 def _normalize_custom_field_entry(raw_field, index: int) -> dict[str, str] | None:
@@ -298,14 +330,6 @@ class AppSettingsDialog(QDialog):
         dgbm_form.addRow("LightGBM estimators", self._opt_dgbm_n_estimators_spin)
         algorithm_layout.addWidget(self._opt_dgbm_box)
 
-        drift_box = QGroupBox("Drift Defaults")
-        drift_form = QFormLayout(drift_box)
-        self._opt_drift_analysis_mode_combo = QComboBox()
-        self._opt_drift_analysis_mode_combo.addItem("Use model setting", "model")
-        self._opt_drift_analysis_mode_combo.addItem("Static analysis", "static")
-        self._opt_drift_analysis_mode_combo.addItem("Dynamic analysis", "dynamic")
-        drift_form.addRow("Analysis mode", self._opt_drift_analysis_mode_combo)
-        algorithm_layout.addWidget(drift_box)
         algorithm_layout.addStretch()
         self._optimization_settings_tabs.addTab(algorithm_tab, "Algorithm")
 
@@ -313,7 +337,7 @@ class AppSettingsDialog(QDialog):
         catalog_layout = QVBoxLayout(catalog_tab)
         catalog_box = QGroupBox("Catalog Defaults")
         catalog_form = QFormLayout(catalog_box)
-        self._opt_step_widgets: dict[str, dict[str, QWidget]] = {}
+        self._opt_step_widgets: dict[str, dict[str, Any]] = {}
         for key, label in (
             ("column_width", "Column width"),
             ("column_height", "Column height"),
@@ -419,6 +443,78 @@ class AppSettingsDialog(QDialog):
         materials_layout.addWidget(materials_box)
         materials_layout.addStretch()
         self._optimization_settings_tabs.addTab(materials_tab, "Materials and Price")
+
+        controls_tab = QWidget()
+        controls_layout = QVBoxLayout(controls_tab)
+        controls_box = QGroupBox("Engineering Controls")
+        controls_form = QFormLayout(controls_box)
+        self._opt_pmm_enabled_check = QCheckBox("Column PMM ratio")
+        self._opt_pmm_limit_spin = QDoubleSpinBox()
+        self._opt_pmm_limit_spin.setRange(0.1, 5.0)
+        controls_form.addRow(self._opt_pmm_enabled_check, self._opt_pmm_limit_spin)
+        self._opt_torsion_enabled_check = QCheckBox("Torsional irregularity")
+        self._opt_torsion_severe_limit_spin = QDoubleSpinBox()
+        self._opt_torsion_severe_limit_spin.setRange(0.1, 5.0)
+        self._opt_torsion_severe_limit_spin.setToolTip(
+            "Ratio above which the torsion penalty grows even faster"
+        )
+        controls_form.addRow(
+            self._opt_torsion_enabled_check,
+            self._opt_torsion_severe_limit_spin,
+        )
+        self._opt_torsion_penalty_factor_spin = QDoubleSpinBox()
+        self._opt_torsion_penalty_factor_spin.setRange(1.0, 50.0)
+        controls_form.addRow("Torsion penalty factor", self._opt_torsion_penalty_factor_spin)
+        self._opt_torsion_severe_penalty_factor_spin = QDoubleSpinBox()
+        self._opt_torsion_severe_penalty_factor_spin.setRange(1.0, 100.0)
+        controls_form.addRow(
+            "Torsion severe penalty factor",
+            self._opt_torsion_severe_penalty_factor_spin,
+        )
+        self._opt_torsion_penalty_weight_spin = QDoubleSpinBox()
+        self._opt_torsion_penalty_weight_spin.setRange(0.1, 100.0)
+        controls_form.addRow("Torsion penalty weight", self._opt_torsion_penalty_weight_spin)
+        self._opt_drift_enabled_check = QCheckBox("Story drift")
+        self._opt_drift_torsion_limit_spin = QDoubleSpinBox()
+        self._opt_drift_torsion_limit_spin.setRange(0.1, 5.0)
+        self._opt_drift_torsion_limit_spin.setToolTip(
+            "Torsion ratio above which Max Drift is used instead of Avg Drift"
+        )
+        controls_form.addRow(self._opt_drift_enabled_check, self._opt_drift_torsion_limit_spin)
+        self._opt_drift_analysis_mode_combo = QComboBox()
+        self._opt_drift_analysis_mode_combo.addItem("Use model setting", "model")
+        self._opt_drift_analysis_mode_combo.addItem("Static analysis", "static")
+        self._opt_drift_analysis_mode_combo.addItem("Dynamic analysis", "dynamic")
+        controls_form.addRow("Drift analysis mode", self._opt_drift_analysis_mode_combo)
+        self._opt_joint_shear_enabled_check = QCheckBox("Joint shear ratio")
+        self._opt_joint_shear_limit_spin = QDoubleSpinBox()
+        self._opt_joint_shear_limit_spin.setRange(0.1, 5.0)
+        controls_form.addRow(self._opt_joint_shear_enabled_check, self._opt_joint_shear_limit_spin)
+        controls_layout.addWidget(controls_box)
+
+        geometry_box = QGroupBox("Geometric Constraints")
+        geometry_layout = QVBoxLayout(geometry_box)
+        self._opt_beam_within_column_check = QCheckBox(
+            "Beam must fit within connected column faces"
+        )
+        geometry_layout.addWidget(self._opt_beam_within_column_check)
+        self._opt_stacked_column_check = QCheckBox(
+            "Column must not be weaker than the column below it"
+        )
+        geometry_layout.addWidget(self._opt_stacked_column_check)
+        self._opt_stacked_checks_list = QListWidget()
+        self._opt_stacked_checks_list.setMaximumHeight(140)
+        geometry_layout.addWidget(QLabel("Stacked column checks"))
+        geometry_layout.addWidget(self._opt_stacked_checks_list)
+        self._opt_rebar_slop_check = QCheckBox("Allow 10mm rebar-slop tolerance")
+        geometry_layout.addWidget(self._opt_rebar_slop_check)
+        self._opt_use_next_corner_bar_check = QCheckBox(
+            "Corner bar one size larger than longitudinal bar"
+        )
+        geometry_layout.addWidget(self._opt_use_next_corner_bar_check)
+        controls_layout.addWidget(geometry_box)
+        controls_layout.addStretch()
+        self._optimization_settings_tabs.addTab(controls_tab, "Controls and Constraints")
         layout.addStretch()
         tab.setWidget(content)
         return tab
@@ -750,10 +846,52 @@ class AppSettingsDialog(QDialog):
         self._opt_steel_density_spin.setValue(float(cost.get("steel_density", 7850.0)))
 
         controls = settings["controls"]
+        self._opt_pmm_enabled_check.setChecked(bool(controls.get("column_pmm_enabled", True)))
+        self._opt_pmm_limit_spin.setValue(float(controls.get("column_pmm_limit", 1.0)))
+        self._opt_torsion_enabled_check.setChecked(bool(controls.get("torsion_enabled", True)))
+        self._opt_torsion_severe_limit_spin.setValue(
+            float(controls.get("torsion_severe_limit", 1.4))
+        )
+        self._opt_torsion_penalty_factor_spin.setValue(
+            float(controls.get("torsion_penalty_factor", 3.0))
+        )
+        self._opt_torsion_severe_penalty_factor_spin.setValue(
+            float(controls.get("torsion_severe_penalty_factor", 10.0))
+        )
+        self._opt_torsion_penalty_weight_spin.setValue(
+            float(controls.get("torsion_penalty_weight", 2.0))
+        )
+        self._opt_drift_enabled_check.setChecked(bool(controls.get("drift_enabled", True)))
+        self._opt_drift_torsion_limit_spin.setValue(
+            float(controls.get("drift_torsion_limit", 1.2))
+        )
         index = self._opt_drift_analysis_mode_combo.findData(
             str(controls.get("drift_analysis_mode", "model"))
         )
         self._opt_drift_analysis_mode_combo.setCurrentIndex(max(index, 0))
+        self._opt_joint_shear_enabled_check.setChecked(
+            bool(controls.get("joint_shear_enabled", True))
+        )
+        self._opt_joint_shear_limit_spin.setValue(
+            float(controls.get("joint_shear_limit", 1.0))
+        )
+
+        geometric = settings["geometric"]
+        self._opt_beam_within_column_check.setChecked(
+            bool(geometric.get("beam_within_column_enabled", False))
+        )
+        self._opt_stacked_column_check.setChecked(
+            bool(geometric.get("stacked_column_enabled", False))
+        )
+        _fill_checked_list(
+            self._opt_stacked_checks_list,
+            list(STACKED_COLUMN_CHECK_CHOICES),
+            set(geometric.get("stacked_column_checks", STACKED_COLUMN_CHECK_CHOICES)),
+        )
+        self._opt_rebar_slop_check.setChecked(bool(geometric.get("rebar_slop_enabled", False)))
+        self._opt_use_next_corner_bar_check.setChecked(
+            bool(geometric.get("use_next_corner_bar_size", False))
+        )
 
     def _load_report(self, report: dict) -> None:
         self._workers_spin.setValue(report.get("workers", 4))
@@ -998,8 +1136,32 @@ class AppSettingsDialog(QDialog):
             "concrete_density": self._opt_concrete_density_spin.value(),
             "steel_density": self._opt_steel_density_spin.value(),
         }
-        current["controls"]["drift_analysis_mode"] = (
-            self._opt_drift_analysis_mode_combo.currentData()
+        current.setdefault("controls", {}).update(
+            {
+                "column_pmm_enabled": self._opt_pmm_enabled_check.isChecked(),
+                "column_pmm_limit": self._opt_pmm_limit_spin.value(),
+                "torsion_enabled": self._opt_torsion_enabled_check.isChecked(),
+                "torsion_severe_limit": self._opt_torsion_severe_limit_spin.value(),
+                "torsion_penalty_factor": self._opt_torsion_penalty_factor_spin.value(),
+                "torsion_severe_penalty_factor": (
+                    self._opt_torsion_severe_penalty_factor_spin.value()
+                ),
+                "torsion_penalty_weight": self._opt_torsion_penalty_weight_spin.value(),
+                "drift_enabled": self._opt_drift_enabled_check.isChecked(),
+                "drift_torsion_limit": self._opt_drift_torsion_limit_spin.value(),
+                "drift_analysis_mode": self._opt_drift_analysis_mode_combo.currentData(),
+                "joint_shear_enabled": self._opt_joint_shear_enabled_check.isChecked(),
+                "joint_shear_limit": self._opt_joint_shear_limit_spin.value(),
+            }
+        )
+        current.setdefault("geometric", {}).update(
+            {
+                "beam_within_column_enabled": self._opt_beam_within_column_check.isChecked(),
+                "stacked_column_enabled": self._opt_stacked_column_check.isChecked(),
+                "stacked_column_checks": _checked_items(self._opt_stacked_checks_list),
+                "rebar_slop_enabled": self._opt_rebar_slop_check.isChecked(),
+                "use_next_corner_bar_size": self._opt_use_next_corner_bar_check.isChecked(),
+            }
         )
         return current
 

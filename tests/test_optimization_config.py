@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from civiltools.building.optimization_config import OptimizationRunConfig
+from civiltools.commands.optimization_settings import default_settings, save_optimization_settings
 
 
 def test_from_global_defaults_seeds_all_sections(tmp_path, monkeypatch):
@@ -52,3 +53,32 @@ def test_load_for_model_returns_saved_config(tmp_path):
     loaded = OptimizationRunConfig.load_for_model(model_path)
     assert loaded is not None
     assert loaded.beam_names == ["B9"]
+
+
+def test_for_model_seeds_global_defaults_then_overlays_saved_model(tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
+    settings = default_settings()
+    settings["algorithm"]["population_size"] = 30
+    settings["controls"]["torsion_enabled"] = True
+    settings["catalog"]["beam_width"]["step"] = 80.0
+    save_optimization_settings(settings)
+
+    model_path = tmp_path / "Building.EDB"
+    saved = OptimizationRunConfig()
+    saved.use_all_members = False
+    saved.beam_names = ["B1"]
+    saved.catalog = {"beam_width": {"enabled": False}}
+    saved.controls = {"drift_enabled": False}
+    saved.algorithm = {"max_iterations": 4}
+    saved.save(OptimizationRunConfig.default_config_path(model_path))
+
+    loaded = OptimizationRunConfig.for_model(model_path)
+
+    assert loaded.use_all_members is False
+    assert loaded.beam_names == ["B1"]
+    assert loaded.algorithm["population_size"] == 30
+    assert loaded.algorithm["max_iterations"] == 4
+    assert loaded.catalog["beam_width"]["enabled"] is False
+    assert loaded.catalog["beam_width"]["step"] == 80.0
+    assert loaded.controls["torsion_enabled"] is True
+    assert loaded.controls["drift_enabled"] is False

@@ -15,6 +15,24 @@ from pathlib import Path
 from typing import Any
 
 OPTIMIZATION_CONFIG_SCHEMA_VERSION = 1
+OPTIMIZATION_SETTING_SECTIONS = (
+    "catalog",
+    "detailing",
+    "cost",
+    "controls",
+    "geometric",
+    "algorithm",
+)
+
+
+def _deep_merge(defaults: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(defaults)
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
 
 
 @dataclass
@@ -50,6 +68,29 @@ class OptimizationRunConfig:
             geometric=copy.deepcopy(settings["geometric"]),
             algorithm=copy.deepcopy(settings["algorithm"]),
         )
+
+    @classmethod
+    def for_model(cls, model_path: Path | str) -> OptimizationRunConfig:
+        """Seed from current global defaults, then overlay this model's saved snapshot."""
+        run_config = cls.from_global_defaults()
+        existing = cls.load_for_model(model_path)
+        if existing is None:
+            return run_config
+
+        run_config.use_all_members = existing.use_all_members
+        run_config.beam_names = copy.deepcopy(existing.beam_names)
+        run_config.column_names = copy.deepcopy(existing.column_names)
+        run_config.roof_column_exclusions = copy.deepcopy(existing.roof_column_exclusions)
+        run_config.catalog_json_path = existing.catalog_json_path
+
+        for section in OPTIMIZATION_SETTING_SECTIONS:
+            defaults = getattr(run_config, section)
+            overrides = getattr(existing, section)
+            if isinstance(defaults, dict) and isinstance(overrides, dict):
+                setattr(run_config, section, _deep_merge(defaults, overrides))
+            else:
+                setattr(run_config, section, copy.deepcopy(overrides))
+        return run_config
 
     # ── Serialization ─────────────────────────────────────────────────
 
