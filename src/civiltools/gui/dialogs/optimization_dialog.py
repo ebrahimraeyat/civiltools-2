@@ -784,8 +784,8 @@ class OptimizationDialog(QDialog):
 
     @staticmethod
     def _numeric_item(value: int) -> QTableWidgetItem:
-        item = QTableWidgetItem(str(value))
-        item.setData(Qt.ItemDataRole.UserRole, value)
+        item = QTableWidgetItem()
+        item.setData(Qt.ItemDataRole.DisplayRole, value)
         return item
 
     def _refresh_run_chart(self) -> None:
