@@ -727,6 +727,7 @@ class OptimizationDialog(QDialog):
 
         self.run_history_table = QTableWidget(0, 0)
         self.run_history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.run_history_table.setSortingEnabled(True)
         splitter.addWidget(self.run_history_table)
 
         self.run_chart_widget = QWidget()
@@ -766,6 +767,27 @@ class OptimizationDialog(QDialog):
     def _control_label(name: str) -> str:
         return name.replace("_", " ").title()
 
+    @staticmethod
+    def _cost_million_toman(record: dict[str, Any]) -> int:
+        cost = record.get("material_cost")
+        if cost is None:
+            cost = record.get("Price", 0.0)
+        return int(round(float(cost) / 1_000_000))
+
+    @staticmethod
+    def _steel_tons(record: dict[str, Any]) -> int:
+        return int(round(float(record.get("rebar_quantity", 0.0)) / 1_000))
+
+    @staticmethod
+    def _concrete_quantity(record: dict[str, Any]) -> int:
+        return int(round(float(record.get("concrete_quantity", 0.0))))
+
+    @staticmethod
+    def _numeric_item(value: int) -> QTableWidgetItem:
+        item = QTableWidgetItem(str(value))
+        item.setData(Qt.ItemDataRole.UserRole, value)
+        return item
+
     def _refresh_run_chart(self) -> None:
         while self.run_chart_layout.count():
             item = self.run_chart_layout.takeAt(0)
@@ -783,7 +805,7 @@ class OptimizationDialog(QDialog):
 
         self.run_chart_figure = Figure(figsize=(4.2, 3.2), dpi=100)
         ax = self.run_chart_figure.add_subplot(111)
-        prices = [record["Price"] for record in self._history_rows]
+        prices = [self._cost_million_toman(record) for record in self._history_rows]
         xs = list(range(1, len(prices) + 1))
         colors = [
             "#6a1b9a"
@@ -796,9 +818,9 @@ class OptimizationDialog(QDialog):
         ax.scatter(xs, prices, c=colors, s=50, alpha=0.8)
         if len(prices) > 1:
             ax.plot(xs, prices, color="#1e88e5", linewidth=1.2, alpha=0.7)
-        ax.set_title("Price trend")
+        ax.set_title("Cost trend")
         ax.set_xlabel("Evaluation")
-        ax.set_ylabel("Price")
+        ax.set_ylabel("Cost (million Toman)")
         ax.grid(True, alpha=0.25)
         self.run_chart_figure.tight_layout()
         self.run_chart_canvas = FigureCanvas(self.run_chart_figure)
@@ -814,11 +836,12 @@ class OptimizationDialog(QDialog):
             self.best_so_far_layout.removeRow(0)
         cost = record.get("material_cost")
         summary = (
-            f"Price {record['Price']:.3f} — rebar {record['rebar_quantity']:.1f} kg, "
-            f"concrete {record['concrete_quantity']:.2f} m3"
+            f"Cost {self._cost_million_toman(record)} million Toman — "
+            f"steel {self._steel_tons(record)} ton, "
+            f"concrete {self._concrete_quantity(record)} m3"
         )
         if cost is not None:
-            summary += f", cost {cost:.2f}"
+            summary += f", cost {self._cost_million_toman(record)} million Toman"
         self.best_so_far_layout.addRow(QLabel(summary))
         for name, control in record.get("controls", {}).items():
             ratio = control.get("ratio")
@@ -832,29 +855,29 @@ class OptimizationDialog(QDialog):
     def _on_evaluation(self, record: dict[str, Any]) -> None:
         if not self._control_columns:
             self._control_columns = list(record.get("controls", {}).keys())
-            headers = ["#", "Kind", "Price", "Feasible", "Rebar (kg)", "Concrete (m3)", "Cost"]
+            headers = [
+                "Feasible",
+                "Cost (million Toman)",
+                "Steel (ton)",
+                "Concrete (m3)",
+            ]
             headers += [self._control_label(name) for name in self._control_columns]
             self.run_history_table.setColumnCount(len(headers))
             self.run_history_table.setHorizontalHeaderLabels(headers)
 
         self._history_rows.append(record)
+        self.run_history_table.setSortingEnabled(False)
         row = self.run_history_table.rowCount()
         self.run_history_table.insertRow(row)
-        self.run_history_table.setItem(row, 0, QTableWidgetItem(str(row + 1)))
-        self.run_history_table.setItem(
-            row, 1, QTableWidgetItem("Baseline" if record.get("is_baseline") else "Candidate")
-        )
-        self.run_history_table.setItem(row, 2, QTableWidgetItem(f"{record['Price']:.3f}"))
         feasible_item = QTableWidgetItem("Yes" if record["feasible"] else "No")
         feasible_item.setBackground(QColor("#c8e6c9" if record["feasible"] else "#ffcdd2"))
-        self.run_history_table.setItem(row, 3, feasible_item)
-        self.run_history_table.setItem(row, 4, QTableWidgetItem(f"{record['rebar_quantity']:.1f}"))
+        self.run_history_table.setItem(row, 0, feasible_item)
         self.run_history_table.setItem(
-            row, 5, QTableWidgetItem(f"{record['concrete_quantity']:.2f}")
+            row, 1, self._numeric_item(self._cost_million_toman(record))
         )
-        cost = record.get("material_cost")
+        self.run_history_table.setItem(row, 2, self._numeric_item(self._steel_tons(record)))
         self.run_history_table.setItem(
-            row, 6, QTableWidgetItem(f"{cost:.2f}" if cost is not None else "-")
+            row, 3, self._numeric_item(self._concrete_quantity(record))
         )
         for offset, name in enumerate(self._control_columns):
             control = record.get("controls", {}).get(name, {})
@@ -863,7 +886,8 @@ class OptimizationDialog(QDialog):
             text = f"{ratio * 100:.0f}%" if ratio is not None else "-"
             item = QTableWidgetItem(text)
             item.setBackground(QColor("#c8e6c9" if passed else "#ffcdd2"))
-            self.run_history_table.setItem(row, 7 + offset, item)
+            self.run_history_table.setItem(row, 4 + offset, item)
+        self.run_history_table.setSortingEnabled(True)
         self.run_history_table.resizeColumnsToContents()
         self.run_history_table.scrollToBottom()
         self._refresh_run_chart()
@@ -872,7 +896,8 @@ class OptimizationDialog(QDialog):
         total_eval = int(getattr(self, "run_total_evaluations", max(1, current_eval)))
         self.progress_bar.setValue(min(self.progress_bar.maximum(), current_eval))
         self.run_status_label.setText(
-            f"Evaluation {current_eval} / {total_eval} — Price {record['Price']:.3f}"
+            f"Evaluation {current_eval} / {total_eval} — "
+            f"Cost {self._cost_million_toman(record)} million Toman"
         )
 
         is_new_best = self._best_feasible_record is None or (
@@ -924,9 +949,9 @@ class OptimizationDialog(QDialog):
                 "Optimization Cancelled",
                 f"Optimization was cancelled.\n\n"
                 f"Best feasible design found so far:\n"
-                f"Price {self._best_feasible_record['Price']:.3f} — "
-                f"rebar {self._best_feasible_record['rebar_quantity']:.1f} kg, "
-                f"concrete {self._best_feasible_record['concrete_quantity']:.2f} m3\n\n"
+                f"Cost {self._cost_million_toman(self._best_feasible_record)} million Toman — "
+                f"steel {self._steel_tons(self._best_feasible_record)} ton, "
+                f"concrete {self._concrete_quantity(self._best_feasible_record)} m3\n\n"
                 f"Do you want to open/preview the current best design?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
@@ -973,10 +998,10 @@ class OptimizationDialog(QDialog):
         best_record = getattr(result, "best_overall_record", result.best_record).as_dict()
         cost = best_record.get("material_cost")
         summary = (
-            f"Best Price {best_record['Price']:.3f} — "
+            f"Best Cost {self._cost_million_toman(best_record)} million Toman — "
             f"{'FEASIBLE' if best_record['feasible'] else 'NOT FEASIBLE'} — "
-            f"rebar {best_record['rebar_quantity']:.1f} kg, "
-            f"concrete {best_record['concrete_quantity']:.2f} m3"
+            f"steel {self._steel_tons(best_record)} ton, "
+            f"concrete {self._concrete_quantity(best_record)} m3"
         )
         if cost is not None:
             summary += f", cost {cost:.2f}"
@@ -985,11 +1010,10 @@ class OptimizationDialog(QDialog):
         rows = []
         for record in self._history_rows:
             row: dict[str, Any] = {
-                "Price": record["Price"],
                 "Feasible": record["feasible"],
-                "Rebar (kg)": record["rebar_quantity"],
-                "Concrete (m3)": record["concrete_quantity"],
-                "Cost": record.get("material_cost"),
+                "Cost (million Toman)": self._cost_million_toman(record),
+                "Steel (ton)": self._steel_tons(record),
+                "Concrete (m3)": self._concrete_quantity(record),
             }
             for name, control in record.get("controls", {}).items():
                 row[f"{self._control_label(name)} ratio"] = control.get("ratio")
