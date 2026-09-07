@@ -58,7 +58,7 @@ from civiltools.commands.optimization_settings import (
     save_optimization_settings,
 )
 from civiltools.gui.busy_dialog import BusyDialog
-from civiltools.gui.dialogs.optimization_worker import OptimizationWorker
+from civiltools.gui.dialogs.optimization_worker import OptimizationWorker, save_as_working_model
 
 # Selectable stacked-column checks (``rebar_slop`` has its own opt-in checkbox,
 # ``local_axes`` is always enforced by the library and not user-selectable).
@@ -120,6 +120,7 @@ class OptimizationDialog(QDialog):
         self._control_columns: list[str] = []
         self._best_feasible_record: dict[str, Any] | None = None
         self._optimization_result: Any = None
+        self._selected_history_index: int | None = None
 
         self.setWindowTitle("Concrete Optimization")
         self.setMinimumSize(950, 700)
@@ -728,13 +729,14 @@ class OptimizationDialog(QDialog):
         self.run_history_table = QTableWidget(0, 0)
         self.run_history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.run_history_table.setSortingEnabled(True)
+        self.run_history_table.itemSelectionChanged.connect(self._on_live_row_selected)
         splitter.addWidget(self.run_history_table)
 
         self.run_chart_widget = QWidget()
         self.run_chart_layout = QVBoxLayout(self.run_chart_widget)
         self.run_chart_figure = None
         self.run_chart_canvas = None
-        self.run_chart_placeholder = QLabel("No evaluations yet — Price trend will appear here.")
+        self.run_chart_placeholder = QLabel("No evaluations yet — Cost trend will appear here.")
         self.run_chart_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.run_chart_placeholder.setWordWrap(True)
         self.run_chart_layout.addWidget(self.run_chart_placeholder)
@@ -816,6 +818,17 @@ class OptimizationDialog(QDialog):
             for record in self._history_rows
         ]
         ax.scatter(xs, prices, c=colors, s=50, alpha=0.8)
+        selected = self._selected_history_index
+        if selected is not None and 0 <= selected < len(prices):
+            ax.scatter(
+                [xs[selected]],
+                [prices[selected]],
+                s=140,
+                facecolors="none",
+                edgecolors="#ff9800",
+                linewidths=2.0,
+                zorder=4,
+            )
         if len(prices) > 1:
             ax.plot(xs, prices, color="#1e88e5", linewidth=1.2, alpha=0.7)
         ax.set_title("Cost trend")
@@ -826,6 +839,19 @@ class OptimizationDialog(QDialog):
         self.run_chart_canvas = FigureCanvas(self.run_chart_figure)
         self.run_chart_layout.addWidget(self.run_chart_canvas)
 
+    def _on_live_row_selected(self) -> None:
+        selected_items = self.run_history_table.selectedItems()
+        if not selected_items:
+            self._selected_history_index = None
+        else:
+            item = self.run_history_table.item(selected_items[0].row(), 0)
+            value = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+            self._selected_history_index = int(value) if value is not None else None
+        self._refresh_run_chart()
+        self.open_selected_model_button.setEnabled(
+            self._selected_history_index is not None and self._optimization_result is not None
+        )
+
     def _clear_best_so_far(self) -> None:
         while self.best_so_far_layout.rowCount() > 0:
             self.best_so_far_layout.removeRow(0)
@@ -834,14 +860,11 @@ class OptimizationDialog(QDialog):
     def _update_best_so_far(self, record: dict[str, Any]) -> None:
         while self.best_so_far_layout.rowCount() > 0:
             self.best_so_far_layout.removeRow(0)
-        cost = record.get("material_cost")
         summary = (
             f"Cost {self._cost_million_toman(record)} million Toman — "
             f"steel {self._steel_tons(record)} ton, "
             f"concrete {self._concrete_quantity(record)} m3"
         )
-        if cost is not None:
-            summary += f", cost {self._cost_million_toman(record)} million Toman"
         self.best_so_far_layout.addRow(QLabel(summary))
         for name, control in record.get("controls", {}).items():
             ratio = control.get("ratio")
@@ -870,6 +893,7 @@ class OptimizationDialog(QDialog):
         row = self.run_history_table.rowCount()
         self.run_history_table.insertRow(row)
         feasible_item = QTableWidgetItem("Yes" if record["feasible"] else "No")
+        feasible_item.setData(Qt.ItemDataRole.UserRole, len(self._history_rows) - 1)
         feasible_item.setBackground(QColor("#c8e6c9" if record["feasible"] else "#ffcdd2"))
         self.run_history_table.setItem(row, 0, feasible_item)
         self.run_history_table.setItem(
@@ -981,10 +1005,14 @@ class OptimizationDialog(QDialog):
         self.apply_best_button = QPushButton("Apply Best && Verify")
         self.apply_best_button.setEnabled(False)
         self.apply_best_button.clicked.connect(self._on_apply_best)
+        self.open_selected_model_button = QPushButton("Open Selected Model in ETABS")
+        self.open_selected_model_button.setEnabled(False)
+        self.open_selected_model_button.clicked.connect(self._on_open_selected_model)
         self.save_as_button = QPushButton("Save As New Model")
         self.save_as_button.setEnabled(False)
         self.save_as_button.clicked.connect(self._on_save_as_new_model)
         buttons.addWidget(self.apply_best_button)
+        buttons.addWidget(self.open_selected_model_button)
         buttons.addWidget(self.save_as_button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
@@ -996,15 +1024,12 @@ class OptimizationDialog(QDialog):
         from civiltools.gui.result_widget import ResultWidget
 
         best_record = getattr(result, "best_overall_record", result.best_record).as_dict()
-        cost = best_record.get("material_cost")
         summary = (
             f"Best Cost {self._cost_million_toman(best_record)} million Toman — "
             f"{'FEASIBLE' if best_record['feasible'] else 'NOT FEASIBLE'} — "
             f"steel {self._steel_tons(best_record)} ton, "
             f"concrete {self._concrete_quantity(best_record)} m3"
         )
-        if cost is not None:
-            summary += f", cost {cost:.2f}"
         self.results_summary_label.setText(summary)
 
         rows = []
@@ -1037,6 +1062,37 @@ class OptimizationDialog(QDialog):
 
         self.apply_best_button.setEnabled(True)
         self.save_as_button.setEnabled(True)
+        self.open_selected_model_button.setEnabled(self._selected_history_index is not None)
+
+    def _on_open_selected_model(self) -> None:
+        if self._optimization_result is None or self._selected_history_index is None:
+            return
+        records = getattr(self._optimization_result, "evaluation_records", ())
+        index = self._selected_history_index
+        if index >= len(records):
+            QMessageBox.warning(
+                self,
+                "Optimization",
+                "The selected evaluation is no longer available.",
+            )
+            return
+        record = records[index]
+        try:
+            with BusyDialog("Opening Selected Model…", parent=self):
+                _, evaluator, _, _, _ = build_optimization_objects(self.run_config, self._etabs)
+                selected_path = save_as_working_model(
+                    self._etabs,
+                    folder_name="optimization_selected",
+                )
+                if not selected_path or not selected_path.exists():
+                    raise RuntimeError("Could not create a copied ETABS model.")
+                self._etabs.SapModel.File.OpenFile(str(selected_path))
+                evaluator.apply_design(self._etabs, record.design)
+                self._etabs.SapModel.File.Save(str(selected_path))
+        except Exception as exc:
+            QMessageBox.critical(self, "Optimization", f"Could not open selected model: {exc}")
+            return
+        QMessageBox.information(self, "Optimization", f"Opened selected model: {selected_path}")
 
     def _on_apply_best(self) -> None:
         if self._optimization_result is None:
@@ -1443,6 +1499,7 @@ class OptimizationDialog(QDialog):
         self._control_columns = []
         self._best_feasible_record = None
         self._optimization_result = None
+        self._selected_history_index = None
         self.run_history_table.setRowCount(0)
         self.run_history_table.setColumnCount(0)
         self._clear_best_so_far()
