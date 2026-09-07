@@ -383,7 +383,9 @@ class AppSettingsDialog(QDialog):
 
         materials_tab = QWidget()
         materials_layout = QVBoxLayout(materials_tab)
-        materials_box = QGroupBox("Materials and Cost Defaults")
+        materials_row = QHBoxLayout()
+
+        materials_box = QGroupBox("Materials")
         materials_form = QFormLayout(materials_box)
         self._opt_tie_material_edit = QLineEdit()
         materials_form.addRow("Tie material", self._opt_tie_material_edit)
@@ -411,19 +413,22 @@ class AppSettingsDialog(QDialog):
         self._configure_optimization_table(self._opt_rebar_fu_table)
         materials_form.addRow("Rebar fy to fu", self._opt_rebar_fu_table)
         materials_form.addRow(self._table_buttons(self._opt_rebar_fu_table))
+        materials_row.addWidget(materials_box, 1)
 
+        price_box = QGroupBox("Price")
+        price_form = QFormLayout(price_box)
         self._opt_concrete_price_table = QTableWidget(0, 2)
         self._opt_concrete_price_table.setHorizontalHeaderLabels(
             ["f'c (MPa)", "Price / m3"]
         )
         self._configure_optimization_table(self._opt_concrete_price_table)
-        materials_form.addRow("Concrete prices", self._opt_concrete_price_table)
-        materials_form.addRow(self._table_buttons(self._opt_concrete_price_table))
+        price_form.addRow("Concrete prices", self._opt_concrete_price_table)
+        price_form.addRow(self._table_buttons(self._opt_concrete_price_table))
 
         self._opt_default_rebar_price_spin = QDoubleSpinBox()
         self._opt_default_rebar_price_spin.setRange(0.0, 1e9)
         self._opt_default_rebar_price_spin.setDecimals(3)
-        materials_form.addRow(
+        price_form.addRow(
             "Default rebar price / kg", self._opt_default_rebar_price_spin
         )
         self._opt_rebar_price_table = QTableWidget(0, 2)
@@ -431,16 +436,17 @@ class AppSettingsDialog(QDialog):
             ["Bar size (mm)", "Price / kg"]
         )
         self._configure_optimization_table(self._opt_rebar_price_table)
-        materials_form.addRow("Rebar price overrides", self._opt_rebar_price_table)
-        materials_form.addRow(self._table_buttons(self._opt_rebar_price_table))
+        price_form.addRow("Rebar price overrides", self._opt_rebar_price_table)
+        price_form.addRow(self._table_buttons(self._opt_rebar_price_table))
 
         self._opt_concrete_density_spin = QDoubleSpinBox()
         self._opt_concrete_density_spin.setRange(1.0, 10000.0)
-        materials_form.addRow("Concrete density (kg/m3)", self._opt_concrete_density_spin)
+        price_form.addRow("Concrete density (kg/m3)", self._opt_concrete_density_spin)
         self._opt_steel_density_spin = QDoubleSpinBox()
         self._opt_steel_density_spin.setRange(1.0, 20000.0)
-        materials_form.addRow("Steel density (kg/m3)", self._opt_steel_density_spin)
-        materials_layout.addWidget(materials_box)
+        price_form.addRow("Steel density (kg/m3)", self._opt_steel_density_spin)
+        materials_row.addWidget(price_box, 1)
+        materials_layout.addLayout(materials_row)
         materials_layout.addStretch()
         self._optimization_settings_tabs.addTab(materials_tab, "Materials and Price")
 
