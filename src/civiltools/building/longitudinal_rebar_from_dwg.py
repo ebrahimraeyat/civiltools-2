@@ -616,26 +616,23 @@ class LongitudinalRebarFromDwg:
 
     @staticmethod
     def _shape_attr_values(rd: LongitudinalRebarData) -> dict[str, str]:
-        """Build L1/L2/L3 attribute values for a longitudinal shape block."""
+        """Build L1/L2/L3 attribute values. Supports per-bend lengths
+        (``shape_params``) when available, else falls back to ``bend_length``."""
         total_len = float(rd.length or 0.0)
-        bend_len = float(rd.bend_length or 0.0)
+        bends = list(getattr(rd, "shape_params", None) or [])
+        if not bends and rd.bend_length:
+            bends = ([float(rd.bend_length)] if rd.shape_type == "L"
+                    else [float(rd.bend_length)] * 2 if rd.shape_type == "U"
+                    else [])
         shape = rd.shape_type.upper()
-        if shape == "L":
-            straight = max(total_len - bend_len, 0.0)
-            return {
-                "L1": str(int(round(straight))),
-                "L2": str(int(round(bend_len))),
-                "L3": str(int(round(bend_len))),
-            }
-        if shape == "U":
-            straight = max(total_len - 2.0 * bend_len, 0.0)
-            return {
-                "L1": str(int(round(straight))),
-                "L2": str(int(round(bend_len))),
-                "L3": str(int(round(bend_len))),
-            }
-        # TI should not modify L2/L3 even if they exist in the block.
-        return {"L1": str(int(round(max(total_len, 0.0))))}
+        if shape == "I" or not bends:
+            return {"L1": str(int(round(max(total_len, 0.0))))}
+        vals = {"L1": str(int(round(max(total_len - sum(bends), 0.0))))}
+        for i, b in enumerate(bends):
+            vals[f"L{i + 2}"] = str(int(round(float(b))))
+        if len(bends) == 1:
+            vals["L3"] = vals["L2"]
+        return vals
 
     def _insert_template_shape_block(
         self,
@@ -1621,6 +1618,15 @@ class LongitudinalRebarFromDwg:
             rebars=rebars,
         )
 
+    def _draw_table_to_dxf(self, *args, **kwargs):
+        import warnings
+        warnings.warn(
+            "draw_table_to_dxf uses legacy bend-length logic. "
+            "Use LongitudinalRebarExtractor.export_listofers_dxf() instead.",
+            DeprecationWarning, stacklevel=2,
+        )
+        return super().draw_table_to_dxf(*args, **kwargs)
+    
     def draw_table_to_dxf(
         self,
         insert_point: tuple[float, float] = (0.0, 0.0),
@@ -1791,6 +1797,148 @@ class LongitudinalRebarFromDwg:
             })
 
         return rows
+
+    # ------------------------------------------------------------ Excel out
+    @staticmethod
+    def _xl_value(v: Any) -> Any:
+        if isinstance(v, str):
+            s = v.strip()
+            try:
+                f = float(s)
+                return int(f) if f.is_integer() and "." not in s else f
+            except ValueError:
+                return v
+        return v
+
+    @staticmethod
+    def _safe_sheet_name(name: str, used: set[str]) -> str:
+        base = re.sub(r"[\[\]:*?/\\]", "-", name).strip()[:31] or "Sheet"
+        out, i = base, 2
+        while out in used:
+            out = f"{base[:28]}_{i}"
+            i += 1
+        used.add(out)
+        return out
+
+    def export_excel(self, path: str | Path, view_mode: str | None = None) -> Path:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        thin = Side(style="thin")
+        border = Border(left=thin, right=thin, top=thin, bottom=thin)
+        center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        hdr_fill = PatternFill("solid", fgColor="D9E1F2")
+        sum_fill = PatternFill("solid", fgColor="F2F2F2")
+        bold = Font(bold=True)
+
+        wb = Workbook()
+        wb.remove(wb.active)
+        used: set[str] = set()
+        dias = self._used_diameters()
+        headers, fixed = self._longitudinal_table_headers(dias)
+        ncol = len(headers)
+
+        def put(ws, r, c, value, fill=None, font=None):
+            cell = ws.cell(row=r, column=c, value=value)
+            cell.border, cell.alignment = border, center
+            if fill:
+                cell.fill = fill
+            if font:
+                cell.font = font
+            return cell
+
+        for label, rebars in self._longitudinal_view_rows(self.rebars, view_mode):
+            ws = wb.create_sheet(self._safe_sheet_name(label, used))
+            r = 1
+            for c, h in enumerate(headers, 1):
+                put(ws, r, c, h, hdr_fill, bold)
+            ws.freeze_panes = "A2"
+            for i, rd in enumerate(rebars, 1):
+                r += 1
+                for c, v in enumerate(self._longitudinal_row_values(i, rd, dias), 1):
+                    if c == 4:
+                        v = self.shape_label(rd)
+                    put(ws, r, c, self._xl_value(v))
+
+            length_map, weight_map, grand = self._diameter_summary_maps(self.summary_by_size(rebars))
+
+            def label_row(text, values, fmt=None):
+                nonlocal r
+                r += 1
+                ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=fixed)
+                put(ws, r, 1, text, sum_fill, bold)
+                for c in range(2, fixed + 1):
+                    ws.cell(row=r, column=c).border = border
+                for j, v in enumerate(values):
+                    cell = put(ws, r, fixed + 1 + j, v, sum_fill)
+                    if fmt:
+                        cell.number_format = fmt
+
+            if dias:
+                label_row("TOTAL LENGTH (m)", [round(length_map.get(d, 0.0), 2) for d in dias], "0.00")
+                label_row("TOTAL WEIGHT (Kg)", [round(weight_map.get(d, 0.0), 2) for d in dias], "0.00")
+                label_row("PERCENTAGE (%)",
+                          [(weight_map.get(d, 0.0) / grand) if grand else 0 for d in dias], "0%")
+                r += 1
+                ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=fixed)
+                put(ws, r, 1, "GRAND TOTAL (Kg)", sum_fill, bold)
+                ws.merge_cells(start_row=r, start_column=fixed + 1, end_row=r, end_column=ncol)
+                put(ws, r, fixed + 1, round(grand, 2), sum_fill, bold).number_format = '0.00" Kg."'
+
+            widths = [6, 8, 22, 16, 8, 12, 10, 9] + [9] * len(dias)
+            for c, w in enumerate(widths, 1):
+                ws.column_dimensions[get_column_letter(c)].width = w
+
+        rows = self.warning_rows()
+        if rows:
+            ws = wb.create_sheet(self._safe_sheet_name("Warnings", used))
+            for c, h in enumerate(["#", "POS", "Block", "Layer", "X", "Y", "Message"], 1):
+                put(ws, 1, c, h, hdr_fill, bold)
+            for k, (rd, msg) in enumerate(rows, 1):
+                vals = [k, self._xl_value(rd.pos), rd.block_name, rd.block_layer,
+                        round(rd.block_xy[0], 1), round(rd.block_xy[1], 1), msg]
+                for c, v in enumerate(vals, 1):
+                    put(ws, k + 1, c, v)
+            for c, w in enumerate([5, 7, 14, 14, 10, 10, 90], 1):
+                ws.column_dimensions[get_column_letter(c)].width = w
+
+        wb.save(str(path))
+        return path
+
+    def default_excel_path(self) -> Path:
+        stem = Path(str(getattr(self.doc, "Name", "") or "drawing")).stem
+        return self._current_doc_dir(self.doc) / f"{stem}_longitudinal_listofer.xlsx"
+
+    @staticmethod
+    def _com_retry(func, retries=20, delay=0.25):
+        """
+        Retry AutoCAD COM calls when AutoCAD temporarily rejects them.
+        """
+        for attempt in range(retries):
+            try:
+                return func()
+
+            except Exception as exc:
+                hresult = getattr(exc, "hresult", None)
+
+                # RPC_E_CALL_REJECTED
+                if hresult != -2147418111:
+                    raise
+
+                try:
+                    import pythoncom
+                    pythoncom.PumpWaitingMessages()
+                except Exception:
+                    pass
+
+                if attempt == retries - 1:
+                    raise
+
+                time.sleep(delay)
+
 
 
 # ---------------------------------------------------------------------------
