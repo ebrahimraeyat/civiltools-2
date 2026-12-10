@@ -116,3 +116,97 @@ def axial_diff(a: float, b: float) -> float:
 
 def path_length(pts) -> float:
     return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+
+
+# ------------------------------------------------------------------ leaders
+def match_blocks_to_leaders(
+    blocks,
+    leaders,
+    *,
+    tol_abs: float = 5.0,
+    tol_rel: float = 0.25,
+) -> dict[int, tuple[int, float, tuple[float, float], tuple[float, float]]]:
+    """Assign annotation blocks to leaders, one-to-one.
+
+    Parameters
+    ----------
+    blocks : sequence of ``(x, y)``
+        Insertion points of the rebar annotation blocks (``DES1`` + ``DES2``).
+    leaders : sequence of ``(p1_xy, p2_xy)``
+        The two endpoints of every leader, **in any order** (``AcDbLeader`` and
+        ``AcDbMLeader`` report their vertices differently across AutoCAD
+        versions, so the order is resolved here).
+    tol_abs : float
+        Minimum tolerance (drawing units) for the block -> leader distance.
+    tol_rel : float
+        Additional tolerance as a fraction of the leader length, so long
+        leaders still reach their block.
+
+    Returns
+    -------
+    dict
+        ``{block_index: (leader_index, distance, tail_xy, arrow_xy)}``.
+
+        ``tail_xy`` is the leader endpoint that touches the block and
+        ``arrow_xy`` is the tip pointing at the drawn rebar.  Each leader is
+        used by at most one block and each block gets at most one leader, so a
+        dense drawing cannot steal a neighbour's leader.  Closest pairs win.
+
+    Notes
+    -----
+    The matching is greedy on distance: all block/leader pairs inside the
+    tolerance are sorted by distance and consumed in that order.  This is
+    deterministic and, for the annotation layouts found in practice, identical
+    to the optimal (Hungarian) assignment.
+    """
+    candidates: list[tuple[float, int, int, tuple[float, float], tuple[float, float]]] = []
+    for bi, bp in enumerate(blocks):
+        bx, by = float(bp[0]), float(bp[1])
+        for li, (p1, p2) in enumerate(leaders):
+            d1 = math.hypot(p1[0] - bx, p1[1] - by)
+            d2 = math.hypot(p2[0] - bx, p2[1] - by)
+            if d1 <= d2:
+                near, far, dist = p1, p2, d1
+            else:
+                near, far, dist = p2, p1, d2
+            length = math.hypot(far[0] - near[0], far[1] - near[1])
+            if dist <= max(tol_abs, tol_rel * length):
+                candidates.append(
+                    (dist, bi, li, (float(near[0]), float(near[1])),
+                     (float(far[0]), float(far[1])))
+                )
+
+    candidates.sort(key=lambda c: (c[0], c[1], c[2]))
+    assigned: dict[int, tuple[int, float, tuple[float, float], tuple[float, float]]] = {}
+    used_leaders: set[int] = set()
+    for dist, bi, li, tail, arrow in candidates:
+        if bi in assigned or li in used_leaders:
+            continue
+        assigned[bi] = (li, dist, tail, arrow)
+        used_leaders.add(li)
+    return assigned
+
+
+def split_warnings(
+    *,
+    errors=(),
+    warnings=(),
+    error_warnings=(),
+    info_warnings=(),
+) -> tuple[list[str], list[str]]:
+    """Split collected messages into ``(red_errors, yellow_infos)``.
+
+    ``errors`` (missing count / diameter / length) and ``error_warnings`` (a
+    real contradiction in the drawing, e.g. ``L=`` disagreeing with the drawn
+    rebar) are blocking and shown in red.  ``warnings`` (parsing notes such as
+    "Des3 empty; TI assumed") and ``info_warnings`` (algorithmic notes such as
+    "no leader attached") are advisory and shown in yellow.
+    """
+    red: list[str] = []
+    if errors:
+        red.append(f"missing {', '.join(str(e) for e in errors)}")
+    red.extend(str(m) for m in error_warnings if m)
+
+    yellow = [str(m) for m in warnings if m]
+    yellow.extend(str(m) for m in info_warnings if m)
+    return red, yellow

@@ -36,6 +36,7 @@ from civiltools.building.longitudinal_rebar_from_dwg import (
 from civiltools.building.rebar_block_parsing import (
     KNOWN_BEND_SHAPES,
     axial_diff,
+    match_blocks_to_leaders,
     model_to_cm_factor,
     nearest_on_path,
     parse_length,
@@ -43,9 +44,11 @@ from civiltools.building.rebar_block_parsing import (
     path_length,
     shape_bends,
     shape_type_from_code,
+    split_warnings,
 )
 
 CURVE_TYPES = ("AcDbLine", "AcDbPolyline", "AcDb2dPolyline")
+LEADER_TYPES = ("AcDbLeader", "AcDbMLeader")
 WARNING_LAYER = "ListoferWarnings"
 RED = 1
 YELLOW = 2
@@ -65,6 +68,14 @@ class LongitudinalRebarDataV2(LongitudinalRebarData):
     block_layer: str = ""
     block_xy: tuple[float, float] = (0.0, 0.0)
     rotation: float = 0.0
+    # ---- leader (primary source for the physical rebar location) --------
+    leader_type: str = ""                                # 'LEADER' | 'MLEADER'
+    leader_layer: str = ""
+    leader_tail_xy: tuple[float, float] | None = None      # touches the block
+    leader_arrow_xy: tuple[float, float] | None = None     # points at the rebar
+    leader_dist: float | None = None                       # block -> tail
+    info_warnings: list[str] = field(default_factory=list)   # هشدارهای زرد (الگوریتمی)
+    error_warnings: list[str] = field(default_factory=list)  # هشدارهای قرمز (مغایرت واقعی)
 
     def check_completeness(self) -> bool:      # leader is no longer required
         errs = [n for n, v in (("count", self.count),
@@ -73,6 +84,11 @@ class LongitudinalRebarDataV2(LongitudinalRebarData):
         self.errors = errs
         self.complete = not errs
         return self.complete
+
+    @property
+    def has_leader(self) -> bool:
+        """True when a leader is attached to this annotation block."""
+        return self.leader_id is not None
 
 
 class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
@@ -85,6 +101,11 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         length_tol_cm: float = 15.0,
         length_tol_rel: float = 0.03,
         parallel_tol_deg: float = 20.0,
+        # --- leader matching --------------------------------------------
+        require_leader: bool = False,   # True: list only blocks with a leader
+        leader_tol: float = 5.0,        # drawing units: block -> leader tail
+        leader_tol_rel: float = 0.25,   # + this fraction of the leader length
+        arrow_tol: float = 2.0,         # drawing units: arrow tip -> rebar line
         **kwargs: Any,
     ) -> None:
         kwargs.setdefault("block_name", None)
@@ -95,9 +116,18 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         self.length_tol_cm = float(length_tol_cm)
         self.length_tol_rel = float(length_tol_rel)
         self.parallel_tol = math.radians(parallel_tol_deg)
+        self.require_leader = bool(require_leader)
+        self.leader_tol = float(leader_tol)
+        self.leader_tol_rel = float(leader_tol_rel)
+        self.arrow_tol = float(arrow_tol)
         self.block_index: dict[str, list[dict[str, Any]]] = {}
         self.curve_refs: list[tuple[Any, str, str]] = []
         self.all_layers: list[str] = []
+        self.leader_layer_of: dict[int, str] = {}   # leader ObjectID -> layer
+        self.skipped_no_leader: list[LongitudinalRebarDataV2] = []
+        self._leader_for: dict[
+            int, tuple[int, float, tuple[float, float], tuple[float, float]]
+        ] = {}
         self._doc_blocks: dict[str, str] = {}     # lower name -> real block name
         self._sheet_refs: list[dict[str, Any]] = []
 
@@ -121,6 +151,10 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         self.block_index = {}
         self.curve_refs = []
         self._sheet_refs = []
+        # scan_document() runs again on every 'Re-read selection' and once per
+        # exported sheet, so the leader cache must not accumulate duplicates.
+        self.leaders = []
+        self.leader_layer_of = {}
         msp = self.doc.ModelSpace
         for i in range(msp.Count):
             try:
@@ -168,6 +202,16 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
                     self.curve_refs.append((obj, oname, str(obj.Layer)))
                 except Exception:
                     pass
+
+            elif oname in LEADER_TYPES:
+                info = (self._read_leader(obj) if oname == "AcDbLeader"
+                        else self._read_mleader(obj))
+                if info is not None:
+                    try:
+                        self.leader_layer_of[info.obj_id] = str(obj.Layer)
+                    except Exception:
+                        pass
+                    self.leaders.append(info)
         try:
             layers = self.doc.Layers
             self.all_layers = sorted(layers.Item(i).Name for i in range(layers.Count))
@@ -218,12 +262,45 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         m = re.match(r"\s*(\d+)", rd.pos or "")
         return (int(m.group(1)) if m else 10 ** 9, rd.block_xy[0], rd.block_xy[1])
 
+    def _assign_leaders(self, entries: list[dict[str, Any]]) -> None:
+        """Attach at most one leader to each block, before any other method.
+
+        This is the primary matching step: the leader arrow tip is the real
+        rebar location, so it is resolved first and stored on the block.
+        Only blocks that get no leader fall back to the geometric search in
+        :meth:`match_geometry`.
+        """
+        self._leader_for = {}
+        if not entries or not self.leaders:
+            return
+        blocks = [(float(e["ip"][0]), float(e["ip"][1])) for e in entries]
+        leaders = [(ld.start_pt, ld.end_pt) for ld in self.leaders]
+        self._leader_for = match_blocks_to_leaders(
+            blocks, leaders,
+            tol_abs=self.leader_tol,
+            tol_rel=self.leader_tol_rel,
+        )
+
     def parse_blocks(self, entries: list[dict[str, Any]]) -> list[LongitudinalRebarDataV2]:
-        self.rebars = [self._parse_one(e) for e in entries]
+        """Parse *entries*: leaders first, then the geometric fallback."""
+        self._assign_leaders(entries)
+        self.skipped_no_leader = []
+        parsed: list[LongitudinalRebarDataV2] = []
+        for index, entry in enumerate(entries):
+            rd = self._parse_one(entry, self._leader_for.get(index))
+            if self.require_leader and rd.leader_id is None:
+                self.skipped_no_leader.append(rd)
+                continue
+            parsed.append(rd)
+        self.rebars = parsed
         self.rebars.sort(key=self._sort_key)
         return self.rebars
 
-    def _parse_one(self, e: dict[str, Any]) -> LongitudinalRebarDataV2:
+    def _parse_one(
+        self,
+        e: dict[str, Any],
+        leader: tuple[int, float, tuple[float, float], tuple[float, float]] | None = None,
+    ) -> LongitudinalRebarDataV2:
         attrs = e["attrs"]
         ip = e["ip"]
         rd = LongitudinalRebarDataV2(block_id=e["id"])
@@ -273,6 +350,25 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         rd.bend_length = bends[0] if bends else 0.0
         if code not in KNOWN_BEND_SHAPES:
             rd.warnings.append(f"shape {code}: generic L1/L2.. mapping, check the drawing")
+        # ---- leader first: its arrow tip is the true rebar location --------
+        if leader is not None:
+            leader_index, dist, tail, arrow = leader
+            info = self.leaders[leader_index]
+            rd.leader_id = info.obj_id
+            rd.leader_type = info.entity_type
+            rd.leader_layer = self.leader_layer_of.get(info.obj_id, "")
+            rd.leader_tail_xy = tail
+            rd.leader_arrow_xy = arrow
+            rd.leader_dist = dist
+            rd.anchor_point = (arrow[0], arrow[1], 0.0)
+            dx, dy = arrow[0] - tail[0], arrow[1] - tail[1]
+            norm = math.hypot(dx, dy)
+            if norm > 1e-9:
+                rd.direction = (dx / norm, dy / norm, 0.0)
+        else:
+            rd.info_warnings.append(
+                "no leader attached to this block; used the block insertion point"
+            )
 
         rd.check_completeness()
         return rd
@@ -301,9 +397,46 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         except Exception:
             return None
 
+    def _best_curve(
+        self,
+        rd: LongitudinalRebarDataV2,
+        curves: list[dict[str, Any]],
+        point: tuple[float, float],
+        tol: float,
+        factor: float,
+    ):
+        """Best curve near *point* within *tol* (length match first)."""
+        px, py = float(point[0]), float(point[1])
+        best = None
+        for c in curves:
+            x0, y0, x1, y1 = c["bbox"]
+            if px < x0 - tol or px > x1 + tol or py < y0 - tol or py > y1 + tol:
+                continue
+            d, ang = nearest_on_path((px, py), c["pts"])
+            if d > tol:
+                continue
+            len_match = 0
+            if rd.length is not None:
+                curve_len_cm = c["length"] * factor
+                lo = rd.length_min if rd.length_min is not None else rd.length
+                hi = rd.length_max if rd.length_max is not None else rd.length
+                t = max(self.length_tol_cm, self.length_tol_rel * hi)
+                len_match = 0 if lo - t <= curve_len_cm <= hi + t else 1
+            parallel = axial_diff(ang, rd.rotation) <= self.parallel_tol
+            key = (len_match, 0 if parallel else 1, d, -c["length"])
+            if best is None or key < best[0]:
+                best = (key, c)
+        return best
+
     def match_geometry(self, layers: set[str] | list[str] | None = None) -> None:
-        """Find the drawn rebar of every block and compare its length with L=."""
-        lay = {l.lower() for l in layers} if layers else None
+        """Find the drawn rebar of every block and compare its length with L=.
+
+        The leader arrow tip is tried first because it sits exactly on the
+        rebar.  When that fails, the search falls back to widening radii
+        around the block insertion point (the behaviour for blocks without a
+        leader), so no row is silently lost.
+        """
+        lay = {layer.lower() for layer in layers} if layers else None
         curves = []
         for obj, oname, layer in self.curve_refs:
             if lay and layer.lower() not in lay:
@@ -313,46 +446,79 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
                 curves.append(c)
 
         factor = model_to_cm_factor(self.unit, self.drawing_scale)
-        tol = self.snap_tol
+
         for rd in self.rebars:
-            p = rd.block_xy
             best = None
-            for c in curves:
-                x0, y0, x1, y1 = c["bbox"]
-                if p[0] < x0 - tol or p[0] > x1 + tol or p[1] < y0 - tol or p[1] > y1 + tol:
-                    continue
-                d, ang = nearest_on_path(p, c["pts"])
-                if d > tol:
-                    continue
-                parallel = axial_diff(ang, rd.rotation) <= self.parallel_tol
-                key = (0 if parallel else 1, d, -c["length"])
-                if best is None or key < best[0]:
-                    best = (key, c)
+
+            # 1) leader first: the arrow tip is where the rebar actually is.
+            if rd.leader_arrow_xy is not None:
+                best = self._best_curve(
+                    rd, curves, rd.leader_arrow_xy, self.arrow_tol, factor)
+                if best is None:
+                    rd.info_warnings.append(
+                        f"no rebar within {self.arrow_tol:g} of the leader arrow; "
+                        "searched around the block instead"
+                    )
+
+            # 2) fallback: widening radii around the block insertion point.
             if best is None:
-                rd.warnings.append(f"no rebar geometry within {tol:g} units of the block")
+                for step in (1.0, 4.0, 16.0, 64.0):
+                    best = self._best_curve(
+                        rd, curves, rd.block_xy, self.snap_tol * step, factor)
+                    if best is not None:
+                        break
+
+            if best is None:
+                rd.error_warnings.append(
+                    "no rebar geometry found near the annotation "
+                    f"(block X={rd.block_xy[0]:.1f}, Y={rd.block_xy[1]:.1f})"
+                )
                 continue
+
             key, c = best
             rd.geom_layer = c["layer"]
             rd.geom_length_cm = c["length"] * factor
-            if key[0] == 1:
-                rd.warnings.append("nearest line is not parallel to the block text")
-            if rd.length is None:
-                continue
-            lo, hi = rd.length_min or rd.length, rd.length_max or rd.length
-            t = max(self.length_tol_cm, self.length_tol_rel * hi)
-            if rd.geom_length_cm < lo - t or rd.geom_length_cm > hi + t:
-                rd.warnings.append(
+
+            if key[1] == 1:
+                rd.info_warnings.append("nearest line is not parallel to the block text")
+
+            if rd.length is not None and key[0] == 1:
+                rd.error_warnings.append(
                     f"L={rd.length_text} but drawn rebar = {rd.geom_length_cm:.0f} cm "
-                    f"(layer {c['layer']})")
+                    f"(layer {c['layer']})"
+                )
 
     # ------------------------------------------------------------ warnings
-    def warning_rows(self) -> list[tuple[LongitudinalRebarDataV2, str]]:
-        rows = []
-        for rd in self.rebars:
-            msgs = ([f"missing {', '.join(rd.errors)}"] if rd.errors else []) + list(rd.warnings)
-            if msgs:
-                rows.append((rd, "; ".join(msgs)))
+    def warning_rows(self) -> list[tuple[LongitudinalRebarDataV2, str, int]]:
+        """``(rebar, message, AutoCAD colour)`` for every block with a warning.
+
+        Red (:data:`RED`) marks a real contradiction that has to be fixed in
+        the drawing: a missing attribute, ``L=`` disagreeing with the drawn
+        bar, or no rebar found at all.  Yellow (:data:`YELLOW`) marks
+        advisory notes produced by the algorithm: no leader attached, a
+        non-parallel line, an assumed shape.
+        """
+        rows: list[tuple[LongitudinalRebarDataV2, str, int]] = []
+        for rd in list(self.rebars) + list(self.skipped_no_leader):
+            red, yellow = split_warnings(
+                errors=rd.errors,
+                warnings=rd.warnings,
+                error_warnings=rd.error_warnings,
+                info_warnings=rd.info_warnings,
+            )
+            if any(rd is s for s in self.skipped_no_leader):
+                red = ["skipped: require_leader is on and no leader is attached",
+                       *red]
+            if not red and not yellow:
+                continue
+            rows.append((rd, "; ".join(red + yellow), RED if red else YELLOW))
         return rows
+
+    def warning_counts(self) -> tuple[int, int]:
+        """Return ``(red_count, yellow_count)`` for the summary headers."""
+        rows = self.warning_rows()
+        red = sum(1 for _rd, _msg, colour in rows if colour == RED)
+        return red, len(rows) - red
 
     # ------------------------------------------------- shape block handling
     @staticmethod
@@ -556,40 +722,40 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         text_h = self._text_h(scale)
         x = insert_point[0] + self._table_width(scale) + 2.0 * cell_h
         y = insert_point[1]
-        self._add_text_left(f"WARNINGS ({len(rows)})", x, y - cell_h * 0.5,
-                            text_h * 1.4, RED, WARNING_LAYER)
+        n_red, n_yellow = self.warning_counts()
+        self._add_text_left(
+            f"WARNINGS ({len(rows)}: {n_red} error, {n_yellow} info)",
+            x, y - cell_h * 0.5, text_h * 1.4, RED, WARNING_LAYER)
         y -= cell_h * 1.2
         radius = 0.012 * self.drawing_scale
-        for k, (rd, msg) in enumerate(rows, 1):
+        for k, (rd, msg, colour) in enumerate(rows, 1):
             bx, by = rd.block_xy
             self._add_text_left(
                 f"[{k}] POS {rd.pos or '-'} ({rd.block_name}) at X={bx:.1f}, Y={by:.1f}: {msg}",
-                x, y, text_h, RED, WARNING_LAYER)
+                x, y, text_h, colour, WARNING_LAYER)
             y -= text_h * 1.9
-            try:   # numbered red circle at the block so it is easy to find
+            try:   # numbered circle at the block so it is easy to find
                 c = self.doc.ModelSpace.AddCircle(_base._spoint3(bx, by, 0.0), radius)
                 c.Layer = WARNING_LAYER
-                c.Color = RED
+                c.Color = colour
                 self._add_text_left(str(k), bx + radius * 1.1, by + radius * 1.1,
-                                    radius * 0.9, RED, WARNING_LAYER)
+                                    radius * 0.9, colour, WARNING_LAYER)
             except Exception:
                 pass
         return len(rows)
 
     def draw_warning_circles_in_drawing(
-        self,
-        scale: float = 1.0,
-        radius_factor: float = 0.012,
-        layer: str = WARNING_LAYER,
-        text_height_factor: float = 0.9,
-        offset_factor: float = 1.6,
-        verbose: bool = True,
-    ) -> int:
-        """Draw numbered red circles + warning text at offending blocks.
+            self,
+            scale: float = 1.0,
+            radius_factor: float = 0.012,
+            layer: str = WARNING_LAYER,
+            verbose: bool = True
+        ) -> int:
+        """Draw numbered circles plus a warning panel for offending blocks.
 
-        Every warning is written as text on ``layer`` next to its circle, so the
-        full message is visible inside the source DWG (not only in the DXF panel
-        / Excel sheet).
+        Circles are red for real errors and yellow for advisory notes, and the
+        matching panel line uses the same colour, so the severity is visible
+        inside the source DWG (not only in the DXF panel / Excel sheet).
 
         Parameters
         ----------
@@ -598,13 +764,9 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         radius_factor : float
             Circle radius = ``radius_factor * scale`` (model units).
         layer : str
-            Layer name for circles and text (created if missing, coloured yellow).
-        text_height_factor : float
-            Text height = ``radius * text_height_factor``.
-        offset_factor : float
-            Distance from circle center to the text anchor, in multiples of radius.
+            Layer name for circles and text (created if missing).
         verbose : bool
-            Print a per-warning report to the console.
+            Print a short report to the console.
 
         Returns
         -------
@@ -612,150 +774,115 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
             Number of circles drawn (= number of blocks with warnings).
         """
         rows = self.warning_rows()
-        if verbose:
-            print(f"[warn] warning_rows = {len(rows)}")
-            try:
-                print(f"[warn] target doc = {self.doc.Name!r} "
-                    f"({getattr(self.doc, 'FullName', 'n/a')})")
-            except Exception as e:
-                print(f"[warn] doc access error: {e}")
         if not rows:
             return 0
 
-        # make sure the target document is the active one
         try:
             self.doc.Activate()
         except Exception:
             pass
 
-        # layer + colour
         try:
             layers = self.doc.Layers
-            names = {layers.Item(i).Name for i in range(layers.Count)}
-            if layer not in names:
-                lay = layers.Add(layer)
-            else:
-                lay = None
-                for i in range(layers.Count):
-                    if layers.Item(i).Name == layer:
-                        lay = layers.Item(i)
-                        break
-            if lay is not None:
-                try:
-                    lay.color = YELLOW
-                except Exception:
-                    pass
-        except Exception as e:
-            if verbose:
-                print(f"[warn] layer setup error: {e}")
+            if layer not in {layers.Item(i).Name for i in range(layers.Count)}:
+                layers.Add(layer)
+        except Exception:
+            pass
 
         radius = max(radius_factor * float(scale), 1e-6)
-        text_h = radius * float(text_height_factor)
-        offset = radius * float(offset_factor)
+        text_h = radius * 0.9
 
+        # panel origin: right of the right-most annotated block
+        all_blocks = list(self.rebars) + list(self.skipped_no_leader)
+        max_x = max((rd.block_xy[0] for rd in all_blocks), default=0.0)
+        max_y = max((rd.block_xy[1] for rd in all_blocks), default=0.0)
+
+        panel_x = max_x + (50 * scale)
+        panel_y = max_y
+
+        n_red, n_yellow = self.warning_counts()
+        try:
+            hdr = self.doc.ModelSpace.AddText(
+                f"WARNINGS ({len(rows)}: {n_red} error, {n_yellow} info)",
+                _base._spoint3(panel_x, panel_y, 0.0), text_h * 1.5)
+            hdr.Layer = layer
+            hdr.Color = RED if n_red else YELLOW
+        except Exception:
+            pass
+
+        panel_y -= text_h * 2.5
         count = 0
-        for k, (rd, msg) in enumerate(rows, 1):
+
+        for k, (rd, msg, colour) in enumerate(rows, 1):
             bx, by = rd.block_xy
+
+            # 1) numbered circle around the offending block
+            try:
+                c = self.doc.ModelSpace.AddCircle(_base._spoint3(bx, by, 0.0), radius)
+                c.Layer = layer
+                c.Color = colour
+                count += 1
+            except Exception:
+                pass
+
+            # 2) message line in the panel, same colour as the circle
             pos = getattr(rd, "pos", "") or "-"
             bname = getattr(rd, "block_name", "") or ""
+            line_text = f"[{k}] POS {pos} ({bname}) at X={bx:.1f},Y={by:.1f}: {msg}"
 
-            # ── circle ────────────────────────────────────────────
             try:
-                c = self.doc.ModelSpace.AddCircle(
-                    _base._spoint3(bx, by, 0.0), radius
-                )
-                c.Layer = layer
-                try:
-                    c.Color = YELLOW
-                except Exception:
-                    pass
-                count += 1
-                if verbose:
-                    print(f"[warn] [{k}] circle at ({bx:.1f}, {by:.1f}) OK")
-            except Exception as e:
-                if verbose:
-                    print(f"[warn] [{k}] AddCircle FAILED at "
-                        f"({bx:.1f}, {by:.1f}): {e}")
-                continue
+                t = self.doc.ModelSpace.AddText(
+                    line_text, _base._spoint3(panel_x, panel_y, 0.0), text_h)
+                t.Layer = layer
+                t.Color = colour
+            except Exception:
+                pass
 
-            # ── index number next to the circle ───────────────────
-            try:
-                t_num = self.doc.ModelSpace.AddText(
-                    str(k),
-                    _base._spoint3(bx + radius * 1.1, by + radius * 1.1, 0.0),
-                    text_h,
-                )
-                t_num.Layer = layer
-                try:
-                    t_num.Color = YELLOW
-                except Exception:
-                    pass
-            except Exception as e:
-                if verbose:
-                    print(f"[warn] [{k}] number text FAILED: {e}")
-
-            # ── warning message text ──────────────────────────────
-            # Multi-line: first line = header, second = full message.
-            header = f"[{k}] POS {pos} ({bname})"
-            body = msg or ""
-            try:
-                t_hdr = self.doc.ModelSpace.AddText(
-                    header,
-                    _base._spoint3(bx + offset, by + offset, 0.0),
-                    text_h * 0.2,
-                )
-                t_hdr.Layer = layer
-                try:
-                    t_hdr.Color = YELLOW
-                except Exception:
-                    pass
-            except Exception as e:
-                if verbose:
-                    print(f"[warn] [{k}] header text FAILED: {e}")
-
-            if body:
-                try:
-                    t_body = self.doc.ModelSpace.AddText(
-                        body,
-                        _base._spoint3(bx + offset, by + offset - text_h * 1.5, 0.0),
-                        text_h * 0.2,
-                    )
-                    t_body.Layer = layer
-                    try:
-                        t_body.Color = YELLOW
-                    except Exception:
-                        pass
-                except Exception as e:
-                    if verbose:
-                        print(f"[warn] [{k}] body text FAILED: {e}")
+            panel_y -= text_h * 1.8
 
         if verbose:
-            print(f"[warn] done: {count} circle(s) drawn on layer {layer!r}")
+            print(f"[warn] Drew {count} circle(s) and warning panel at X={panel_x:.1f}")
         return count
 
     def clear_warning_layer(self, layer: str = WARNING_LAYER) -> int:
-        """Delete all entities (circles, text, ...) on the warning layer."""
+        """Delete every entity on the warning layer (circles, panel text, ...).
+
+        Call this before :meth:`draw_warning_circles_in_drawing` so repeated
+        runs on the same drawing do not stack duplicate circles.
+
+        Parameters
+        ----------
+        layer : str
+            Layer whose entities are removed.  Defaults to
+            :data:`WARNING_LAYER` (``"ListoferWarnings"``).
+
+        Returns
+        -------
+        int
+            Number of entities deleted.
+        """
         removed = 0
         try:
             msp = self.doc.ModelSpace
             to_delete = []
+            # Collect first: deleting while iterating would shift the indices.
             for i in range(msp.Count):
-                obj = msp.Item(i)
                 try:
+                    obj = msp.Item(i)
                     if str(obj.Layer) == layer:
                         to_delete.append(obj)
                 except Exception:
-                    pass
+                    continue
             for obj in to_delete:
                 try:
                     obj.Delete()
                     removed += 1
                 except Exception:
-                    pass
+                    continue
         except Exception:
             pass
         return removed
-    
+
     # ------------------------------------------------------ standalone DXF out
     @staticmethod
     def _block_extents_xy(block_ref: Any) -> tuple[float, float, float, float]:
@@ -831,6 +958,7 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         # Keep the source scan intact; derive a separate data set for each sheet.
         all_rebars = [entry for group in self.block_index.values() for entry in group]
         all_curves = list(self.curve_refs)
+        all_leaders = list(self.leaders)
         prepared: list[tuple[LongitudinalRebarDataV2, tuple[float, float]]] = []
         sheet_reports: list[tuple[str, int]] = []
 
@@ -858,6 +986,13 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
                     sheet_curves.append((obj, oname, layer))
 
             self.curve_refs = sheet_curves
+            # Leaders must belong to this sheet too, otherwise a block could
+            # pick up the arrow of a neighbouring sheet.
+            self.leaders = [
+                ld for ld in all_leaders
+                if self._inside_xy(ld.start_pt, bounds)
+                or self._inside_xy(ld.end_pt, bounds)
+            ]
             self.parse_blocks(sheet_rebars)
             self.match_geometry()
             top_right = (bounds[2], bounds[3])
@@ -872,6 +1007,7 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         original_rebars = self.rebars
         original_block_index = self.block_index
         original_curve_refs = self.curve_refs
+        original_leaders = list(self.leaders)
         original_doc_blocks = self._doc_blocks
         original_sheet_refs = self._sheet_refs
         saved_successfully = False
@@ -935,6 +1071,8 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
             self.rebars = original_rebars
             self.block_index = original_block_index
             self.curve_refs = original_curve_refs
+            self.leaders = original_leaders
+            self.skipped_no_leader = []
             self._doc_blocks = original_doc_blocks
             self._sheet_refs = original_sheet_refs
 
@@ -1050,14 +1188,57 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         rows = self.warning_rows()
         if rows:
             ws = wb.create_sheet(self._safe_sheet_name("Warnings", used))
-            for c, h in enumerate(["#", "POS", "Block", "Layer", "X", "Y", "Message"], 1):
+            heads = ["#", "Severity", "POS", "Block", "Layer", "X", "Y", "Message"]
+            for c, h in enumerate(heads, 1):
                 put(ws, 1, c, h, hdr_fill, bold)
-            for k, (rd, msg) in enumerate(rows, 1):
-                vals = [k, self._xl_value(rd.pos), rd.block_name, rd.block_layer,
+            for k, (rd, msg, colour) in enumerate(rows, 1):
+                vals = [k, "ERROR" if colour == RED else "INFO", self._xl_value(rd.pos),
+                        rd.block_name, rd.block_layer,
                         round(rd.block_xy[0], 1), round(rd.block_xy[1], 1), msg]
                 for c, v in enumerate(vals, 1):
-                    put(ws, k + 1, c, v)
-            for c, w in enumerate([5, 7, 14, 14, 10, 10, 90], 1):
+                    cell = put(ws, k + 1, c, v)
+                    if colour == RED:
+                        cell.font = Font(color="C00000")
+            for c, w in enumerate([5, 10, 7, 14, 14, 10, 10, 90], 1):
+                ws.column_dimensions[get_column_letter(c)].width = w
+
+        # One row per annotation that owns (or should own) a leader.
+        lead_rows = [rd for rd in self.rebars if rd.leader_id is not None]
+        if lead_rows or self.skipped_no_leader:
+            ws = wb.create_sheet(self._safe_sheet_name("LeaderCheck", used))
+            heads = ["#", "POS", "Block", "Leader Type", "Leader Layer",
+                     "Tail X", "Tail Y", "Arrow X", "Arrow Y", "Block-Tail",
+                     "L= (cm)", "Drawn (cm)", "Status"]
+            for c, h in enumerate(heads, 1):
+                put(ws, 1, c, h, hdr_fill, bold)
+            for k, rd in enumerate(list(lead_rows) + list(self.skipped_no_leader), 1):
+                tail = rd.leader_tail_xy or (None, None)
+                arrow = rd.leader_arrow_xy or (None, None)
+                if rd.leader_id is None:
+                    status = "NO LEADER"
+                elif rd.geom_length_cm is None:
+                    status = "NO REBAR FOUND"
+                elif rd.error_warnings:
+                    status = "CHECK"
+                else:
+                    status = "OK"
+                vals = [
+                    k, self._xl_value(rd.pos), rd.block_name,
+                    rd.leader_type or "-", rd.leader_layer or "-",
+                    None if tail[0] is None else round(tail[0], 2),
+                    None if tail[1] is None else round(tail[1], 2),
+                    None if arrow[0] is None else round(arrow[0], 2),
+                    None if arrow[1] is None else round(arrow[1], 2),
+                    None if rd.leader_dist is None else round(rd.leader_dist, 2),
+                    None if rd.length is None else round(rd.length, 1),
+                    None if rd.geom_length_cm is None else round(rd.geom_length_cm, 1),
+                    status,
+                ]
+                for c, v in enumerate(vals, 1):
+                    cell = put(ws, k + 1, c, v)
+                    if status != "OK":
+                        cell.font = Font(color="C00000")
+            for c, w in enumerate([5, 7, 14, 12, 14, 10, 10, 10, 10, 11, 10, 11, 15], 1):
                 ws.column_dimensions[get_column_letter(c)].width = w
 
         wb.save(str(path))
