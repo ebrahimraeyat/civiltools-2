@@ -1157,14 +1157,34 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
             for c, h in enumerate(headers, 1):
                 put(ws, r, c, h, hdr_fill, bold)
             ws.freeze_panes = "A2"
+            # Column letters used by the weight formulas below.
+            cnt_ref = get_column_letter(5)      # Cnt
+            len_ref = get_column_letter(6)      # Len
+            unit_ref = get_column_letter(8)     # UnitW
+            first_data_row = 2
+
             for i, rd in enumerate(rebars, 1):
                 r += 1
                 for c, v in enumerate(self._longitudinal_row_values(i, rd, dias), 1):
                     if c == 4:
-                        v = self.shape_label(rd)
+                        put(ws, r, c, self.shape_label(rd))
+                        continue
+                    if c > fixed:
+                        # Live formula (Cnt*Len*UnitW/100) so the sheet
+                        # recalculates when a quantity is edited.
+                        if rd.diameter == dias[c - fixed - 1]:
+                            cell = put(
+                                ws, r, c,
+                                f"={cnt_ref}{r}*{len_ref}{r}*{unit_ref}{r}/100")
+                            cell.number_format = "0.00"
+                        else:
+                            put(ws, r, c, None)
+                        continue
                     put(ws, r, c, self._xl_value(v))
+            last_data_row = r
 
-            length_map, weight_map, grand = self._diameter_summary_maps(self.summary_by_size(rebars))
+            length_map, weight_map, grand = self._diameter_summary_maps(
+                self.summary_by_size(rebars))
 
             def label_row(text, values, fmt=None):
                 nonlocal r
@@ -1179,15 +1199,40 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
                         cell.number_format = fmt
 
             if dias:
-                label_row("TOTAL LENGTH (m)", [round(length_map.get(d, 0.0), 2) for d in dias], "0.00")
-                label_row("TOTAL WEIGHT (Kg)", [round(weight_map.get(d, 0.0), 2) for d in dias], "0.00")
-                label_row("PERCENTAGE (%)",
-                          [(weight_map.get(d, 0.0) / grand) if grand else 0 for d in dias], "0%")
+                dia_cols = [get_column_letter(fixed + 1 + j)
+                            for j in range(len(dias))]
+                has_rows = last_data_row >= first_data_row
+
+                # TOTAL LENGTH cannot be derived from the sheet (there is
+                # no per-diameter length column), so it stays generated.
+                label_row("TOTAL LENGTH (m)",
+                          [round(length_map.get(d, 0.0), 2) for d in dias], "0.00")
+
+                label_row(
+                    "TOTAL WEIGHT (Kg)",
+                    ([f"=SUM({col}{first_data_row}:{col}{last_data_row})"
+                      for col in dia_cols] if has_rows
+                     else [round(weight_map.get(d, 0.0), 2) for d in dias]),
+                    "0.00")
+                weight_row = r
+
+                grand_row = weight_row + 2
+                grand_ref = f"${dia_cols[0]}{grand_row}"
+                label_row(
+                    "PERCENTAGE (%)",
+                    [f"=IFERROR({col}{weight_row}/{grand_ref},0)" for col in dia_cols],
+                    "0%")
+
                 r += 1
                 ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=fixed)
                 put(ws, r, 1, "GRAND TOTAL (Kg)", sum_fill, bold)
                 ws.merge_cells(start_row=r, start_column=fixed + 1, end_row=r, end_column=ncol)
-                put(ws, r, fixed + 1, round(grand, 2), sum_fill, bold).number_format = '0.00" Kg."'
+                put(
+                    ws, r, fixed + 1,
+                    (f"=SUM({dia_cols[0]}{weight_row}:{dia_cols[-1]}{weight_row})"
+                     if has_rows else round(grand, 2)),
+                    sum_fill, bold,
+                ).number_format = '0.00" Kg."'
 
             widths = [6, 8, 22, 16, 8, 12, 10, 9] + [9] * len(dias)
             for c, w in enumerate(widths, 1):
@@ -1248,6 +1293,10 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
                         cell.font = Font(color="C00000")
             for c, w in enumerate([5, 7, 14, 12, 14, 10, 10, 10, 10, 11, 10, 11, 15], 1):
                 ws.column_dimensions[get_column_letter(c)].width = w
+
+        # openpyxl stores no cached results, so ask Excel to recalculate
+        # every formula as soon as the workbook is opened.
+        wb.calculation.fullCalcOnLoad = True
 
         wb.save(str(path))
         return path

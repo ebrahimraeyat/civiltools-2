@@ -438,6 +438,79 @@ class TestLeaderFirstFlow:
         assert ex.clear_warning_layer() == 0
 
 
+class TestExcelFormulas:
+    """The weight cells must be live formulas, not baked-in numbers."""
+
+    def _export(self, tmp_path):
+        ex = _extractor()
+        ex.leaders = [_LeaderInfo(obj_id=1, start_pt=(0.0, 20.0, 0.0),
+                                  end_pt=(0.0, 0.4, 0.0))]
+        ex.curve_refs = [
+            (_FakeLine(100, (0.0, 20.0, 0.0), (400.0, 20.0, 0.0), "REBAR"),
+             "AcDbLine", "REBAR"),
+        ]
+        ex.parse_blocks([
+            _entry(10, (0.0, 0.0), {"DES1": "2T25(T)", "DES2": "L=400",
+                                    "DES3": "TI", "PO": "1"}),
+            _entry(11, (200.0, 0.0), {"DES1": "9T25(T)", "DES2": "L=400",
+                                      "DES3": "TI", "PO": "2"}),
+            _entry(12, (400.0, 0.0), {"DES1": "5T20(T)", "DES2": "L=400",
+                                      "DES3": "TI", "PO": "3"}),
+        ])
+        ex.match_geometry()
+        return ex, ex.export_excel(tmp_path / "formulas.xlsx", "detailed")
+
+    def test_row_weight_is_a_formula(self, tmp_path):
+        from openpyxl import load_workbook
+
+        ex, out = self._export(tmp_path)
+        ws = load_workbook(out)["detailed"]
+
+        # headers: A..H fixed, then one column per diameter (T20=I, T25=J)
+        assert [c.value for c in ws[1]][4:8] == ["Cnt", "Len", "Bend", "UnitW"]
+
+        assert ws["J2"].value == "=E2*F2*H2/100"      # 2T25
+        assert ws["J3"].value == "=E3*F3*H3/100"      # 9T25
+        assert ws["I4"].value == "=E4*F4*H4/100"      # 5T20
+        assert ws["I2"].value is None, "T20 cell must stay empty for a T25 row"
+        assert ws["J4"].value is None
+
+    def test_formula_matches_the_python_weight(self, tmp_path):
+        from openpyxl import load_workbook
+
+        ex, out = self._export(tmp_path)
+        ws = load_workbook(out)["detailed"]
+
+        # evaluate =E*F*H/100 by hand and compare with weight_kg()
+        for row, rebar in zip((2, 3, 4), ex.rebars):
+            cnt = ws[f"E{row}"].value
+            length = ws[f"F{row}"].value
+            unit_w = ws[f"H{row}"].value
+            assert round(cnt * length * unit_w / 100, 2) == pytest.approx(
+                rebar.weight_kg(), abs=0.01)
+
+    def test_totals_and_percentage_are_formulas(self, tmp_path):
+        from openpyxl import load_workbook
+
+        _ex, out = self._export(tmp_path)
+        ws = load_workbook(out)["detailed"]
+
+        # rows 2..4 are data; 5 TOTAL LENGTH, 6 TOTAL WEIGHT,
+        # 7 PERCENTAGE, 8 GRAND TOTAL
+        assert ws["A5"].value == "TOTAL LENGTH (m)"
+        assert ws["I6"].value == "=SUM(I2:I4)"
+        assert ws["J6"].value == "=SUM(J2:J4)"
+        assert ws["I7"].value == "=IFERROR(I6/$I8,0)"
+        assert ws["J7"].value == "=IFERROR(J6/$I8,0)"
+        assert ws["I8"].value == "=SUM(I6:J6)"
+
+    def test_workbook_recalculates_on_open(self, tmp_path):
+        from openpyxl import load_workbook
+
+        _ex, out = self._export(tmp_path)
+        assert load_workbook(out).calculation.fullCalcOnLoad is True
+
+
 class TestWarningSeverity:
     def test_count_mismatch_is_red(self):
         """DES1 says 5 bars but N says 4: a real contradiction, not a note."""
