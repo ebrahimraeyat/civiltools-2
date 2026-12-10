@@ -437,3 +437,83 @@ class TestLeaderFirstFlow:
 
         assert ex.clear_warning_layer() == 0
 
+
+class TestWarningSeverity:
+    def test_count_mismatch_is_red(self):
+        """DES1 says 5 bars but N says 4: a real contradiction, not a note."""
+        ex = _extractor()
+        ex.leaders = [_LeaderInfo(obj_id=1, start_pt=(0.0, 20.0, 0.0),
+                                  end_pt=(0.0, 0.4, 0.0))]
+        ex.curve_refs = [
+            (_FakeLine(100, (0.0, 20.0, 0.0), (400.0, 20.0, 0.0), "REBAR"),
+             "AcDbLine", "REBAR"),
+        ]
+
+        rd = ex.parse_blocks([
+            _entry(10, (0.0, 0.0), {"DES1": "5T20(T)", "DES2": "L=400",
+                                    "DES3": "TI", "N": "4", "PO": "1"}),
+        ])[0]
+
+        assert rd.count == 4, "N wins over the DES1 prefix"
+        rows = ex.warning_rows()
+        assert len(rows) == 1
+        _rd, msg, colour = rows[0]
+        assert colour == 1, f"count mismatch must be red, got {colour}"
+        assert "count mismatch (DES1=5 vs n=4); used n" in msg
+
+    def test_non_parallel_is_suppressed_when_leader_matches(self):
+        """With a leader the arrow tip decides, so rotation is irrelevant."""
+        ex = _extractor()
+        ex.leaders = [_LeaderInfo(obj_id=1, start_pt=(0.0, 20.0, 0.0),
+                                  end_pt=(0.0, 0.4, 0.0))]
+        # vertical bar (90 deg to the horizontal block text), length matches L=
+        ex.curve_refs = [
+            (_FakeLine(100, (0.0, 20.0, 0.0), (0.0, 420.0, 0.0), "REBAR"),
+             "AcDbLine", "REBAR"),
+        ]
+
+        rd = ex.parse_blocks([_entry(10, (0.0, 0.0), BAR_ATTRS, rot=0.0)])[0]
+        ex.match_geometry()
+
+        assert rd.geom_length_cm == pytest.approx(400.0)
+        assert not any("not parallel" in m for m in rd.info_warnings), rd.info_warnings
+        assert ex.warning_rows() == [], ex.warning_rows()
+
+    def test_non_parallel_still_reported_on_block_fallback(self):
+        """Without a leader the rotation check is the only orientation clue."""
+        ex = _extractor()
+        ex.leaders = []
+        ex.curve_refs = [
+            (_FakeLine(100, (0.0, 0.2, 0.0), (0.0, 400.2, 0.0), "REBAR"),
+             "AcDbLine", "REBAR"),
+        ]
+
+        rd = ex.parse_blocks([_entry(10, (0.0, 0.0), BAR_ATTRS, rot=0.0)])[0]
+        ex.match_geometry()
+
+        assert rd.geom_length_cm == pytest.approx(400.0)
+        assert any("not parallel" in m for m in rd.info_warnings), rd.info_warnings
+
+        rows = ex.warning_rows()
+        assert len(rows) == 1
+        assert rows[0][2] == 2, "still only an advisory note"
+
+    def test_non_parallel_reported_when_arrow_search_falls_back(self):
+        """Leader exists but the arrow found nothing -> the note is meaningful."""
+        ex = _extractor()
+        ex.leaders = [_LeaderInfo(obj_id=1, start_pt=(0.0, 20.0, 0.0),
+                                  end_pt=(0.0, 0.4, 0.0))]
+        # nothing near the arrow tip; a vertical bar sits near the block instead
+        ex.curve_refs = [
+            (_FakeLine(100, (25.0, 0.0, 0.0), (25.0, 400.0, 0.0), "REBAR"),
+             "AcDbLine", "REBAR"),
+        ]
+
+        rd = ex.parse_blocks([_entry(10, (0.0, 0.0), BAR_ATTRS, rot=0.0)])[0]
+        ex.match_geometry()
+
+        assert rd.leader_id == 1
+        assert rd.geom_length_cm == pytest.approx(400.0)
+        assert any("no rebar within" in m for m in rd.info_warnings)
+        assert any("not parallel" in m for m in rd.info_warnings)
+

@@ -326,7 +326,10 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
                 break
         diff = [f"{k}={v}" for k, v in cands.items() if v is not None and v != rd.count]
         if diff:
-            rd.warnings.append(f"count mismatch ({', '.join(diff)} vs {used}={rd.count}); used {used}")
+            # Two different counts stated for the same bar is a real
+            # contradiction, so report it as an error (red), not a note.
+            rd.error_warnings.append(
+                f"count mismatch ({', '.join(diff)} vs {used}={rd.count}); used {used}")
 
         # length (cm); ranges -> mean
         ln = parse_length(rd.des2)
@@ -449,11 +452,13 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
 
         for rd in self.rebars:
             best = None
+            found_by_leader = False
 
             # 1) leader first: the arrow tip is where the rebar actually is.
             if rd.leader_arrow_xy is not None:
                 best = self._best_curve(
                     rd, curves, rd.leader_arrow_xy, self.arrow_tol, factor)
+                found_by_leader = best is not None
                 if best is None:
                     rd.info_warnings.append(
                         f"no rebar within {self.arrow_tol:g} of the leader arrow; "
@@ -479,7 +484,9 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
             rd.geom_layer = c["layer"]
             rd.geom_length_cm = c["length"] * factor
 
-            if key[1] == 1:
+            # A leader already tells us which bar this is, so the text
+            # rotation is irrelevant; only complain on the block fallback.
+            if key[1] == 1 and not found_by_leader:
                 rd.info_warnings.append("nearest line is not parallel to the block text")
 
             if rd.length is not None and key[0] == 1:
@@ -493,10 +500,11 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         """``(rebar, message, AutoCAD colour)`` for every block with a warning.
 
         Red (:data:`RED`) marks a real contradiction that has to be fixed in
-        the drawing: a missing attribute, ``L=`` disagreeing with the drawn
-        bar, or no rebar found at all.  Yellow (:data:`YELLOW`) marks
-        advisory notes produced by the algorithm: no leader attached, a
-        non-parallel line, an assumed shape.
+        the drawing: a missing attribute, a count stated twice with two
+        different values, ``L=`` disagreeing with the drawn bar, or no rebar
+        found at all.  Yellow (:data:`YELLOW`) marks advisory notes produced
+        by the algorithm: no leader attached, a non-parallel line found by
+        the block fallback, an assumed shape.
         """
         rows: list[tuple[LongitudinalRebarDataV2, str, int]] = []
         for rd in list(self.rebars) + list(self.skipped_no_leader):
