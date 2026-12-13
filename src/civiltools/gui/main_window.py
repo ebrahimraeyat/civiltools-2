@@ -172,6 +172,7 @@ _DELEGATE_MAP: dict[str, type] = {
 
 _LEGEND_MAP: dict[str, list[tuple[str, str]]] = {
     "ColumnsControlModel": table_models.COLUMNS_CONTROL_LEGEND,
+    "ColumnsPMMModel": table_models.PMM_GRADIENT_LEGEND,
 }
 
 

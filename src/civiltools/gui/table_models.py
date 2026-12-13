@@ -474,13 +474,68 @@ class JointShearBCCModel(PandasModel):
 #  Columns PMM Ratio Model
 # =====================================================================
 
+def pmm_gradient_color(normalized: float) -> QColor:
+    """Map 0..1 to the original's five-colour scale.
+
+    Blue → cyan → green → yellow → red, each quarter of the range being one
+    linear segment. Ported from qt_models/columns_pmm_model.py::ColumnsPMMAll.
+    """
+    t = 0.0 if normalized < 0.0 else (1.0 if normalized > 1.0 else normalized)
+    if t < 0.25:
+        s = t / 0.25
+        return QColor(0, int(255 * s), 255)
+    if t < 0.5:
+        s = (t - 0.25) / 0.25
+        return QColor(0, 255, int(255 * (1 - s)))
+    if t < 0.75:
+        s = (t - 0.5) / 0.25
+        return QColor(int(255 * s), 255, 0)
+    s = (t - 0.75) / 0.25
+    return QColor(255, int(255 * (1 - s)), 0)
+
+
+# Legend swatches for the gradient, low ratio → high ratio.
+PMM_GRADIENT_LEGEND: list[tuple[str, str]] = [
+    ("#0000ff", "Low"),
+    ("#00ffff", "0.25"),
+    ("#00ff00", "0.50"),
+    ("#ffff00", "0.75"),
+    ("#ff0000", "≥ 1.0"),
+]
+
+
 class ColumnsPMMModel(PandasModel):
-    """Column P-M-M ratios — >1 = fail (red), ≤1 = OK (white)."""
+    """Column P-M-M ratios on a blue→red gradient, as the original showed them.
+
+    The scale runs from the smallest ratio in the table to 1.0, so the colour
+    answers "how close is this column to capacity?" rather than "did it pass?".
+    Ratios above 1.0 stay saturated red. Both the ratio column and the section
+    column are coloured, so a hot section is visible without reading numbers.
+    """
 
     def __init__(self, df: pd.DataFrame, kwargs=None):
         super().__init__(df.copy(), kwargs)
         cols = list(self.df.columns)
         self.i_ratio = cols.index('PMMRatio') if 'PMMRatio' in cols else -1
+        self.i_section = cols.index('DesignSect') if 'DesignSect' in cols else -1
+        self.min_pmm, self.max_pmm = self._ratio_range()
+
+    def _ratio_range(self) -> tuple[float, float]:
+        """Ratio range used for normalisation; the top of the scale is 1.0."""
+        if self.i_ratio < 0:
+            return 0.0, 1.0
+        ratios = pd.to_numeric(self.df.iloc[:, self.i_ratio], errors='coerce').dropna()
+        if ratios.empty:
+            return 0.0, 1.0
+        return float(ratios.min()), 1.0
+
+    def _normalized(self, ratio: float) -> float:
+        span = self.max_pmm - self.min_pmm
+        if span <= 0:
+            # Every column has the same ratio; colour by pass/fail instead of
+            # dividing by zero.
+            return 1.0 if ratio >= self.max_pmm else 0.0
+        return (min(ratio, self.max_pmm) - self.min_pmm) / span
 
     def data(self, index: QModelIndex, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
@@ -501,13 +556,13 @@ class ColumnsPMMModel(PandasModel):
             return str(value)
 
         if role == Qt.ItemDataRole.BackgroundRole and self.i_ratio >= 0:
+            if col not in (self.i_ratio, self.i_section):
+                return None
             try:
                 ratio = float(self.df.iat[row, self.i_ratio])
-                if ratio > 1.0:
-                    return QColor(*HIGH)
-                return QColor(*LOW)
             except (ValueError, TypeError):
                 return None
+            return pmm_gradient_color(self._normalized(ratio))
 
         if role == Qt.ItemDataRole.TextAlignmentRole:
             return int(Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
