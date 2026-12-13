@@ -66,6 +66,14 @@ class DesignColumnsCheck(BaseCommand):
             except (ValueError, TypeError):
                 pass
 
+        # Section names for the editable DesignSect combo. The original
+        # ColumnsPMMAll offered every concrete column section and pushed the
+        # pick back to ETABS.
+        try:
+            sections = list(etabs.frame_obj.concrete_section_names("Column"))
+        except Exception:
+            sections = []
+
         ok = pmm_max <= 1.0
         summary = (
             f"Max PMM ratio = {pmm_max:.3f}  →  "
@@ -79,4 +87,5 @@ class DesignColumnsCheck(BaseCommand):
             dataframe=df,
             summary=summary,
             ok=ok,
+            kwargs={"sections": sections, "etabs": etabs},
         )

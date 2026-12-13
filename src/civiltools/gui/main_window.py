@@ -168,6 +168,7 @@ _MODEL_MAP: dict[str, type] = {
 
 _DELEGATE_MAP: dict[str, type] = {
     "ColumnsControlModel": delegates.ColumnsControlDelegate,
+    "ColumnsPMMModel": delegates.ColumnsPMMDelegate,
 }
 
 _LEGEND_MAP: dict[str, list[tuple[str, str]]] = {

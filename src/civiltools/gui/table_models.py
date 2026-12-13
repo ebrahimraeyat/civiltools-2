@@ -537,6 +537,22 @@ class ColumnsPMMModel(PandasModel):
             return 1.0 if ratio >= self.max_pmm else 0.0
         return (min(ratio, self.max_pmm) - self.min_pmm) / span
 
+    def flags(self, index: QModelIndex):
+        """Only the DesignSect cell is editable, as in the original ColumnsPMMAll."""
+        base = super().flags(index)
+        if index.isValid() and index.column() == self.i_section:
+            return base | Qt.ItemFlag.ItemIsEditable
+        return base
+
+    def setData(self, index: QModelIndex, value, role=Qt.ItemDataRole.EditRole):
+        if role != Qt.ItemDataRole.EditRole or not index.isValid():
+            return False
+        if index.column() != self.i_section:
+            return False
+        self.df.iat[index.row(), index.column()] = str(value)
+        self.dataChanged.emit(index, index)
+        return True
+
     def data(self, index: QModelIndex, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
             return None

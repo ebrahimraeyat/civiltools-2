@@ -69,6 +69,12 @@ allow-direct-references = true
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP"]
 
+[tool.ruff.lint.per-file-ignores]
+# Qt delegates must override CamelCase virtuals (createEditor, setModelData…).
+"src/civiltools/gui/delegates.py" = ["N802"]
+# Fakes mirror the ETABS COM API, which is CamelCase (SetSection, GetProjectInfo…).
+"tests/test_pmm_delegate.py" = ["N802"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 qt_api = "pyside6"

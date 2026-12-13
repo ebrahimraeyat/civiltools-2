@@ -169,3 +169,68 @@ def _to_source_index(model, index: QModelIndex) -> QModelIndex:
 
 def _has_section(value) -> bool:
     return value is not None and value == value and value != ""
+
+
+class ColumnsPMMDelegate(QStyledItemDelegate):
+    """Edit a column's design section from the table — mirrors ColumnsPMMDelegate.
+
+    The original ColumnsPMMAll offered a combo of every concrete column section
+    and pushed the pick to ETABS. Same here: the model is updated first so the
+    editor can close, then the section is written on the next event-loop tick.
+    """
+
+    def createEditor(self, parent, option, index):
+        source_model = _source_model(index.model())
+        source_index = _to_source_index(index.model(), index)
+        if source_index.column() != getattr(source_model, "i_section", -1):
+            return None
+
+        sections = source_model.kwargs.get("sections") or []
+        if not sections:
+            return None
+
+        combo = QComboBox(parent)
+        combo.setEditable(False)
+        combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        combo.addItems([str(s) for s in sections])
+        return combo
+
+    def setEditorData(self, editor, index):
+        if isinstance(editor, QComboBox):
+            value = index.model().data(index, Qt.ItemDataRole.DisplayRole) or ""
+            current = editor.findText(str(value))
+            if current != -1:
+                editor.setCurrentIndex(current)
+
+    def setModelData(self, editor, model, index):
+        if not isinstance(editor, QComboBox):
+            return
+        selected = editor.currentText()
+        if not selected:
+            return
+
+        source_model = _source_model(model)
+        source_index = _to_source_index(model, index)
+        row = source_index.row()
+        etabs = source_model.kwargs.get("etabs")
+        unique_name = ""
+        if "UniqueName" in source_model.df.columns:
+            name_col = source_model.df.columns.get_loc("UniqueName")
+            unique_name = str(source_model.df.iat[row, name_col])
+
+        source_model.setData(source_index, selected, Qt.ItemDataRole.EditRole)
+        if etabs is None or not unique_name:
+            return
+
+        def apply_section():
+            try:
+                etabs.unlock_model()
+                etabs.SapModel.FrameObj.SetSection(unique_name, selected)
+            except Exception:
+                pass
+
+        QTimer.singleShot(0, apply_section)
+
+    def sizeHint(self, option, index):
+        fm = option.fontMetrics
+        return QSize(fm.horizontalAdvance("COL60X60"), fm.height())
