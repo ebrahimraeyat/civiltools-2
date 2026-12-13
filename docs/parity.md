@@ -1,0 +1,118 @@
+# Command parity: FreeCAD addon → standalone civilTools
+
+Single source of truth for "is this command ported?". Read this before grepping either tree.
+
+**Original:** `C:\Users\ebrahim\AppData\Roaming\FreeCAD\Mod\civilTools` (FreeCAD 0.x + PySide).
+**Port:** `src/civiltools` in this repo (PySide6).
+**ETABS library:** original `C:\Users\ebrahim\AppData\Roaming\FreeCAD\Mod\etabs_api`,
+current `G:\etabs_api` → installed from `github.com/ebrahimraeyat/etabs_api2`.
+
+Status legend — ✅ ported · ⚠️ partial (behaviour differs from original) · ❌ missing · ➖ FreeCAD-only, not needed.
+
+Last full comparison: 2026-12-14.
+
+## Control
+
+| Original command | Original source | Port | Status | Notes |
+|---|---|---|---|---|
+| `civil_automatic_drift` | `py_widget/drift.py` | `commands/drift.py` + `gui/dialogs/drift_dialog.py` | ⚠️ | Allowable drift falls back to `no_of_story=1` when settings are missing → always `0.025/Cd`. T-file path lost `apply_cfactors_to_edb` / `save_analytical_periods` / 2nd-system Cd fallback. |
+| `civil_show_torsion` | `py_widget/torsion.py` | `commands/torsion.py` | ✅ | `TorsionModel` colours ≤1.2 / 1.2–1.4 / >1.4. |
+| `civil_get_weakness` | `py_widget/get_weakness.py` | `commands/weakness.py` | ✅ | |
+| `civil_get_weakness_torsion` | `py_widget/control/get_weakness_torsion.py` | `commands/weakness.py` | ⚠️ | Torsion-weakness variant merged into the generic weakness dialog; verify the torsion output columns still appear. |
+| `civil_show_weakness` | `py_widget/show_weakness.py` | `commands/weakness.py` | ✅ | |
+| `civil_show_aj` | `py_widget/aj_correction.py` | `commands/aj_correction.py` | ✅ | |
+| `civil_story_stiffness` | `py_widget/get_siffness_story_way.py` | `commands/story_stiffness.py` | ✅ | |
+| `civil_show_story_stiffness` | `py_widget/show_siffness_story_way.py` | `commands/story_stiffness.py` | ✅ | |
+| `civil_show_story_forces` | `py_widget/...` | `commands/story_forces.py` | ✅ | |
+| `civil_irregularity_of_mass` | `gui_irregularity_of_mass.py` | `commands/irregularity_of_mass.py` | ✅ | |
+| `civil_high_pressure_columns` | `py_widget/control/high_pressure_columns.py` | `commands/high_pressure_columns.py` | ✅ | |
+| `civil_earthquake_factor` | `py_widget/earthquake_factor.py` | `commands/earthquake_factor.py` | ✅ | |
+| `civil_scale_response_spec` | `py_widget/response_spectrum.py` | `commands/dynamic_scale.py` | ⚠️ | Confirm the angular-spectrum table and scale-factor write-back match. |
+| `civilTools_columns_control` | `py_widget/control/columns_control.py` | `commands/columns_control.py` | ✅ | `ColumnsControlModel` + `ColumnsControlDelegate` + legend. |
+| `civilTools_control_joint_shear` | `py_widget/control/control_joint_shear.py` | `commands/joint_shear.py` | ✅ | |
+| `civilTools_check_deflection_of_beams` | `py_widget/control/control_deflection_of_beams.py` | `commands/beam_deflection.py` | ✅ | |
+| `civilTools_check_deflection` | `py_widget/control/control_deflection.py` | — | ❌ | Full deflection check with nonlinear combination creation, equivalent loads, main-file swap. |
+| `civilTools_check_deflection_of_slab` | `py_widget/control/control_deflection_of_slab.py` | — | ❌ | |
+| `civilTools_checklist_pdf_control` | `gui_civiltools/control/gui_checklist_pdf_control.py` | — | ❌ | |
+| `civilTools_diaphragm_applied_forces` | `py_widget/control/diaphragm_applied_forces.py` | `commands/diaphragm_forces.py` | ✅ | |
+| `civilTools_run_and_design_concrete_frame` | `gui_civiltools/tools/gui_run_design.py` | `commands/design_columns.py` | ⚠️ | Original `ColumnsPMMAll` used a 5-colour gradient **and** an editable `DesignSect` combo. Port is 2-colour, read-only. |
+| `civiltools_100_30` | `py_widget/control/columns_100_30.py` | `commands/columns_100_30.py` | ✅ | |
+| `civil_create_period_file` | `gui_create_period_file.py` | `commands/create_period_file.py` | ✅ | |
+
+## Assign
+
+| Original | Port | Status | Notes |
+|---|---|---|---|
+| `civilTools_assigns` | `commands/assign_commands.py` | ✅ | |
+| `civilTools_assign_modifiers` | `commands/assign_commands.py` | ✅ | |
+| `civilTools_assign_ev` | `commands/assign_commands.py` | ✅ | |
+| `civiltools_wall_load` | `commands/assign_commands.py` | ✅ | |
+| `civiltools_update_wall_load_on_frames` | `commands/assign_commands.py` | ✅ | |
+| `civilTools_assign_frame_sections` | — | ❌ | |
+| `civilTools_update_commands` | — | ❌ | Bulk load-pattern/command update helper. |
+| `civil_modify_torsion_stiffness` | `commands/beam_j.py` | ✅ | `Beam J Correction`. |
+| `civilTools_update_levels` | — | ❌ | Story-level refresh from the DXF/grid data. |
+
+## Define
+
+| Original | Port | Status | Notes |
+|---|---|---|---|
+| `civilTools_create_load_combinations` | `commands/define_commands.py` | ✅ | |
+| `civilTools_create_materials` | `commands/define_commands.py` | ✅ | |
+| `civiltools_create_spectral` | `commands/define_commands.py` | ✅ | |
+| `civil_create_section_cuts` | `commands/define_commands.py` | ✅ | |
+| `civilTools_define_axis` | `commands/define_axes.py` | ✅ | Grid lines from DXF. |
+| `civil_explod_load_patterns` | `commands/explode_seismic.py` | ✅ | |
+| `civilTools_create_frame_sections` / `civiltools_frame_sections` | — | ❌ | Frame-section builder (steel/concrete catalogs). |
+| `civilTools_create_push_load_combinations` | — | ❌ | |
+| `create_load_combinations_for_nonlinear_deflection` | — | ❌ | Pairs with the missing deflection check. |
+| `civiltools_load_combinations_to_f2k` | — | ❌ | |
+
+## Edit / Tools
+
+| Original | Port | Status | Notes |
+|---|---|---|---|
+| `civiltools_edit_frame_sections_props` | `commands/edit_commands.py` | ✅ | |
+| `civiltools_settings` | `commands/settings.py` | ✅ | |
+| `civil_delete_backups` / `civil_restore_backups` | `commands/backups.py` | ✅ | |
+| `civil_distance_between_two_points` | `commands/tools_commands.py` | ✅ | |
+| `civil_offset_beams` | `commands/tools_commands.py` | ✅ | |
+| `civil_connect_beam` | `commands/tools_commands.py` | ✅ | |
+| `civilTools_match_property` | `commands/tools_commands.py` | ✅ | |
+| `expand_area_load_sets` | `commands/tools_commands.py` | ✅ | |
+| `civiltools_transfer_loads_between_two_files` | `commands/tools_commands.py` | ✅ | |
+| `civiltools_discretize` | — | ❌ | |
+| `civiltools_import_model` | — | ❌ | |
+| `civiltools_import_dxf` | — | ❌ | |
+| `civiltools_views` | `viewer/` (no command) | ⚠️ | 3D viewer package exists but is not wired to a menu action. |
+| `civiltoos_dwg_to_pdf` | — | ❌ | |
+| `civiltoos_export_plans_to_dxf` | — | ❌ | `dxf/` has export helpers, no command. |
+| `civiltoos_export_rebar_plans_to_dxf` | — | ❌ | |
+| `civiltoos_aparat_site` | — | ➖ | Opens a website. |
+
+## Shear Wall / Report / Help
+
+| Original | Port | Status | Notes |
+|---|---|---|---|
+| `civilTools_create_25percent_file` | `commands/shearwall_commands.py` | ✅ | |
+| `civilTools_design_shear_walls` | — | ❌ | Includes `qt_models/shear_wall_ratio_model.py` (2nd gradient-coloured table). |
+| `civiltools_create_report` | `gui/main_window.py` (Ctrl+R) | ✅ | Not a registered command; lives in the Tools menu. |
+| `civil_help` / `Civil_help` | `help/` + Help menu | ✅ | |
+| `civil_registe` | `licensing/` | ✅ | Licensing dialogs, not a command. |
+| `civiltools_connect_to_software` | `gui/connect_dialog.py` | ✅ | Menu action, not a command. |
+
+## Port-only additions (no FreeCAD original)
+
+`live_load`, `controls_input`, `extract_rebars`, `slab_rebar_plan`, `optimization`,
+`rename_concrete_sections`, `copy_elements_between_models`, `zip_files`.
+
+## Known regression classes found so far
+
+1. **Silent engineering defaults.** `d.get("key", <number>)` in dialogs — a missing setting must
+   raise, not pick a number. Found in the drift dialog; audit every `.get(` on a seismic key.
+2. **Gradient tables flattened to two colours.** Only `ColumnsPMMAll` and `ShearWallsRatio` used a
+   gradient in the original. `ColumnsPMMModel` lost it; `ShearWallsRatio` was never ported.
+3. **Editable cells dropped.** `ColumnsPMMAll` allowed changing `DesignSect` via a combo delegate
+   that pushed the new section to ETABS. The port is read-only.
+4. **T-file workflow truncated.** `apply_cfactors_to_edb`, `save_analytical_periods`, and the
+   second-system Cd fallback are missing from the drift dialog.

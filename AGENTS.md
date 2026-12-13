@@ -47,3 +47,42 @@ Commands are auto-registered. To add one ([example](src/civiltools/commands/tors
 - Module docstrings describe purpose and original-source porting notes; keep that style.
 - Keep `core/` free of Qt/COM imports so it stays unit-testable headless.
 - Note: the directory tree in [README.md](README.md) is partly aspirational — trust the actual `src/civiltools/` layout above.
+
+## Working rules (porting from the FreeCAD original)
+
+The original FreeCAD addon lives at `C:\Users\ebrahim\AppData\Roaming\FreeCAD\Mod\civilTools`
+and its ETABS library at `C:\Users\ebrahim\AppData\Roaming\FreeCAD\Mod\etabs_api`.
+[`docs/parity.md`](docs/parity.md) is the command-by-command map — read it instead of scanning
+both trees.
+
+Hard rules. A change that breaks one of these is not ready to commit.
+
+1. **One commit = one behaviour change + its test.** Never bundle unrelated ports or fixes.
+   If a change must be large, land it as a series of small commits, each green on its own.
+2. **Read the original before touching a port.** Open the matching file in the FreeCAD addon and
+   name it in the commit message (e.g. `Ported from py_widget/drift.py`). A port that was not
+   compared against the original is a guess.
+3. **Engineering formulas live in `core/`, as pure functions with tests.** Dialogs and commands
+   call them; they never carry the formula inline. `core/` stays free of Qt and COM imports.
+4. **No silent defaults for engineering quantities.** A missing setting is an explicit error with
+   a message naming the fix ("Run Project Settings first"), never `d.get("key", <made-up>)`.
+   A wrong default here is a safety bug, not a UX nit.
+5. **`pytest -q` must pass before every commit.** Run `ruff check` on the files you touched and do
+   not add findings beyond that file's existing count (the repo is not ruff-clean at baseline —
+   around 3.5k findings, mostly in legacy modules). Anything that needs a live ETABS instance
+   cannot be covered by CI — list it under "Manual check:" in the commit body.
+6. **`etabs_api` and `civiltools` never change in the same commit.** They are separate
+   repositories with separate release cycles.
+7. **Prefer deleting a fallback over adding one.** Ported behaviour that the original had is not
+   optional; a fallback invented during the port is.
+8. **Never edit generated or vendored trees** — `dist/`, `build_nuitka.build/`, `resources/`,
+   `*_rc.py`, and the `section/sectionproperties` style ports. Change the source instead.
+
+### Token discipline
+
+- Read [`docs/parity.md`](docs/parity.md) first; it says whether a command is ported, partial, or
+  missing, so you do not need to grep both trees.
+- Never read `dist/`, `build_nuitka.build/`, `resources/`, or `*.rc`/`*_rc.py` — they are large
+  and generated. `permissions.deny` in `.claude/settings.json` blocks them.
+- Read a file in slices (`offset`/`limit`) when you only need one function.
+- Use `/audit-command <name>` for a single-command comparison instead of a whole-project sweep.

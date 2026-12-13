@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./dist/**)",
+      "Read(./build_nuitka.build/**)",
+      "Read(./resources/**)",
+      "Read(./**/*_rc.py)",
+      "Read(./**/resource_rc.py)",
+      "Read(./nuitka-crash-report.xml)"
+    ]
+  }
+}
