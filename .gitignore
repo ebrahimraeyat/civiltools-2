@@ -36,3 +36,6 @@ prompt.md
 # Listofer output
 *_longitudinal_listofer.xlsx
 *_longitudinal_listofer.dxf
+
+# Local scratch probes / verification output (not part of the app)
+_scratch/

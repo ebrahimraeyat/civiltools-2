@@ -92,6 +92,11 @@ class LongitudinalRebarDataV2(LongitudinalRebarData):
 
 
 class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
+    #: Row class built by :meth:`_parse_one`.  A subclass that needs extra
+    #: fields (the column listofer adds the column name and the drawing's own
+    #: column multiplier) replaces this instead of re-implementing the parser.
+    data_class = LongitudinalRebarDataV2
+
     def __init__(
         self,
         doc: Any = None,
@@ -122,6 +127,10 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         self.arrow_tol = float(arrow_tol)
         self.block_index: dict[str, list[dict[str, Any]]] = {}
         self.curve_refs: list[tuple[Any, str, str]] = []
+        #: ``(text, x, y)`` of every Text/MText in ModelSpace.  The column
+        #: listofer reads the ``COLUMN Cn`` titles and the ``(N Columns)``
+        #: multiplier from here; the sheet listofer ignores it.
+        self.text_refs: list[tuple[str, float, float]] = []
         self.all_layers: list[str] = []
         self.leader_layer_of: dict[int, str] = {}   # leader ObjectID -> layer
         self.skipped_no_leader: list[LongitudinalRebarDataV2] = []
@@ -132,6 +141,24 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         self._sheet_refs: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------ scanning
+    @staticmethod
+    def _dispatch(obj: Any) -> Any:
+        """Late-bound view of one COM entity.
+
+        ``win32com`` hands back *typed* wrappers once a generated type-library
+        cache exists (any tool that called ``EnsureDispatch`` creates one).
+        Those wrappers expose only the base ``IAcadEntity`` members, so
+        ``GetAttributes`` and ``InsertionPoint`` are missing and every rebar
+        block would be skipped without a word.  A dynamic wrapper always
+        exposes the members the entity really has.
+        """
+        try:
+            from win32com.client import dynamic
+
+            return dynamic.Dispatch(obj)
+        except Exception:
+            return obj
+
     @staticmethod
     def _normalise_attrs(attrs: dict[str, Any]) -> dict[str, str]:
         """Normalize attribute tags (DES1, des1, DeS1, ...) to uppercase."""
@@ -150,6 +177,7 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         """
         self.block_index = {}
         self.curve_refs = []
+        self.text_refs = []
         self._sheet_refs = []
         # scan_document() runs again on every 'Re-read selection' and once per
         # exported sheet, so the leader cache must not accumulate duplicates.
@@ -158,7 +186,7 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         msp = self.doc.ModelSpace
         for i in range(msp.Count):
             try:
-                obj = msp.Item(i)
+                obj = self._dispatch(msp.Item(i))
                 oname = obj.ObjectName
             except Exception:
                 continue
@@ -212,6 +240,17 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
                     except Exception:
                         pass
                     self.leaders.append(info)
+
+            elif oname in ("AcDbText", "AcDbMText"):
+                try:
+                    raw = obj.TextString
+                    text = (_base.clean_mtext(raw)
+                            if oname == "AcDbMText" else str(raw))
+                    ip = obj.InsertionPoint
+                    self.text_refs.append(
+                        (text, float(ip[0]), float(ip[1])))
+                except Exception:
+                    pass
         try:
             layers = self.doc.Layers
             self.all_layers = sorted(layers.Item(i).Name for i in range(layers.Count))
@@ -229,7 +268,7 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
             return ids, layers
         for i in range(n):
             try:
-                obj = ss.Item(i)
+                obj = self._dispatch(ss.Item(i))
                 oname = obj.ObjectName
                 if oname == "AcDbBlockReference":
                     ids.add(obj.ObjectID)
@@ -303,7 +342,7 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
     ) -> LongitudinalRebarDataV2:
         attrs = e["attrs"]
         ip = e["ip"]
-        rd = LongitudinalRebarDataV2(block_id=e["id"])
+        rd = self.data_class(block_id=e["id"])
         rd.block_name, rd.block_layer = e["name"], e["layer"]
         rd.block_xy = (float(ip[0]), float(ip[1]))
         rd.anchor_point = (ip[0], ip[1], ip[2] if len(ip) > 2 else 0.0)

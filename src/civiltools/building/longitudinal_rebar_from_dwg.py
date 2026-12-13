@@ -276,6 +276,11 @@ class LongitudinalRebarFromDwg:
     # multiples of the text height.
     PROXIMITY_FACTOR: int = 20
 
+    #: Name of the function in :mod:`civiltools.building.listofer_grouping` used
+    #: to merge table rows.  The column listofer overrides it with the POS-based
+    #: grouping; the sheet listofer keeps the specification-based one.
+    group_function_name: str = "group_longitudinal_rebars"
+
     def __init__(
         self,
         doc: Any = None,
@@ -1182,7 +1187,30 @@ class LongitudinalRebarFromDwg:
             print(f"AddArc error: {exc}")
 
     def _draw_cell(self, x: float, y_top: float, width: float, height: float) -> None:
-        """Draw a rectangular table cell as four lines."""
+        """Draw a rectangular table cell.
+
+        One closed polyline instead of four lines: the same picture for far
+        fewer COM round-trips.  A listofer can hold thousands of cells and each
+        COM call costs about a millisecond, so this is the difference between
+        seconds and minutes on a real drawing.
+        """
+        try:
+            flat = (
+                x, y_top,
+                x + width, y_top,
+                x + width, y_top - height,
+                x, y_top - height,
+            )
+            poly = self.doc.ModelSpace.AddLightWeightPolyline(
+                win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, flat)
+            )
+            poly.Closed = True
+            poly.Layer = self.layer
+            return
+        except Exception:
+            pass
+
+        # Fallback: four separate lines, for COM bridges without polylines.
         p1 = (x, y_top, 0.0)
         p2 = (x + width, y_top, 0.0)
         p3 = (x + width, y_top - height, 0.0)
@@ -1297,22 +1325,25 @@ class LongitudinalRebarFromDwg:
             weight_map[dia] = float(row.get('Total Weight (kg)') or 0.0)
         return length_map, weight_map, grand_weight
 
-    @staticmethod
     def _longitudinal_view_rows(
+        self,
         rebars: list[LongitudinalRebarData],
         view_mode: str | None,
     ) -> list[tuple[str, list[LongitudinalRebarData]]]:
-        """Expand *view_mode* into one or two ``(label, rebars)`` table views."""
-        from civiltools.building.listofer_grouping import (
-            DEFAULT_LISTOFER_VIEW_MODE,
-            group_longitudinal_rebars,
-            iter_listofer_views,
-        )
+        """Expand *view_mode* into one or two ``(label, rebars)`` table views.
 
-        return iter_listofer_views(
+        The merge rule comes from :attr:`group_function_name`, so a subclass can
+        group differently (the column listofer groups by POS).
+        """
+        from civiltools.building import listofer_grouping as grouping
+
+        group_fn = getattr(
+            grouping, self.group_function_name, grouping.group_longitudinal_rebars
+        )
+        return grouping.iter_listofer_views(
             rebars,
-            group_longitudinal_rebars,
-            view_mode if view_mode is not None else DEFAULT_LISTOFER_VIEW_MODE,
+            group_fn,
+            view_mode if view_mode is not None else grouping.DEFAULT_LISTOFER_VIEW_MODE,
         )
 
     def _draw_longitudinal_summary(
@@ -1399,6 +1430,8 @@ class LongitudinalRebarFromDwg:
         fixed_col_count: int,
         scale: float,
         title: str | None = None,
+        headers: list[str] | None = None,
+        shape_col: int = 3,
     ) -> tuple[float, int]:
         """Draw one longitudinal table in AutoCAD; return (bottom Y, row count)."""
         y = y0
@@ -1408,7 +1441,8 @@ class LongitudinalRebarFromDwg:
             )
             y -= cell_h
 
-        headers, _ = self._longitudinal_table_headers(dias)
+        if headers is None:
+            headers = self._longitudinal_table_headers(dias)[0]
         x = x0
         for w, htxt in zip(scaled_col_widths, headers):
             self._draw_cell(x, y, w, cell_h)
@@ -1424,13 +1458,15 @@ class LongitudinalRebarFromDwg:
             x = x0
             for col_idx, (w, value) in enumerate(zip(scaled_col_widths, values)):
                 self._draw_cell(x, y, w, cell_h)
-                if col_idx == 3:
+                if col_idx == shape_col:
                     self._draw_shape_in_cell(rd, x, y, w, cell_h, text_h, scale)
                 else:
                     self._add_text_center(value, x + w * 0.5, y - cell_h * 0.5, text_h)
                 x += w
             row_count += 1
             y -= cell_h
+            if row_count % 100 == 0:
+                print(f"  [listofer] {row_count}/{len(rebars)} row(s) drawn ...")
 
         y = self._draw_longitudinal_summary(
             dias, x0, y, scaled_col_widths, cell_h, text_h, fixed_col_count,
@@ -1582,8 +1618,15 @@ class LongitudinalRebarFromDwg:
         fixed_col_count: int,
         scale: float,
         title: str | None = None,
+        headers: list[str] | None = None,
+        shape_col: int = 3,
     ) -> float:
-        """Draw one longitudinal table in DXF; return bottom Y."""
+        """Draw one longitudinal table in DXF; return bottom Y.
+
+        *headers* overrides the header row (the column listofer adds a
+        ``Column`` cell) and *shape_col* says which cell holds the shape
+        picture, so the shape column does not have to be the fourth one.
+        """
         y = y0
         if title:
             self._add_text_center_dxf(
@@ -1591,7 +1634,8 @@ class LongitudinalRebarFromDwg:
             )
             y -= cell_h
 
-        headers, _ = self._longitudinal_table_headers(dias)
+        if headers is None:
+            headers = self._longitudinal_table_headers(dias)[0]
         x = x0
         for width, header in zip(scaled_col_widths, headers):
             self._draw_cell_dxf(msp, x, y, width, cell_h)
@@ -1604,7 +1648,7 @@ class LongitudinalRebarFromDwg:
             x = x0
             for col_idx, (width, value) in enumerate(zip(scaled_col_widths, values)):
                 self._draw_cell_dxf(msp, x, y, width, cell_h)
-                if col_idx == 3:
+                if col_idx == shape_col:
                     self._insert_shape_block_dxf(msp, rd, x, y, width, cell_h, scale)
                 else:
                     self._add_text_center_dxf(

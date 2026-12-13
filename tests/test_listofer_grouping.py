@@ -7,10 +7,13 @@ import pytest
 from civiltools.building.extract_stirrups_from_dwg import BeamDimensions, StirrupZone
 from civiltools.building.listofer_grouping import (
     DEFAULT_LISTOFER_VIEW_MODE,
+    group_column_rebars,
     group_longitudinal_rebars,
+    group_longitudinal_rebars_by_pos,
     group_stirrup_zones,
     iter_listofer_views,
     longitudinal_group_key,
+    longitudinal_pos_group_key,
     normalize_listofer_view_mode,
     stirrup_group_key,
 )
@@ -159,3 +162,132 @@ class TestStirrupGrouping:
             self._zone(beam=BeamDimensions(60, 80), count=5, pos=2),
         ]
         assert len(group_stirrup_zones(rows)) == 2
+
+
+class TestPosGrouping:
+    """The column listofer groups by POS only."""
+
+    def _bar(self, **kwargs) -> LongitudinalRebarData:
+        defaults = dict(
+            count=2,
+            diameter=25,
+            length=1640.0,
+            shape_type="U",
+            bend_length=39.0,
+            pos="1",
+        )
+        defaults.update(kwargs)
+        return LongitudinalRebarData(**defaults)
+
+    def test_key_is_the_pos_string(self):
+        assert longitudinal_pos_group_key(self._bar(pos="7")) == ("7",)
+
+    def test_same_pos_is_merged_and_counted(self):
+        rows = [
+            self._bar(count=3, pos="1"),
+            self._bar(count=2, pos="1"),
+            self._bar(count=1, pos="2", diameter=16, length=400.0),
+        ]
+
+        grouped = group_longitudinal_rebars_by_pos(rows)
+
+        assert [row.pos for row in grouped] == ["1", "2"]
+        assert grouped[0].count == 5
+        assert grouped[1].count == 1
+
+    def test_different_pos_never_merges(self):
+        grouped = group_longitudinal_rebars_by_pos(
+            [self._bar(pos="1"), self._bar(pos="2")]
+        )
+
+        assert len(grouped) == 2
+
+    def test_spec_is_checked_inside_a_pos(self):
+        rows = [
+            self._bar(pos="1", diameter=25, length=1000.0),
+            self._bar(pos="1", diameter=16, length=400.0),
+        ]
+
+        grouped = group_longitudinal_rebars_by_pos(rows)
+
+        assert len(grouped) == 2, "different specs inside one POS must stay apart"
+        assert all(row.pos == "1" for row in grouped)
+
+    def test_conflict_names_the_pos_and_the_specs(self):
+        rows = [
+            self._bar(pos="1", diameter=25, length=1000.0),
+            self._bar(pos="1", diameter=16, length=400.0),
+        ]
+
+        grouped = group_longitudinal_rebars_by_pos(rows)
+        messages = [message for row in grouped for message in row.warnings]
+
+        assert any("POS 1" in message for message in messages), messages
+        assert any("bars disagree" in message for message in messages), messages
+        assert any("T25" in message and "T16" in message for message in messages), messages
+
+    def test_bars_without_pos_fall_back_to_spec_grouping(self):
+        rows = [self._bar(pos="", count=3), self._bar(pos="", count=2)]
+
+        grouped = group_longitudinal_rebars_by_pos(rows)
+
+        assert len(grouped) == 1
+        assert grouped[0].count == 5
+
+
+class TestColumnGrouping:
+    """``group_column_rebars``: the column listofer's merge rule."""
+
+    @staticmethod
+    def _bar(*, column="C1", pos="4", kind="longitudinal", des1="16T20",
+             diameter=20, length=400.0, count=32):
+        row = LongitudinalRebarData(
+            count=count, diameter=diameter, length=length, pos=pos, des1=des1)
+        row.shape_type = "I"
+        row.column = column
+        row.kind = kind
+        return row
+
+    def test_same_bar_at_two_levels_is_summed(self):
+        rows = [self._bar(count=32), self._bar(count=32)]
+
+        grouped = group_column_rebars(rows)
+
+        assert len(grouped) == 1
+        assert grouped[0].count == 64
+
+    def test_different_columns_stay_apart(self):
+        rows = [self._bar(column="C1", count=32), self._bar(column="C2", count=16)]
+
+        grouped = group_column_rebars(rows)
+
+        assert len(grouped) == 2
+        assert {row.column for row in grouped} == {"C1", "C2"}
+
+    def test_different_pos_stay_apart(self):
+        rows = [self._bar(pos="4"), self._bar(pos="9")]
+
+        grouped = group_column_rebars(rows)
+
+        assert len(grouped) == 2
+
+    def test_two_tie_spacings_are_not_merged(self):
+        rows = [
+            self._bar(kind="stirrup", des1="T12@10", diameter=12, length=90.0, count=40),
+            self._bar(kind="stirrup", des1="T12@12", diameter=12, length=90.0, count=60),
+        ]
+
+        grouped = group_column_rebars(rows)
+
+        assert len(grouped) == 2, "T12@10 and T12@12 cut the same but are different ties"
+        assert {row.des1 for row in grouped} == {"T12@10", "T12@12"}
+
+    def test_stirrup_and_bar_with_the_same_length_stay_apart(self):
+        rows = [
+            self._bar(kind="longitudinal", des1="2T12", diameter=12, length=300.0, count=2),
+            self._bar(kind="stirrup", des1="T12@12", diameter=12, length=300.0, count=30),
+        ]
+
+        grouped = group_column_rebars(rows)
+
+        assert len(grouped) == 2
