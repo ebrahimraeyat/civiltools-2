@@ -6,6 +6,11 @@ Ported from civilTools/py_widget/drift.py.  The .ui has:
 - Tab 1: Dynamic Load Cases (x/y dynamic drift lists, scale factors, angular)
 - create_t_file_box, structure type, show_separate checkbox
 - Run button
+
+The allowable drift is ``0.025 / Cd`` for buildings of five stories or fewer
+and ``0.02 / Cd`` above that.  The story count and Cd come from the project
+settings; when a value is missing this dialog refuses to run rather than
+picking a number, because a wrong limit silently passes an unsafe building.
 """
 
 from __future__ import annotations
@@ -13,16 +18,65 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
-from PySide6.QtCore import Qt, QFile
+from PySide6.QtCore import QFile, Qt
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QMessageBox
+from PySide6.QtWidgets import QDialog, QMessageBox, QVBoxLayout
 
-from civiltools.etabs.config import get_settings_from_etabs
 from civiltools.commands.base import CommandResult
+from civiltools.core.seismic import allowable_drift, drift_limit
+from civiltools.etabs import config
+from civiltools.etabs.config import get_settings_from_etabs
 from civiltools.gui.busy_dialog import BusyDialog
 from civiltools.gui.helpers import set_dialog_icon
 
 _UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+
+
+class DriftInputError(RuntimeError):
+    """A required drift input is missing from the project settings."""
+
+
+def resolve_story_count(d: dict, etabs=None) -> int:
+    """Return the number of stories above the base.
+
+    Reads ``no_of_story_x`` from the project settings.  If that key is absent
+    (the model was never configured), falls back to counting stories in the
+    model itself.  Raises rather than defaulting: the story count decides
+    whether the limit is 0.025 or 0.02.
+    """
+    value = d.get("no_of_story_x")
+    if value:
+        return int(value)
+    if etabs is not None:
+        try:
+            nx, _ny = etabs.story.get_no_of_stories()
+            if nx and int(nx) > 0:
+                return int(nx)
+        except Exception:  # noqa: BLE001 — any COM failure means "cannot tell"
+            pass
+    raise DriftInputError(
+        "Number of stories is not set in the project settings, so the allowable "
+        "story drift cannot be chosen (0.025 for five stories or fewer, 0.02 above).\n\n"
+        "Run Project Settings and save, then run the drift check again."
+    )
+
+
+def resolve_cd(d: dict, key: str, label: str) -> float:
+    """Return the deflection amplification factor *key* from the settings."""
+    value = d.get(key)
+    if value in (None, ""):
+        raise DriftInputError(
+            f"{label} is not set in the project settings.\n\n"
+            "Run Project Settings and save, then run the drift check again."
+        )
+    try:
+        cd = float(value)
+    except (TypeError, ValueError) as exc:
+        raise DriftInputError(f"{label} must be a number, got {value!r}.") from exc
+    if cd <= 0:
+        raise DriftInputError(f"{label} must be positive, got {cd}.")
+    return cd
+
 
 
 class DriftDialog(QDialog):
@@ -133,10 +187,17 @@ class DriftDialog(QDialog):
         d = get_settings_from_etabs(self._etabs)
         tab = self.ui.tab_widget.currentIndex()
 
-        # Get parameters from config
-        no_of_stories = d.get("no_of_story_x", 1)
-        cdx = d.get("cdx", 1.0)
-        cdy = d.get("cdy", 1.0)
+        # ── Required inputs ─────────────────────────────────────────
+        # No silent defaults here: the story count picks the 0.025/0.02 limit,
+        # and Cd divides it. A guessed value can pass an unsafe building.
+        try:
+            no_of_stories = resolve_story_count(d, self._etabs)
+            cdx = resolve_cd(d, "cdx", "Cd (X direction)")
+            cdy = resolve_cd(d, "cdy", "Cd (Y direction)")
+        except DriftInputError as exc:
+            QMessageBox.warning(self, "Project Settings Required", str(exc))
+            return
+
         two_system = d.get("activate_second_system", False)
 
         structure_type = "concrete"
@@ -145,17 +206,15 @@ class DriftDialog(QDialog):
 
         create_t_file = self.ui.create_t_file_box.isChecked()
 
-        # Handle two system cd overrides
-        if two_system and not create_t_file:
-            rux = d.get("Rux", None)
-            if rux:
-                ruy = d.get("Ruy", None)
-                rux1 = d.get("Rux1", None)
-                ruy1 = d.get("Ruy1", None)
-                if rux1 and rux1 >= rux:
-                    cdx = d.get("cdx1", cdx)
-                if ruy1 and ruy1 >= ruy:
-                    cdy = d.get("cdy1", cdy)
+        # Building model for the Cd overrides — pure settings math, no analysis.
+        building = None
+        if two_system:
+            try:
+                building = config.current_building_from_etabs(self._etabs)
+            except Exception:  # noqa: BLE001 — incomplete settings; overrides are skipped
+                building = None
+
+        cdx, cdy = self._apply_two_system_cd(d, cdx, cdy, two_system, building, create_t_file)
 
         # Collect loadcases
         x_loadcases, y_loadcases, loadcases = self._get_load_cases(tab)
@@ -170,17 +229,23 @@ class DriftDialog(QDialog):
         try:
             with BusyDialog(
                 "Automatic Drift Check",
-                status_text="ETABS is preparing the model, running the drift analysis, and reading story drifts…",
+                status_text=(
+                    "ETABS is preparing the model, running the drift analysis, "
+                    "and reading story drifts…"
+                ),
                 parent=self,
                 disable_widgets=[self.ui],
             ) as dlg:
                 def _do_analysis():
                     main_file = None
+                    tx = ty = None
                     if create_t_file:
                         self._etabs.unlock_model()
-                        _tx, _ty, main_file = self._etabs.get_drift_periods(
+                        tx, ty, main_file = self._etabs.get_drift_periods(
                             structure_type=structure_type
                         )
+                        config.save_analytical_periods(self._etabs, tx, ty)
+                        self._apply_cfactors(building, d)
                     if tab == 1 and create_t_file:
                         x_specs, y_specs, _ = self._get_load_cases(tab=1)
                         ex_name = d.get("ex_drift_combobox", "")
@@ -200,6 +265,8 @@ class DriftDialog(QDialog):
                     if create_t_file and structure_type == "steel" and main_file:
                         try:
                             self._etabs.SapModel.File.OpenFile(str(main_file))
+                            config.save_analytical_periods(self._etabs, tx, ty)
+                            self._apply_cfactors(building, d)
                         except Exception:
                             pass
                     return _ret
@@ -217,9 +284,11 @@ class DriftDialog(QDialog):
             return
 
         df = pd.DataFrame(ret[0], columns=ret[1])
+        df = self.recompute_allowable_drift(df, no_of_stories, cdx, cdy)
 
         analysis_type = "Dynamic" if tab == 1 else "Static"
         show_separate = self.ui.show_separate_checkbox.isChecked()
+        summary = self.build_summary(df, no_of_stories, cdx, cdy)
 
         if show_separate:
             # Show X direction
@@ -229,18 +298,21 @@ class DriftDialog(QDialog):
                 title=f"{analysis_type} Drift X-Dir",
                 ok=True,
                 dataframe=df_x,
+                summary=summary,
             )
             # Store Y for a second tab (caller handles)
             self._result_y = CommandResult(
                 title=f"{analysis_type} Drift Y-Dir",
                 ok=True,
                 dataframe=df.loc[df["OutputCase"].isin(y_loadcases)],
+                summary=summary,
             )
         else:
             self._result = CommandResult(
                 title=f"{analysis_type} Drift",
                 ok=True,
                 dataframe=df,
+                summary=summary,
             )
             self._result_y = None
 
@@ -250,6 +322,95 @@ class DriftDialog(QDialog):
             "cdy": cdy,
         }
         self.accept()
+
+    # ── helpers ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def build_summary(df: pd.DataFrame, no_story: int, cdx: float, cdy: float) -> str:
+        """One line naming the story count, Cd, and the resulting limits.
+
+        Showing the basis makes a wrong project setting obvious instead of
+        leaving it to look like a plausible number.
+        """
+        limit = drift_limit(no_story)
+        over = 0
+        if {"Max Drift", "Allowable Drift"} <= set(df.columns):
+            max_drift = pd.to_numeric(df["Max Drift"], errors="coerce")
+            allowable = pd.to_numeric(df["Allowable Drift"], errors="coerce")
+            over = int((max_drift > allowable).sum())
+        verdict = "ALL DRIFTS OK" if over == 0 else f"DRIFT EXCEEDS LIMIT in {over} row(s)"
+        return (
+            f"Stories={no_story} → limit {limit:.3f} | "
+            f"Cdx={cdx:g} → {allowable_drift(no_story, cdx):.4f}, "
+            f"Cdy={cdy:g} → {allowable_drift(no_story, cdy):.4f}  →  {verdict}"
+        )
+
+    @staticmethod
+    def _apply_two_system_cd(d, cdx, cdy, two_system, building, create_t_file):
+        """Pick the governing Cd for a two-system building.
+
+        Mirrors py_widget/drift.py: with the T file rebuilt the Cd comes from the
+        building (the larger Ru governs); without it the settings' Rux/Rux1 pair
+        decides first, falling back to the building.
+        """
+        if not two_system:
+            return cdx, cdy
+        if create_t_file:
+            if building is not None:
+                if building.building2.x_system.Ru >= building.x_system.Ru:
+                    cdx = building.building2.x_system.cd
+                if building.building2.y_system.Ru >= building.y_system.Ru:
+                    cdy = building.building2.y_system.cd
+            return cdx, cdy
+
+        rux = d.get("Rux")
+        rux1 = d.get("Rux1")
+        ruy = d.get("Ruy")
+        ruy1 = d.get("Ruy1")
+        if rux:
+            if rux1 is not None and rux1 >= rux:
+                cdx = resolve_cd(d, "cdx1", "Cd (X, second system)")
+            if ruy1 is not None and ruy1 >= ruy:
+                cdy = resolve_cd(d, "cdy1", "Cd (Y, second system)")
+        elif building is not None:
+            if building.building2.x_system.Ru >= building.x_system.Ru:
+                cdx = building.building2.x_system.cd
+            if building.building2.y_system.Ru >= building.y_system.Ru:
+                cdy = building.building2.y_system.cd
+        return cdx, cdy
+
+    def _apply_cfactors(self, building, d):
+        """Write the C/k factors computed from the analytical period into the model."""
+        if building is None:
+            return
+        data = config.get_data_for_apply_earthquakes_drift(building, etabs=self._etabs, d=d)
+        if not data:
+            return
+        self._etabs.apply_cfactors_to_edb(data, d=d)
+
+    @staticmethod
+    def recompute_allowable_drift(df: pd.DataFrame, no_story: int, cdx: float, cdy: float):
+        """Rewrite the Allowable Drift column from the settings actually used.
+
+        ``etabs_api.get_drifts`` computes the same column with the same rule, but
+        it is installed from GitHub; a stale copy there would keep the old number
+        without any sign. Recomputing here keeps this dialog authoritative.
+        """
+        if "Allowable Drift" not in df.columns:
+            return df
+        item_col = "Item" if "Item" in df.columns else None
+        values = []
+        for _, row in df.iterrows():
+            direction = ""
+            if item_col is not None:
+                direction = str(row[item_col]).strip().upper()
+            elif "OutputCase" in df.columns:
+                direction = str(row["OutputCase"]).strip().upper()
+            cd = cdy if direction.endswith("Y") else cdx
+            values.append(f"{allowable_drift(no_story, cd):.4f}")
+        df = df.copy()
+        df["Allowable Drift"] = values
+        return df
 
     def _get_load_cases(self, tab: int):
         """Get selected load cases from the active tab."""
