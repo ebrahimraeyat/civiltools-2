@@ -15,7 +15,7 @@ Last full comparison: 2026-12-14.
 
 | Original command | Original source | Port | Status | Notes |
 |---|---|---|---|---|
-| `civil_automatic_drift` | `py_widget/drift.py` | `commands/drift.py` + `gui/dialogs/drift_dialog.py` | ⚠️ | Allowable drift falls back to `no_of_story=1` when settings are missing → always `0.025/Cd`. T-file path lost `apply_cfactors_to_edb` / `save_analytical_periods` / 2nd-system Cd fallback. |
+| `civil_automatic_drift` | `py_widget/drift.py` | `commands/drift.py` + `gui/dialogs/drift_dialog.py` | ✅ | Fixed in `3671d03`: inputs read strictly, Allowable Drift recomputed from `core/seismic.py`, T-file workflow and 2nd-system Cd fallback restored. |
 | `civil_show_torsion` | `py_widget/torsion.py` | `commands/torsion.py` | ✅ | `TorsionModel` colours ≤1.2 / 1.2–1.4 / >1.4. |
 | `civil_get_weakness` | `py_widget/get_weakness.py` | `commands/weakness.py` | ✅ | |
 | `civil_get_weakness_torsion` | `py_widget/control/get_weakness_torsion.py` | `commands/weakness.py` | ⚠️ | Torsion-weakness variant merged into the generic weakness dialog; verify the torsion output columns still appear. |
@@ -35,7 +35,7 @@ Last full comparison: 2026-12-14.
 | `civilTools_check_deflection_of_slab` | `py_widget/control/control_deflection_of_slab.py` | — | ❌ | |
 | `civilTools_checklist_pdf_control` | `gui_civiltools/control/gui_checklist_pdf_control.py` | — | ❌ | |
 | `civilTools_diaphragm_applied_forces` | `py_widget/control/diaphragm_applied_forces.py` | `commands/diaphragm_forces.py` | ✅ | |
-| `civilTools_run_and_design_concrete_frame` | `gui_civiltools/tools/gui_run_design.py` | `commands/design_columns.py` | ⚠️ | Original `ColumnsPMMAll` used a 5-colour gradient **and** an editable `DesignSect` combo. Port is 2-colour, read-only. |
+| `civilTools_run_and_design_concrete_frame` | `gui_civiltools/tools/gui_run_design.py` | `commands/design_columns.py` | ✅ | Gradient restored in `e33fb8a`, editable section combo in `6e4c4cd`. |
 | `civiltools_100_30` | `py_widget/control/columns_100_30.py` | `commands/columns_100_30.py` | ✅ | |
 | `civil_create_period_file` | `gui_create_period_file.py` | `commands/create_period_file.py` | ✅ | |
 
@@ -106,13 +106,22 @@ Last full comparison: 2026-12-14.
 `live_load`, `controls_input`, `extract_rebars`, `slab_rebar_plan`, `optimization`,
 `rename_concrete_sections`, `copy_elements_between_models`, `zip_files`.
 
-## Known regression classes found so far
+## Known regression classes
 
 1. **Silent engineering defaults.** `d.get("key", <number>)` in dialogs — a missing setting must
-   raise, not pick a number. Found in the drift dialog; audit every `.get(` on a seismic key.
+   raise, not pick a number. Found in the drift dialog (**fixed** in `3671d03`); audit every
+   `.get(` on a seismic key in the remaining dialogs.
 2. **Gradient tables flattened to two colours.** Only `ColumnsPMMAll` and `ShearWallsRatio` used a
-   gradient in the original. `ColumnsPMMModel` lost it; `ShearWallsRatio` was never ported.
+   gradient in the original. `ColumnsPMMModel` is **fixed** (`e33fb8a`); `ShearWallsRatio` was
+   never ported and comes with `civilTools_design_shear_walls`.
 3. **Editable cells dropped.** `ColumnsPMMAll` allowed changing `DesignSect` via a combo delegate
-   that pushed the new section to ETABS. The port is read-only.
+   that pushed the new section to ETABS. **Fixed** in `6e4c4cd`.
 4. **T-file workflow truncated.** `apply_cfactors_to_edb`, `save_analytical_periods`, and the
-   second-system Cd fallback are missing from the drift dialog.
+   second-system Cd fallback were missing from the drift dialog. **Fixed** in `3671d03`.
+
+## Test bootstrap gotcha
+
+`pip` installed `civiltools` into site-packages as a plain **copy**, not editable. Before
+`conftest.py` was added, `pytest` imported that copy and validated code that was not in this
+checkout (271 files differed). Never trust a passing test run to reflect the working tree unless
+`conftest.py` is present.
