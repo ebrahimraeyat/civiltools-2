@@ -43,6 +43,7 @@ from civiltools.building.rebar_block_parsing import (
     parse_shape,
     path_length,
     shape_bends,
+    shape_layout,
     shape_type_from_code,
     split_warnings,
 )
@@ -392,6 +393,10 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         rd.bend_length = bends[0] if bends else 0.0
         if code not in KNOWN_BEND_SHAPES:
             rd.warnings.append(f"shape {code}: generic L1/L2.. mapping, check the drawing")
+        else:
+            # A leg that does not fit inside L is a real contradiction.
+            _layout, layout_warns = shape_layout(code, bends, rd.length or 0.0)
+            rd.error_warnings.extend(layout_warns)
         # ---- leader first: its arrow tip is the true rebar location --------
         if leader is not None:
             leader_index, dist, tail, arrow = leader
@@ -568,29 +573,15 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         return red, len(rows) - red
 
     # ------------------------------------------------- shape block handling
-    @staticmethod
-    def _shape_block_name(rd: LongitudinalRebarData) -> str:
-        st = rd.shape_type
-        return "T" + st if st in ("I", "L", "U") else st
-
     def _ensure_shape_blocks(self, names: set[str]) -> None:
         """Make sure shape blocks exist in the drawing."""
 
-        blocks = self._com_retry(lambda: self.doc.Blocks)
-
-        self._doc_blocks = {}
-
-        count = self._com_retry(lambda: blocks.Count)
-
-        for i in range(count):
-            blk = self._com_retry(lambda i=i: blocks.Item(i))
-            nm = self._com_retry(lambda blk=blk: blk.Name)
-
-            self._doc_blocks[nm.lower()] = nm
+        self._block_name_cache = None
+        self._drawing_block_names()
 
         missing = [
             n for n in names
-            if n.lower() not in self._doc_blocks
+            if n.lower() not in (self._block_name_cache or {})
         ]
 
         if not missing or not self.template_path or not self.template_path.exists():
@@ -628,78 +619,16 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
                 except Exception:
                     continue
 
-            self._doc_blocks[real.lower()] = real
+            self._block_name_cache[real.lower()] = real
+            self._block_name_cache.setdefault(n.lower(), real)
+
     def prepare_shapes(self) -> None:
         names = {"TI", "TL", "TU"} | {self._shape_block_name(r) for r in self.rebars}
         self._ensure_shape_blocks(names)
         for rd in self.rebars:
-            if self._shape_block_name(rd).lower() not in self._doc_blocks:
+            if self._resolve_block_name(self._shape_block_name(rd)) is None:
                 rd.warnings.append(
                     f"shape block {self._shape_block_name(rd)} not found; TI drawn instead")
-
-    def _load_shape_block_metrics(self) -> dict[str, tuple[float, float, float, float]]:
-        """Template metrics for every shape block (keys are lower-case)."""
-        metrics: dict[str, tuple[float, float, float, float]] = {}
-        if not self.template_path or not self.template_path.exists():
-            return metrics
-        try:
-            ezdxf = self._get_ezdxf()
-            readfile = getattr(ezdxf, "readfile", None)
-            if readfile is None:
-                from ezdxf import filemanagement
-                readfile = filemanagement.readfile
-            template = readfile(str(self.template_path))
-        except Exception:
-            return metrics
-        for blk in template.blocks:
-            pts: list[tuple[float, float]] = []
-            for ent in blk:
-                pts.extend(self._collect_entity_points(ent))
-            if not pts:
-                continue
-            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-            w, h = max(xs) - min(xs), max(ys) - min(ys)
-            if w > 0 and h > 0:
-                metrics[blk.name.lower()] = (w, h, (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
-        return metrics
-
-    def _shape_block_metrics_for(self, block_name: str):
-        if self._shape_block_metrics is None:
-            self._shape_block_metrics = self._load_shape_block_metrics()
-        return self._shape_block_metrics.get(block_name.lower())
-
-    @staticmethod
-    def _shape_attr_values(rd: LongitudinalRebarData) -> dict[str, str]:
-        total = float(rd.length or 0.0)
-        bends = list(getattr(rd, "shape_params", None) or [])
-        if not bends and rd.bend_length:       # objects created by the grouping step
-            bends = [rd.bend_length] * (1 if rd.shape_type == "L" else 2)
-        if rd.shape_type == "I" or not bends:
-            return {"L1": str(int(round(max(total, 0.0))))}
-        vals = {"L1": str(int(round(max(total - sum(bends), 0.0))))}
-        for i, b in enumerate(bends):
-            vals[f"L{i + 2}"] = str(int(round(b)))
-        if len(bends) == 1:
-            vals["L3"] = vals["L2"]
-        return vals
-
-    def _insert_template_shape_block(self, rd, x, y_top, width, height, scale=1.0) -> bool:
-        bname = (self._doc_blocks.get(self._shape_block_name(rd).lower())
-                 or self._doc_blocks.get("ti"))
-        if not bname:
-            return False
-        ins_x, ins_y, bs = self._shape_placement_for_cell(bname, x, y_top, width, height)
-        try:
-            bref = self.doc.ModelSpace.InsertBlock(
-                _base._spoint3(ins_x, ins_y, 0.0), bname, bs, bs, bs, 0.0)
-            try:
-                bref.Layer = self.layer
-            except Exception:
-                pass
-            self._set_block_attributes(bref, self._shape_attr_values(rd))
-            return True
-        except Exception:
-            return False
 
     # -------------------------------------------------- table value tweaks
     @staticmethod

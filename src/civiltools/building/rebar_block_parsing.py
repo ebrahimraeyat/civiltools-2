@@ -17,9 +17,9 @@ RE_SHAPE_CODE = re.compile(r'^\s*(\d*[A-Za-z]+)(.*)$')
 RE_NUM = re.compile(r'\d+(?:\.\d+)?')
 
 STANDARD_SHAPES = ("TI", "TL", "TU")
-# Codes whose "L1 = total - bends, L2.. = bends" mapping is known from the
-# template pictures (TI, TL, TU, TS, TC).  Others are drawn best-effort.
-KNOWN_BEND_SHAPES = ("TI", "TL", "TU", "TS", "TC")
+# Codes whose L1..Ln mapping is known from the template pictures and the
+# drawing's own shape legend.  Others are drawn best-effort.
+KNOWN_BEND_SHAPES = ("TI", "TL", "TU", "TS", "TC", "TO", "TGM")
 
 
 def fmt_num(v: float) -> str:
@@ -72,6 +72,112 @@ def shape_bends(code: str, params: list[float]) -> list[float]:
     if code == "TS":
         return params[:2]
     return list(params)
+
+
+def shape_code_of(rd) -> str:
+    """Shape code of a rebar row (``"TO"``), falling back to ``shape_type``."""
+    code = str(getattr(rd, "shape_code", "") or "").strip()
+    if code:
+        return code.upper()
+    st = str(getattr(rd, "shape_type", "") or "").strip().upper()
+    return {"I": "TI", "L": "TL", "U": "TU"}.get(st, st or "TI")
+
+
+def shape_block_name(code: str) -> str:
+    """Name of the drawing block that pictures *code* (``"TI"``, ``"TO"``...)."""
+    code = (code or "TI").strip().upper()
+    return {"I": "TI", "L": "TL", "U": "TU"}.get(code, code)
+
+
+def shape_layout(
+    code: str,
+    params: list[float] | None,
+    total: float,
+) -> tuple[dict[str, float], list[str]]:
+    """Map a shape code to the ``L1..Ln`` attribute values of its block.
+
+    The convention is the one used by the drawing's own shape legend, where
+    ``L`` (the total length) is always the sum of every leg:
+
+    ``TI``  ``[L]``
+    ``TL``  ``[L-a, a]``
+    ``TU``  ``[L-a-b, a, b]``      (both legs on the same side)
+    ``TS``  ``[L-a-b, a, b]``      (legs on opposite sides)
+    ``TC``  ``[L-2h, h]``          (closed tie, one leg)
+    ``TO``  ``[a, b, (L-2(a+b))/2]``  (closed tie, 135-degree hooks)
+    ``TGM`` ``[a, b, c, L-2(a+b+c)]``
+
+    Returns the values in tag order plus any contradiction found (a leg that
+    would come out negative, clamped to zero).
+    """
+    code = (code or "TI").strip().upper()
+    total = float(total or 0.0)
+    nums = [float(p) for p in (params or [])]
+    warnings: list[str] = []
+
+    def leg(name: str, value: float) -> float:
+        if value < -1e-9:
+            if total > 0.0:
+                warnings.append(
+                    f"shape {code}: {name} would be {fmt_num(value)} cm "
+                    f"(L={fmt_num(total)}); clamped to 0"
+                )
+            return 0.0
+        return value
+
+    if code == "TI" or not nums:
+        return {"L1": max(total, 0.0)}, warnings
+
+    if code == "TL":
+        a = nums[0]
+        return {"L1": leg("L1", total - a), "L2": leg("L2", a)}, warnings
+
+    if code in ("TU", "TS"):
+        a, b = (nums[0], nums[1]) if len(nums) >= 2 else (nums[0], nums[0])
+        return {
+            "L1": leg("L1", total - a - b),
+            "L2": leg("L2", a),
+            "L3": leg("L3", b),
+        }, warnings
+
+    if code == "TC":
+        h = nums[0]
+        return {"L1": leg("L1", total - 2.0 * h), "L2": leg("L2", h)}, warnings
+
+    if code == "TO":
+        a, b = (nums[0], nums[1]) if len(nums) >= 2 else (nums[0], nums[0])
+        return {
+            "L1": leg("L1", a),
+            "L2": leg("L2", b),
+            "L3": leg("L3", (total - 2.0 * (a + b)) / 2.0),
+        }, warnings
+
+    if code == "TGM" and len(nums) >= 3:
+        a, b, c = nums[0], nums[1], nums[2]
+        return {
+            "L1": leg("L1", a),
+            "L2": leg("L2", b),
+            "L3": leg("L3", c),
+            "L4": leg("L4", total - 2.0 * (a + b + c)),
+        }, warnings
+
+    # Unknown code: the straight part carries the rest of the length.
+    values = {"L1": leg("L1", total - sum(nums))}
+    for i, v in enumerate(nums):
+        values[f"L{i + 2}"] = leg(f"L{i + 2}", v)
+    if len(nums) == 1:
+        values["L3"] = values["L2"]
+    return values, warnings
+
+
+def shape_attr_values(
+    code: str,
+    params: list[float] | None,
+    total: float,
+) -> dict[str, str]:
+    """``shape_layout`` formatted for AutoCAD / ezdxf attribute values."""
+    layout, _warnings = shape_layout(code, params, total)
+    return {tag: fmt_num(value) for tag, value in layout.items()}
 
 
 def shape_type_from_code(code: str) -> str:

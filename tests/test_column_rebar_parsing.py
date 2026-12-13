@@ -82,6 +82,16 @@ def test_annotation_kind_splits_stirrups_from_bars():
     assert annotation_kind("") == LONGITUDINAL
 
 
+def test_annotation_kind_reads_the_tie_shape_without_a_spacing():
+    # The drawing writes a tie as "3T10 TC10 L=700" - no '@' at all.
+    assert annotation_kind("3T10", "TC10") == STIRRUP
+    assert annotation_kind("T8", "TO400,600") == STIRRUP
+    assert annotation_kind("T8", "tc150") == STIRRUP
+    # An open / zigzag shape is a bent bar, not a tie.
+    assert annotation_kind("T22", "TGM,100,200,300") == LONGITUDINAL
+    assert annotation_kind("T20", "TS300,400") == LONGITUDINAL
+
+
 def test_spacing_of_reads_the_at_value():
     assert spacing_of("T12@12") == "12"
     assert spacing_of("T12@10") == "10"

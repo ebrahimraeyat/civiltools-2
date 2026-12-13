@@ -30,7 +30,11 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from civiltools.building.rebar_block_parsing import nearest_on_path, path_length
+from civiltools.building.rebar_block_parsing import (
+    nearest_on_path,
+    parse_shape,
+    path_length,
+)
 
 # --------------------------------------------------------------- patterns
 # "%%UCOLUMN C1" / "COLUMN_C1".  The separator is mandatory so that the plural
@@ -53,6 +57,8 @@ DEDUPE_TOL = 0.5
 
 LONGITUDINAL = "longitudinal"
 STIRRUP = "stirrup"
+#: Closed-tie shape codes: always a stirrup, even without an ``@`` spacing.
+STIRRUP_SHAPES = ("TC", "TO")
 
 
 # ------------------------------------------------------------------ texts
@@ -148,9 +154,16 @@ def assign_column(
 
 
 # ----------------------------------------------------------- annotations
-def annotation_kind(des1: str | None) -> str:
-    """``STIRRUP`` for ``T12@12``, ``LONGITUDINAL`` for ``16T20``."""
-    return STIRRUP if "@" in str(des1 or "") else LONGITUDINAL
+def annotation_kind(des1: str | None, des3: str | None = None) -> str:
+    """``STIRRUP`` for ``T12@12`` / a closed-tie shape, else ``LONGITUDINAL``.
+
+    A tie can be written without a spacing (``3T10 TC10 L=700``), so the shape
+    code in ``DES3`` decides when ``DES1`` has no ``@``.
+    """
+    if "@" in str(des1 or ""):
+        return STIRRUP
+    code, _params = parse_shape(des3)
+    return STIRRUP if code in STIRRUP_SHAPES else LONGITUDINAL
 
 
 def spacing_of(des1: str | None) -> str:

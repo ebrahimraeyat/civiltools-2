@@ -80,6 +80,11 @@ from civiltools.building.listofer_style import (  # noqa: E402
     VIEW_TABLE_GAP_CELLS,
     resolve_text_height,
 )
+from civiltools.building.rebar_block_parsing import (  # noqa: E402
+    shape_attr_values as _shape_attr_values_of,
+    shape_block_name,
+    shape_code_of,
+)
 from civiltools.building.rebar_from_dwg import (  # noqa: E402
     calculate_hook_parameters,
     calculate_length_with_hooks,
@@ -321,6 +326,8 @@ class LongitudinalRebarFromDwg:
         self._template_blocks_ready = False
         # Cached template metrics: name -> (width, height, center_x, center_y)
         self._shape_block_metrics: dict[str, tuple[float, float, float, float]] | None = None
+        # Drawing blocks by lower-case name -> real name (lazy, case-insensitive).
+        self._block_name_cache: dict[str, str] | None = None
 
         self.blocks: list[Any] = []              # raw COM block references
         self.leaders: list[_LeaderInfo] = []     # cached leader geometry
@@ -425,12 +432,21 @@ class LongitudinalRebarFromDwg:
                 str(ent.dxf.tag),
                 str(getattr(ent.dxf, "text", "") or ""),
             )
+            try:
+                # TGM labels the two zigzag legs at an angle.
+                created.Rotation = float(getattr(ent.dxf, "rotation", 0.0) or 0.0) * math.pi / 180.0
+            except Exception:
+                pass
 
         if created is not None and color is not None:
             try:
                 created.Color = color
             except Exception:
                 pass
+
+    # Every shape block the listofer may draw (``tc`` is the drawing's own
+    # lower-case name for the closed tie; lookups ignore case).
+    TEMPLATE_BLOCK_NAMES = ("TI", "TL", "TU", "TS", "TC", "TO", "TGM")
 
     def _ensure_template_blocks(self) -> None:
         if self._template_blocks_ready:
@@ -441,14 +457,11 @@ class LongitudinalRebarFromDwg:
             print(f"Template not found: {self.template_path}")
             return
 
-        needed = {"TI", "TL", "TU", "tc", "TO"}
-        try:
-            blocks = self.doc.Blocks
-            existing = {blocks.Item(i).Name for i in range(blocks.Count)}
-        except Exception:
-            existing = set()
-
-        missing = [name for name in needed if name not in existing]
+        existing = self._drawing_block_names()
+        missing = [
+            name for name in self.TEMPLATE_BLOCK_NAMES
+            if name.lower() not in existing
+        ]
         if not missing:
             self._template_blocks_ready = True
             return
@@ -460,21 +473,56 @@ class LongitudinalRebarFromDwg:
 
             readfile_fn = _filemanagement.readfile
         tdoc = readfile_fn(str(self.template_path))
+        tmap = {blk.name.lower(): blk.name for blk in tdoc.blocks}
 
         for bname in missing:
-            if bname not in tdoc.blocks:
+            real = tmap.get(bname.lower())
+            if not real:
                 continue
             try:
-                blk_com = self.doc.Blocks.Add(_spoint3(0.0, 0.0, 0.0), bname)
+                blk_com = self.doc.Blocks.Add(_spoint3(0.0, 0.0, 0.0), real)
             except Exception:
                 continue
-            for ent in tdoc.blocks.get(bname):
+            for ent in tdoc.blocks.get(real):
                 try:
                     self._copy_template_entity_to_block(blk_com, ent)
                 except Exception:
                     continue
 
+        self._block_name_cache = None
         self._template_blocks_ready = True
+
+    def _drawing_block_names(self) -> set[str]:
+        """Lower-case names of the blocks that already exist in the drawing."""
+        if self._block_name_cache is None:
+            cache: dict[str, str] = {}
+            try:
+                blocks = self.doc.Blocks
+                for i in range(blocks.Count):
+                    real = str(blocks.Item(i).Name)
+                    cache.setdefault(real.lower(), real)
+            except Exception:
+                pass
+            self._block_name_cache = cache
+        return set(self._block_name_cache)
+
+    def _resolve_block_name(self, name: str) -> str | None:
+        """Real block name for *name*, matched without regard to case."""
+        self._drawing_block_names()
+        return (self._block_name_cache or {}).get(str(name).lower())
+
+    @staticmethod
+    def _dxf_block_name(doc: Any, name: str) -> str | None:
+        """Real DXF block name for *name*, matched without regard to case."""
+        try:
+            if name in doc.blocks:
+                return name
+            for blk in doc.blocks:
+                if str(blk.name).lower() == str(name).lower():
+                    return blk.name
+        except Exception:
+            pass
+        return None
 
     def _set_block_attributes(self, block_ref: Any, values: dict[str, str]) -> None:
         try:
@@ -538,7 +586,7 @@ class LongitudinalRebarFromDwg:
         return points
 
     def _load_shape_block_metrics(self) -> dict[str, tuple[float, float, float, float]]:
-        """Return template block size/center metrics for TI/TL/TU."""
+        """Return template block size/center metrics for every shape block."""
         metrics: dict[str, tuple[float, float, float, float]] = {}
         if not self.template_path or not self.template_path.exists():
             return metrics
@@ -553,11 +601,12 @@ class LongitudinalRebarFromDwg:
         except Exception:
             return metrics
 
-        for name in ("TI", "TL", "TU"):
-            if name not in template.blocks:
+        for name in self.TEMPLATE_BLOCK_NAMES:
+            real = self._dxf_block_name(template, name)
+            if real is None:
                 continue
             points: list[tuple[float, float]] = []
-            for entity in template.blocks[name]:
+            for entity in template.blocks[real]:
                 points.extend(self._collect_entity_points(entity))
             if not points:
                 continue
@@ -569,7 +618,7 @@ class LongitudinalRebarFromDwg:
             height = max_y - min_y
             if width <= 0.0 or height <= 0.0:
                 continue
-            metrics[name] = (
+            metrics[name.lower()] = (
                 width,
                 height,
                 0.5 * (min_x + max_x),
@@ -620,24 +669,24 @@ class LongitudinalRebarFromDwg:
         return insert_x, insert_y, block_scale
 
     @staticmethod
+    def _shape_block_name(rd: LongitudinalRebarData) -> str:
+        """Drawing block that pictures this rebar's shape (``TI``, ``TO``...)."""
+        return shape_block_name(shape_code_of(rd))
+
+    @staticmethod
     def _shape_attr_values(rd: LongitudinalRebarData) -> dict[str, str]:
-        """Build L1/L2/L3 attribute values. Supports per-bend lengths
-        (``shape_params``) when available, else falls back to ``bend_length``."""
-        total_len = float(rd.length or 0.0)
-        bends = list(getattr(rd, "shape_params", None) or [])
-        if not bends and rd.bend_length:
-            bends = ([float(rd.bend_length)] if rd.shape_type == "L"
-                    else [float(rd.bend_length)] * 2 if rd.shape_type == "U"
-                    else [])
-        shape = rd.shape_type.upper()
-        if shape == "I" or not bends:
-            return {"L1": str(int(round(max(total_len, 0.0))))}
-        vals = {"L1": str(int(round(max(total_len - sum(bends), 0.0))))}
-        for i, b in enumerate(bends):
-            vals[f"L{i + 2}"] = str(int(round(float(b))))
-        if len(bends) == 1:
-            vals["L3"] = vals["L2"]
-        return vals
+        """Build the L1..Ln attribute values for the shape block.
+
+        The rule lives in :func:`shape_layout`; legs are taken from
+        ``shape_params`` when the annotation stated them, else from
+        ``bend_length`` for the shapes the old grouping step builds.
+        """
+        params = list(getattr(rd, "shape_params", None) or [])
+        if not params and rd.bend_length:
+            params = ([float(rd.bend_length)] if rd.shape_type == "L"
+                      else [float(rd.bend_length)] * 2 if rd.shape_type == "U"
+                      else [])
+        return _shape_attr_values_of(shape_code_of(rd), params, float(rd.length or 0.0))
 
     def _insert_template_shape_block(
         self,
@@ -650,12 +699,12 @@ class LongitudinalRebarFromDwg:
     ) -> bool:
         self._ensure_template_blocks()
 
-        block_map = {
-            "I": "TI",
-            "L": "TL",
-            "U": "TU",
-        }
-        bname = block_map.get(rd.shape_type.upper(), "TI")
+        bname = self._resolve_block_name(self._shape_block_name(rd))
+        if bname is None:
+            # Never silently draw a straight bar for a bent shape.
+            rd.warnings.append(
+                f"shape block {self._shape_block_name(rd)} not found; TI drawn instead")
+            bname = self._resolve_block_name("TI") or "TI"
         attr_values = self._shape_attr_values(rd)
         ins_x, ins_y, block_scale = self._shape_placement_for_cell(
             bname, x, y_top, width, height
@@ -750,11 +799,14 @@ class LongitudinalRebarFromDwg:
         height: float,
         scale: float = 1.0,
     ) -> bool:
-        """Insert TI/TL/TU block with L1/L2/L3 attributes in DXF modelspace."""
+        """Insert the shape block (TI/TL/TU/TS/TO/TC/TGM) with its L1..Ln tags."""
         doc = msp.doc
-        block_map = {"I": "TI", "L": "TL", "U": "TU"}
-        bname = block_map.get(rd.shape_type.upper(), "TI")
-        if bname not in doc.blocks:
+        bname = self._dxf_block_name(doc, self._shape_block_name(rd))
+        if bname is None:
+            rd.warnings.append(
+                f"shape block {self._shape_block_name(rd)} not found; TI drawn instead")
+            bname = self._dxf_block_name(doc, "TI")
+        if bname is None:
             return False
 
         attr_values = self._shape_attr_values(rd)

@@ -263,7 +263,9 @@ class ColumnRebarExtractor(LongitudinalRebarExtractor):
 
         indices = [
             i for i, entry in enumerate(entries)
-            if annotation_kind(entry["attrs"].get("DES1")) == LONGITUDINAL
+            if annotation_kind(
+                entry["attrs"].get("DES1"), entry["attrs"].get("DES3")
+            ) == LONGITUDINAL
         ]
         blocks = [
             (float(entries[i]["ip"][0]), float(entries[i]["ip"][1]))
@@ -285,7 +287,7 @@ class ColumnRebarExtractor(LongitudinalRebarExtractor):
         rd.column = str(e.get("column") or "")
         rd.column_count = e.get("column_count")
         rd.per_column_count = e.get("des1_count")
-        rd.kind = annotation_kind(rd.des1)
+        rd.kind = annotation_kind(rd.des1, rd.des3)
         rd.spacing = spacing_of(rd.des1)
 
         # DES1 states the per-column count and N the total, so a difference
