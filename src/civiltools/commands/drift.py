@@ -3,6 +3,10 @@ Story drift check — ported from civilTools/py_widget/drift.py.
 
 Reads drifts from ETABS, compares to allowable limits.
 Uses DriftModel for color-coded display.
+
+The GUI path goes through DriftDialog, which resolves the story count and Cd
+from the project settings. This ``execute`` is the non-interactive fallback and
+follows the same rule: no value is guessed.
 """
 
 from __future__ import annotations
@@ -11,8 +15,9 @@ from typing import Any
 
 import pandas as pd
 
-from civiltools.commands.base import BaseCommand, CommandParam, CommandResult
 from civiltools.commands import register
+from civiltools.commands.base import BaseCommand, CommandParam, CommandResult
+from civiltools.core.seismic import SeismicInputError, allowable_drift, drift_limit
 
 
 @register
@@ -27,20 +32,33 @@ class DriftCheck(BaseCommand):
     @classmethod
     def parameters(cls) -> list[CommandParam]:
         return [
-            CommandParam("no_story", "Number of stories", "int", 5,
+            CommandParam("no_story", "Number of stories", "int", None,
                          tooltip="Total number of stories (≤5 → limit 0.025, >5 → 0.02)"),
-            CommandParam("cdx", "Cd (X direction)", "float", 4.5,
+            CommandParam("cdx", "Cd (X direction)", "float", None,
                          tooltip="Deflection amplification factor in X"),
-            CommandParam("cdy", "Cd (Y direction)", "float", 4.5,
+            CommandParam("cdy", "Cd (Y direction)", "float", None,
                          tooltip="Deflection amplification factor in Y"),
         ]
 
     @classmethod
     def execute(cls, etabs, params: dict[str, Any] | None = None) -> CommandResult:
         params = params or {}
-        no_story = int(params.get("no_story", 5))
-        cdx = float(params.get("cdx", 4.5))
-        cdy = float(params.get("cdy", 4.5))
+        try:
+            no_story = int(params["no_story"])
+            cdx = float(params["cdx"])
+            cdy = float(params["cdy"])
+            # Fail before touching ETABS if the limits cannot be formed.
+            allowable_drift(no_story, cdx)
+            allowable_drift(no_story, cdy)
+        except (KeyError, TypeError, ValueError, SeismicInputError) as exc:
+            return CommandResult(
+                title="Drift Check",
+                ok=False,
+                error=(
+                    "Story count and Cd are required to pick the allowable drift "
+                    f"({exc}).\n\nRun Project Settings first."
+                ),
+            )
 
         try:
             result = etabs.get_drifts(no_story, cdx, cdy)
@@ -86,7 +104,9 @@ class DriftCheck(BaseCommand):
                 pass
 
         summary = (
-            f"Stories={no_story}, Cdx={cdx}, Cdy={cdy}  →  "
+            f"Stories={no_story} → limit {drift_limit(no_story):.3f} | "
+            f"Cdx={cdx:g} → {allowable_drift(no_story, cdx):.4f}, "
+            f"Cdy={cdy:g} → {allowable_drift(no_story, cdy):.4f}  →  "
             f"{'ALL DRIFTS OK' if all_ok else 'DRIFT EXCEEDS LIMIT'}"
         )
 
