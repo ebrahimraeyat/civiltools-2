@@ -49,9 +49,9 @@ Last full comparison: 2026-12-14.
 | `civiltools_wall_load` | `commands/assign_commands.py` | ✅ | |
 | `civiltools_update_wall_load_on_frames` | `commands/assign_commands.py` | ✅ | |
 | `civilTools_assign_frame_sections` | `py_widget/assign/assign_frame_sections.py` | `commands/assign_frame_sections.py` | ✅ | Section lists from `frame_obj.concrete_section_names` / `other_sections`, assignment via `assign_sections_stories`. |
-| `civilTools_update_commands` | — | ❌ | Bulk load-pattern/command update helper. |
+| `civilTools_update_commands` | — | — | ➖ | Not a registered command; the row was a guess. The only update command there is `CivilToolsUpdateWallLoadOnFrames` (`frame_obj.update_gravity_loads_from_wall`), which is `civiltools_update_wall_load_on_frames` above. |
 | `civil_modify_torsion_stiffness` | `commands/beam_j.py` | ✅ | `Beam J Correction`. |
-| `civilTools_update_levels` | — | ❌ | Story-level refresh from the DXF/grid data. |
+| `civilTools_update_levels` | `gui_civiltools/gui_wall_load_on_frames.py` | — | ➖ | Calls `freecad_py.assign.wall_loads.update_levels`, which moves the FreeCAD document's levels and wall traces onto the ETABS stories. No standalone equivalent — the app reads stories straight from ETABS. |
 
 ## Define
 
