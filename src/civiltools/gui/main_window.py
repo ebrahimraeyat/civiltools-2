@@ -21,7 +21,7 @@ from typing import Any
 
 import pandas as pd
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QIcon
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QMainWindow, QTabWidget, QToolBar, QMessageBox,
     QApplication, QLabel, QDockWidget, QInputDialog,
@@ -147,7 +147,15 @@ from civiltools.gui.result_widget import ResultWidget
 from civiltools.gui.result_persistence import persist_result_table
 from civiltools.gui.connect_dialog import ConnectDialog
 from civiltools.gui.param_dialog import ParamDialog
-from civiltools.gui.icons import icon, COMMAND_ICONS, APP_ICON, CONNECT_ICON, REPORT_ICON, QUIT_ICON, HELP_ICON
+from civiltools.gui.icons import (
+    APP_ICON,
+    CONNECT_ICON,
+    HELP_ICON,
+    QUIT_ICON,
+    REPORT_ICON,
+    command_icon,
+    icon,
+)
 from civiltools.gui.busy_dialog import BusyDialog
 from civiltools.gui.log_widget import LogWidget, app_log
 
@@ -352,8 +360,7 @@ class MainWindow(QMainWindow):
         widget._pause_etabs_poll = pause_poll  # type: ignore[attr-defined]
 
         # Set tab icon from command
-        cmd_icon_name = COMMAND_ICONS.get(getattr(cmd_class, 'command_id', ''), '')
-        tab_icon = icon(cmd_icon_name) if cmd_icon_name else QIcon()
+        tab_icon = command_icon(getattr(cmd_class, 'command_id', ''))
         idx = self._tabs.addTab(widget, tab_icon, result.title)
         self._tabs.setCurrentIndex(idx)
         self._sync_poll_with_current_tab(idx)
@@ -646,7 +653,7 @@ class MainWindow(QMainWindow):
             m = mb.addMenu(f"&{menu_name}")
             menus[menu_name] = m
             for cmd_id, cmd_cls in menu_cmds:
-                cmd_icon = icon(COMMAND_ICONS.get(cmd_id, ""))
+                cmd_icon = command_icon(cmd_id)
                 act = m.addAction(cmd_icon, cmd_cls.label)
                 if cmd_cls.tooltip:
                     act.setToolTip(cmd_cls.tooltip)
@@ -710,7 +717,7 @@ class MainWindow(QMainWindow):
             cmd_cls = REGISTRY.get(cmd_id)
             if cmd_cls is None:
                 continue
-            cmd_icon = icon(COMMAND_ICONS.get(cmd_id, ""))
+            cmd_icon = command_icon(cmd_id)
             act = QAction(cmd_icon, cmd_cls.label, self)
             act.setToolTip(cmd_cls.tooltip or cmd_cls.label)
             act.triggered.connect(

@@ -77,7 +77,48 @@ COMMAND_ICONS: dict[str, str] = {
     "transfer_loads_between_models": "transfer_loads_between_two_files.svg",
     "controls_input": "checklist_pdf_control.svg",
     "irregularity_of_mass": "mass.svg",
+    "assign_frame_sections": "assign_frame_sections.svg",
+    "billboard_wind": "load.svg",
+    "connect_beam": "connect.svg",
+    "create_materials": "materials.svg",
+    "create_period_file": "time.svg",
+    "create_push_load_combination": "load_combinations.svg",
+    "define_axes": "grid_lines.svg",
+    "delete_backups": "clear.png",
+    "distance": "distance.svg",
+    "dwg_to_pdf": "dwg_to_pdf.svg",
+    "expand_load_sets": "expand_area_load_sets.jpg",
+    "export_plans_to_dxf": "dxf.svg",
+    "export_rebar_plans_to_dxf": "beam_rebar.svg",
+    "load_combinations_to_f2k": "load_combinations_to_f2k.svg",
+    "nonlinear_deflection_combinations": "create_load_combinations_for_nonlinear_deflection.svg",
+    "optimization": "run_concrete_design.svg",
+    "restore_backup": "restore_backup.svg",
+    "slab_deflection": "deflection_of_slab.png",
+    "slab_rebar_plan": "rebars.svg",
+    "update_wall_load": "brick-wall.svg",
+    "zip_files": "file_extension_png.png",
 }
+
+FALLBACK_ICON = "civiltools.svg"
+
+
+def command_icon(command_id: str) -> QIcon:
+    """Return the icon for a command, without needing an entry in ``COMMAND_ICONS``.
+
+    Resolution order: the explicit mapping, then an icon file named after the
+    command id (``<command_id>.svg`` / ``.png``), then a generic app icon. This
+    keeps newly added commands from silently rendering without an icon.
+    """
+    if not command_id:
+        return icon(FALLBACK_ICON)
+    mapped = COMMAND_ICONS.get(command_id)
+    if mapped:
+        resolved = icon(mapped)
+        if not resolved.isNull():
+            return resolved
+    return icon(command_id) if icon_path(command_id) else icon(FALLBACK_ICON)
+
 
 # Special icons for app-level use
 APP_ICON = "civiltools.svg"
