@@ -1,0 +1,274 @@
+"""
+DWG to PDF dialog — plot the selected AutoCAD blocks into one PDF.
+
+Ported from civilTools/py_widget/import_export/export_dwg_to_pdf.py.
+The plotting itself is ``civiltools.dxf.autocad_plot``.
+
+The original showed a raster preview of the first sheet through QtWebEngine
+and pdf2image. Both are heavy (and the web engine is excluded from the
+release build), and a picture of one sheet says nothing about the thing this
+tool gets wrong — the page order. The preview here lists the sheets in the
+order they will be plotted, which is the check the user actually needs.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QFile
+from PySide6.QtUiTools import QUiLoader
+from PySide6.QtWidgets import QDialog, QMessageBox, QVBoxLayout
+
+from civiltools.commands.base import CommandResult
+from civiltools.dxf import autocad_plot
+from civiltools.dxf.autocad_plot import AutocadPlotter, PlotError
+from civiltools.gui.busy_dialog import BusyDialog
+from civiltools.gui.helpers import set_dialog_icon
+
+_UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+
+#: radio widget name -> (horizontal, vertical, prefer_dir)
+ORDER_CHOICES = {
+    "left_up_vertical": ("left", "up", "vertical"),
+    "right_up_vertical": ("right", "up", "vertical"),
+    "left_down_vertical": ("left", "down", "vertical"),
+    "right_down_vertical": ("right", "down", "vertical"),
+    "left_up_horizontal": ("left", "up", "horizontal"),
+    "right_down_horizontal": ("right", "down", "horizontal"),
+    "left_down_horizontal": ("left", "down", "horizontal"),
+}
+
+
+def selected_order(ui: Any) -> tuple[str, str, str]:
+    """Read the checked radio into ``(horizontal, vertical, prefer_dir)``."""
+    for name, choice in ORDER_CHOICES.items():
+        widget = getattr(ui, name, None)
+        if widget is not None and widget.isChecked():
+            return choice
+    return ORDER_CHOICES["left_up_vertical"]
+
+
+def describe_order(block_ids: list[Any], boxes: dict[Any, tuple]) -> str:
+    """One line per sheet, in plot order, for the preview label."""
+    order = autocad_plot.sort_blocks_by_position(boxes)
+    if not order:
+        return "No blocks selected."
+    lines = [
+        f"{index}. block {block_id}  (x={boxes[block_id][0]:.0f}, y={boxes[block_id][1]:.0f})"
+        for index, block_id in enumerate(order, start=1)
+    ]
+    return f"{len(order)} sheet(s), plotted in this order:\n" + "\n".join(lines)
+
+
+class DwgToPdfDialog(QDialog):
+    """Plot every selected AutoCAD block to its own page, then merge them."""
+
+    def __init__(self, etabs: Any = None, parent=None):
+        super().__init__(parent)
+        self._result: CommandResult | None = None
+        self._plotter: AutocadPlotter | None = None
+        self._connect_error = ""
+
+        loader = QUiLoader()
+        ui_file = QFile(str(_UI_DIR / "import_export" / "export_dwg_to_pdf.ui"))
+        ui_file.open(QFile.OpenModeFlag.ReadOnly)
+        self.ui = loader.load(ui_file)
+        ui_file.close()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.ui)
+        self.setWindowTitle("DWG to PDF")
+        self.resize(self.ui.size())
+        set_dialog_icon(self, "dwg_to_pdf.svg")
+
+        self._connect_autocad()
+        self._fill_setup()
+        self._create_connections()
+
+    # ── AutoCAD ─────────────────────────────────────────────────────────
+    def _connect_autocad(self) -> None:
+        try:
+            self._plotter = AutocadPlotter()
+        except PlotError as exc:
+            self._connect_error = str(exc)
+            return
+        self.ui.drawing_names.clear()
+        self.ui.drawing_names.addItems(self._plotter.open_drawing_names())
+        self.ui.drawing_names.setCurrentText(self._plotter.drawing_name)
+        self.ui.block_names.clear()
+        self.ui.block_names.addItems(self._plotter.block_definition_names())
+
+    # ── setup lists ─────────────────────────────────────────────────────
+    def _fill_setup(self) -> None:
+        devices = autocad_plot.pdf_devices(autocad_plot.plot_devices())
+        self.ui.printers.clear()
+        self.ui.printers.addItems(devices)
+        if autocad_plot.DEFAULT_CONFIG in devices:
+            self.ui.printers.setCurrentText(autocad_plot.DEFAULT_CONFIG)
+
+        styles = autocad_plot.plot_styles()
+        self.ui.plot_style.clear()
+        self.ui.plot_style.addItems(styles)
+        if autocad_plot.DEFAULT_STYLE in styles:
+            self.ui.plot_style.setCurrentText(autocad_plot.DEFAULT_STYLE)
+
+        self._fill_paper_sizes()
+
+    def _fill_paper_sizes(self) -> None:
+        self.ui.paper_size_combobox.clear()
+        self.ui.paper_size_combobox.addItems(
+            self._media_names(self.ui.printers.currentText())
+        )
+
+    def _media_names(self, device: str) -> list[str]:
+        if self._plotter is None:
+            return [autocad_plot.DEFAULT_PAPER]
+        try:
+            layout = self._plotter.doc.ActiveLayout
+            layout.ConfigName = device
+            names = list(layout.GetCanonicalMediaNames())
+        except Exception:
+            return [autocad_plot.DEFAULT_PAPER]
+        if autocad_plot.DEFAULT_PAPER in names:
+            self.ui.paper_size_combobox.setCurrentText(autocad_plot.DEFAULT_PAPER)
+        return names or [autocad_plot.DEFAULT_PAPER]
+
+    def _create_connections(self) -> None:
+        self.ui.printers.currentIndexChanged.connect(self._fill_paper_sizes)
+        self.ui.select_blocks_button.clicked.connect(self._select_blocks)
+        self.ui.export_button.clicked.connect(self._export)
+        self.ui.auto_numbering.clicked.connect(self._auto_numbering)
+        self.ui.cancel_pushbutton.clicked.connect(self.reject)
+        self.ui.drawing_names.currentIndexChanged.connect(self._change_drawing)
+
+    # ── actions ─────────────────────────────────────────────────────────
+    def _require_plotter(self) -> AutocadPlotter | None:
+        if self._plotter is None:
+            QMessageBox.warning(
+                self, "AutoCAD", self._connect_error or "AutoCAD is not available."
+            )
+        return self._plotter
+
+    def _change_drawing(self) -> None:
+        plotter = self._require_plotter()
+        if plotter is None:
+            return
+        try:
+            plotter.activate_drawing(self.ui.drawing_names.currentText())
+        except PlotError as exc:
+            QMessageBox.critical(self, "Drawing", str(exc))
+            return
+        plotter.block_ids = []
+        self.ui.block_names.clear()
+        self.ui.block_names.addItems(plotter.block_definition_names())
+        self.ui.select_blocks_button.setText("Select Blocks")
+        self.ui.export_button.setEnabled(False)
+        self.ui.auto_numbering.setEnabled(False)
+        self.ui.preview_label.setText("No blocks selected.")
+
+    def _select_blocks(self) -> None:
+        plotter = self._require_plotter()
+        if plotter is None:
+            return
+        try:
+            if self.ui.select_block_by_name.isChecked():
+                plotter.select_blocks_by_name(self.ui.block_names.currentText())
+            else:
+                plotter.select_blocks_on_screen()
+        except Exception as exc:
+            QMessageBox.critical(self, "Selection", str(exc))
+            return
+
+        if not plotter.block_ids:
+            self.ui.preview_label.setText("No blocks selected.")
+            QMessageBox.warning(
+                self, "Selection", "Please select some blocks in the AutoCAD file."
+            )
+            return
+
+        self.ui.preview_label.setText(describe_order(plotter.block_ids, plotter.bounding_boxes()))
+        self.ui.select_blocks_button.setText(f"{len(plotter.block_ids)} blocks selected")
+        self.ui.auto_numbering.setEnabled(True)
+        self.ui.export_button.setEnabled(True)
+
+    def _auto_numbering(self) -> None:
+        plotter = self._require_plotter()
+        if plotter is None:
+            return
+        horizontal, vertical, prefer_dir = selected_order(self.ui)
+        try:
+            with BusyDialog(
+                "Auto Numbering",
+                status_text="Writing sheet numbers into the title blocks…",
+                parent=self,
+                disable_widgets=[self.ui],
+            ) as dlg:
+                count = dlg.run(
+                    lambda: plotter.number_blocks(
+                        horizontal=horizontal,
+                        vertical=vertical,
+                        prefer_dir=prefer_dir,
+                    )
+                )
+        except Exception as exc:
+            QMessageBox.critical(self, "Auto Numbering", str(exc))
+            return
+        QMessageBox.information(
+            self,
+            "Auto Numbering",
+            f"{count} sheets were numbered in {plotter.drawing_name}.",
+        )
+
+    def _export(self) -> None:
+        plotter = self._require_plotter()
+        if plotter is None:
+            return
+        if not plotter.block_ids:
+            QMessageBox.warning(
+                self, "Selection", "Please select some blocks in the AutoCAD file."
+            )
+            return
+
+        horizontal, vertical, prefer_dir = selected_order(self.ui)
+        way = int(self.ui.way_combobox.currentText())
+
+        def run():
+            return plotter.export(
+                horizontal=horizontal,
+                vertical=vertical,
+                prefer_dir=prefer_dir,
+                remove_pdfs=self.ui.remove_pdf_checkbox.isChecked(),
+                way=way,
+                config_name=self.ui.printers.currentText(),
+                stylesheet=self.ui.plot_style.currentText(),
+                paper_size=self.ui.paper_size_combobox.currentText(),
+                orientation=self.ui.orientation_combobox.currentText(),
+            )
+
+        try:
+            with BusyDialog(
+                "DWG to PDF",
+                status_text="Plotting each sheet and merging the pages…",
+                parent=self,
+                disable_widgets=[self.ui],
+            ) as dlg:
+                output = dlg.run(run)
+        except Exception as exc:
+            QMessageBox.critical(self, "Plot Error", str(exc))
+            return
+
+        if output is None:
+            return
+        self._result = CommandResult(
+            title="DWG to PDF",
+            summary=f"{len(plotter.block_ids)} sheet(s) plotted to {output}",
+            ok=True,
+        )
+        QMessageBox.information(self, "DWG to PDF", f"PDF written to {output}")
+        self.accept()
+
+    @property
+    def result(self) -> CommandResult | None:
+        return self._result

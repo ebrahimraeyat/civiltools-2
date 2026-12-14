@@ -65,6 +65,7 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "pygments",
     "matplotlib",
     "ezdxf",
+    "pypdf",
 )
 
 # Big or irrelevant trees that would otherwise be dragged in.

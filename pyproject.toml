@@ -22,6 +22,7 @@ dependencies = [
     "math2docx>=2.0",
     "matplotlib>=3.10.0",
     "ezdxf>=0.19",
+    "pypdf>=5.0",
     "pywin32>=306",
     "platformdirs>=4.0",
     "numpy>=2.2.2",
@@ -75,6 +76,10 @@ select = ["E", "F", "W", "I", "N", "UP"]
 # Fakes mirror the ETABS COM API, which is CamelCase (SetSection, GetProjectInfo…).
 "tests/test_pmm_delegate.py" = ["N802"]
 "tests/test_frame_selection.py" = ["N802"]
+# Fakes mirror the AutoCAD COM API (GetBoundingBox, SendCommand…) and the
+# Qt widget methods the dialog calls (isChecked).
+"tests/test_autocad_plot.py" = ["N802"]
+"tests/test_dwg_to_pdf.py" = ["N802"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

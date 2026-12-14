@@ -1,0 +1,548 @@
+"""
+Plot AutoCAD model-space blocks to one merged PDF.
+
+Ported from civilTools/functions/dwg_to_pdf.py. The addon picked a set of
+title-block references, sorted them by position, plotted each block's
+bounding box to its own PDF through AutoCAD's plot device, and merged the
+pages in that order.
+
+Differences from the original, all of them failure modes it hid:
+
+* Every plot is verified. ``SendCommand`` is asynchronous, so the original
+  merged the pages the moment the command was queued and a slow plot produced
+  a truncated PDF with no error. ``wait_for_pdf`` polls until the file exists
+  and pypdf can read it, then raises with the block name.
+* The plot loop no longer swallows exceptions (``except Exception: pass``),
+  so a failed sheet is reported instead of silently missing.
+* ``sort_blocks`` returned an unbound name when nothing was selected; it now
+  returns an empty list.
+* ``FILEDIA`` is restored in a ``finally`` that covers the whole run.
+* pyautocad is gone; the one call it served (``AddText``) goes through the
+  document's ModelSpace, and point arrays use pywin32 directly.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import Any
+
+DEFAULT_CONFIG = "DWG To PDF.pc3"
+DEFAULT_STYLE = "monochrome.ctb"
+DEFAULT_PAPER = "ISO full bleed A3 (420.00 x 297.00 MM)"
+DEFAULT_ORIENTATION = "Landscape"
+
+#: Seconds to wait for one page before calling the plot failed.
+PLOT_TIMEOUT = 30.0
+POLL_INTERVAL = 0.15
+
+
+class PlotError(RuntimeError):
+    """A sheet could not be plotted to PDF."""
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Pure helpers
+# ═══════════════════════════════════════════════════════════════════════════
+
+def sort_blocks_by_position(
+    boxes: dict[Any, tuple[float, float, float, float]],
+    horizontal: str = "left",
+    vertical: str = "up",
+    prefer_dir: str = "vertical",
+) -> list[Any]:
+    """Order block ids into reading order.
+
+    *boxes* maps an id to ``(min_x, min_y, max_x, max_y)``. The leading axis is
+    bucketed with ``int()`` so sheets in the same column group together, then
+    ordered by the exact coordinate of the other axis.
+
+    The signs are the original's: ``horizontal="left"`` walks the columns from
+    the right-hand one, and ``vertical="up"`` walks each column from the
+    bottom. Changing them changes the page order of the merged PDF, so they
+    stay as they were.
+    """
+    if not boxes:
+        return []
+    x_sign = 1 if horizontal == "right" else -1
+    y_sign = -1 if vertical == "down" else 1
+    if prefer_dir == "vertical":
+        key = lambda k: (x_sign * int(boxes[k][0]), y_sign * boxes[k][1])  # noqa: E731
+    else:
+        key = lambda k: (y_sign * int(boxes[k][1]), x_sign * boxes[k][0])  # noqa: E731
+    return sorted(boxes, key=key)
+
+
+def plot_command_lines(
+    min_point: tuple[float, float],
+    max_point: tuple[float, float],
+    pdf_path: Path | str,
+    config_name: str = DEFAULT_CONFIG,
+    paper_size: str = DEFAULT_PAPER,
+    orientation: str = DEFAULT_ORIENTATION,
+    stylesheet: str = DEFAULT_STYLE,
+) -> list[str]:
+    """The ``-plot`` prompt answers, in order, for one window plot.
+
+    AutoCAD's command-line plot asks a fixed sequence of questions; the
+    leading ``-`` forces the command-line version so no dialog opens.
+    """
+    safe_path = str(pdf_path).replace("\\", "/")
+    return [
+        "-plot", "Y",
+        "Model",
+        config_name,
+        paper_size,
+        "Millimeters",
+        orientation.upper(),
+        "No",
+        "Window",
+        f"{min_point[0]},{min_point[1]}",
+        f"{max_point[0]},{max_point[1]}",
+        "Fit",
+        "Center",
+        "Y",
+        stylesheet or "",
+        "yes",
+        "A",
+        f'"{safe_path}"',
+        "Y",
+        "Y",
+    ]
+
+
+def plot_command(**kwargs) -> str:
+    """The ``-plot`` answers as one newline-terminated string."""
+    return "\n".join(plot_command_lines(**kwargs)) + "\n"
+
+
+def numbered_pdf_paths(folder: Path | str, count: int) -> list[Path]:
+    """``1.pdf`` .. ``count.pdf`` inside *folder*."""
+    folder = Path(folder)
+    return [folder / f"{index}.pdf" for index in range(1, count + 1)]
+
+
+def merged_pdf_name(full_name: str | None, fallback_dir: Path | str) -> Path:
+    """The drawing's own name with a ``.pdf`` suffix, else a file in *fallback_dir*."""
+    if full_name:
+        return Path(full_name).with_suffix(".pdf")
+    return Path(fallback_dir) / "civiltools_plot_to_dwg.pdf"
+
+
+def wait_for_pdf(
+    path: Path | str,
+    timeout: float = PLOT_TIMEOUT,
+    poll: float = POLL_INTERVAL,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Wait until *path* exists, is non-empty and pypdf can open it."""
+    path = Path(path)
+    deadline = clock() + timeout
+    while clock() < deadline:
+        if _pdf_ready(path):
+            return True
+        sleep(poll)
+    return _pdf_ready(path)
+
+
+def _pdf_ready(path: Path) -> bool:
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+    except OSError:
+        return False
+    try:
+        from pypdf import PdfReader
+
+        return len(PdfReader(str(path)).pages) > 0
+    except Exception:
+        return False
+
+
+def merge_pdfs(paths: Iterable[Path | str], output: Path | str) -> int:
+    """Concatenate *paths* into *output*; return the page count."""
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    for path in paths:
+        reader = PdfReader(str(path))
+        for page in reader.pages:
+            writer.add_page(page)
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with open(output, "wb") as stream:
+        writer.write(stream)
+    return len(writer.pages)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Plot devices and styles — folder scans, no AutoCAD needed
+# ═══════════════════════════════════════════════════════════════════════════
+
+def default_plot_search_paths() -> list[Path]:
+    """Where AutoCAD keeps ``.pc3`` plot devices and plot styles."""
+    home = os.environ.get("USERPROFILE", "")
+    program_files = os.environ.get("ProgramFiles", "")
+    program_files_x86 = os.environ.get("ProgramFiles(x86)", "")
+    roots = [
+        Path(home) / "AppData/Roaming/Autodesk",
+        Path(program_files) / "Autodesk" if program_files else None,
+        Path(program_files_x86) / "Autodesk" if program_files_x86 else None,
+    ]
+    paths: list[Path] = []
+    for root in roots:
+        if root is None:
+            continue
+        paths.append(root / "AutoCAD" / "Plotters")
+        paths.append(root / "AutoCAD" / "Plot Styles")
+    return [path for path in paths if path.exists()]
+
+
+def collect_by_suffix(paths: Iterable[Path], suffixes: Iterable[str]) -> list[str]:
+    """Every file under *paths* whose suffix is in *suffixes*, sorted, unique."""
+    wanted = {suffix.lower() for suffix in suffixes}
+    found: set[str] = set()
+    for path in paths:
+        try:
+            for file in Path(path).iterdir():
+                if file.suffix.lower() in wanted:
+                    found.add(file.name)
+        except OSError:
+            continue
+    return sorted(found)
+
+
+def plot_devices(paths: Iterable[Path] | None = None) -> list[str]:
+    """Available ``.pc3`` plot devices, with the PDF one as a fallback."""
+    devices = collect_by_suffix(
+        default_plot_search_paths() if paths is None else paths, [".pc3"]
+    )
+    return devices or [DEFAULT_CONFIG]
+
+
+def plot_styles(paths: Iterable[Path] | None = None) -> list[str]:
+    """Available ``.ctb`` / ``.stb`` plot styles, with the defaults as a fallback."""
+    styles = collect_by_suffix(
+        default_plot_search_paths() if paths is None else paths, [".ctb", ".stb"]
+    )
+    return styles or ["monochrome.ctb", "acad.ctb"]
+
+
+def pdf_devices(devices: Iterable[str], windows_printers: Iterable[str] = ()) -> list[str]:
+    """Keep only the devices that can write a PDF."""
+    return [d for d in list(devices) + list(windows_printers) if "pdf" in d.lower()]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# AutoCAD side
+# ═══════════════════════════════════════════════════════════════════════════
+
+def _point_variant(x: float, y: float):
+    """A COM double array for ``SetWindowToPlot`` (pywin32, else comtypes)."""
+    try:
+        import pythoncom
+        import win32com.client
+
+        return win32com.client.VARIANT(
+            pythoncom.VT_ARRAY | pythoncom.VT_R8, (x, y)
+        )
+    except ImportError:  # pragma: no cover - pywin32 ships with the app
+        from comtypes.automation import VARIANT, VT_ARRAY, VT_R8
+
+        return VARIANT(VT_ARRAY | VT_R8, (x, y))
+
+
+class AutocadPlotter:
+    """Plot the selected blocks of one AutoCAD drawing into a single PDF."""
+
+    def __init__(self, acad: Any = None):
+        from civiltools.dxf.autocad_reader import get_autocad_app
+
+        self.acad = acad if acad is not None else get_autocad_app()
+        if self.acad is None:
+            raise PlotError(
+                "AutoCAD is not running. Open the drawing in AutoCAD first."
+            )
+        self.doc = self.acad.ActiveDocument
+        self.block_ids: list[Any] = []
+
+    # ── document and block discovery ────────────────────────────────────
+    @property
+    def drawing_name(self) -> str:
+        return self.doc.Name
+
+    @property
+    def drawing_path(self) -> Path:
+        return Path(self.doc.Path or "")
+
+    def open_drawing_names(self) -> list[str]:
+        return [doc.Name for doc in self.acad.Documents]
+
+    def activate_drawing(self, name: str) -> None:
+        for doc in self.acad.Documents:
+            if doc.Name == name:
+                doc.Activate()
+                self.doc = doc
+                return
+        raise PlotError(f"Drawing {name!r} is not open in AutoCAD.")
+
+    def block_definition_names(self) -> list[str]:
+        """Block definitions that could be title blocks (no ``*`` names/layouts)."""
+        names = []
+        for block in self.doc.Database.Blocks:
+            name = block.Name
+            if name.startswith("*") or block.IsLayout:
+                continue
+            names.append(name)
+        return names
+
+    def select_blocks_by_name(self, block_name: str) -> list[Any]:
+        """Every insert of *block_name* in the current space."""
+        sset = self._new_selection_set()
+        try:
+            filter_types = self._int_array([2, 0])
+            filter_values = self._variant_array([block_name, "INSERT"])
+            sset.Select(5, None, None, filter_types, filter_values)
+            self.block_ids = [sset.Item(i).ObjectID for i in range(sset.Count)]
+        finally:
+            self._delete_selection_set(sset)
+        return self.block_ids
+
+    def select_blocks_on_screen(self) -> list[Any]:
+        """Ask the user to pick blocks in AutoCAD."""
+        from civiltools.dxf.autocad_reader import prompt_selection
+
+        sset = prompt_selection(self.doc)
+        try:
+            self.block_ids = [
+                sset.Item(i).ObjectID
+                for i in range(sset.Count)
+                if sset.Item(i).ObjectName == "AcDbBlockReference"
+            ]
+        finally:
+            self._delete_selection_set(sset)
+        return self.block_ids
+
+    # ── plotting ────────────────────────────────────────────────────────
+    def bounding_boxes(self) -> dict[Any, tuple[float, float, float, float]]:
+        boxes = {}
+        for block_id in self.block_ids:
+            block = self.doc.ObjectIdToObject(block_id)
+            min_point, max_point = block.GetBoundingBox()
+            boxes[block_id] = (
+                float(min_point[0]),
+                float(min_point[1]),
+                float(max_point[0]),
+                float(max_point[1]),
+            )
+        return boxes
+
+    def plot_block(
+        self,
+        block_id: Any,
+        pdf_path: Path,
+        *,
+        way: int = 2,
+        config_name: str = DEFAULT_CONFIG,
+        paper_size: str = DEFAULT_PAPER,
+        orientation: str = DEFAULT_ORIENTATION,
+        stylesheet: str = DEFAULT_STYLE,
+    ) -> None:
+        """Plot one block's bounding box to *pdf_path* and wait for the file."""
+        pdf_path = Path(pdf_path)
+        if pdf_path.exists():
+            pdf_path.unlink()
+        block = self.doc.ObjectIdToObject(block_id)
+        min_point, max_point = block.GetBoundingBox()
+        if way == 1:
+            self._plot_with_api(
+                min_point, max_point, pdf_path,
+                config_name, paper_size, orientation, stylesheet,
+            )
+        else:
+            self.doc.SendCommand(
+                plot_command(
+                    min_point=(min_point[0], min_point[1]),
+                    max_point=(max_point[0], max_point[1]),
+                    pdf_path=pdf_path,
+                    config_name=config_name,
+                    paper_size=paper_size,
+                    orientation=orientation,
+                    stylesheet=stylesheet,
+                )
+            )
+        if not wait_for_pdf(pdf_path):
+            raise PlotError(
+                f"AutoCAD did not write {pdf_path.name} for block {block_id}. "
+                f"Plot method {way} failed; try the other one."
+            )
+
+    def _plot_with_api(
+        self, min_point, max_point, pdf_path, config_name, paper_size,
+        orientation, stylesheet,
+    ) -> None:
+        layout = self.doc.ActiveLayout
+        layout.ConfigName = config_name
+        layout.CanonicalMediaName = paper_size
+        layout.PaperUnits = 1
+        layout.UseStandardScale = False
+        layout.SetCustomScale(1, 1)
+        layout.CenterPlot = True
+        layout.PlotRotation = 0 if orientation == "Landscape" else 1
+        layout.StyleSheet = stylesheet
+        layout.PlotType = 4
+        layout.StandardScale = 0
+        layout.SetWindowToPlot(
+            _point_variant(min_point[0], min_point[1]),
+            _point_variant(max_point[0], max_point[1]),
+        )
+        self.doc.Plot.PlotToFile(str(pdf_path))
+
+    # ── the whole run ───────────────────────────────────────────────────
+    def export(
+        self,
+        *,
+        horizontal: str = "left",
+        vertical: str = "up",
+        prefer_dir: str = "vertical",
+        remove_pdfs: bool = True,
+        way: int = 2,
+        config_name: str = DEFAULT_CONFIG,
+        stylesheet: str = DEFAULT_STYLE,
+        paper_size: str = DEFAULT_PAPER,
+        orientation: str = DEFAULT_ORIENTATION,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> Path | None:
+        """Plot every selected block in order and merge the pages."""
+        if not self.block_ids:
+            return None
+        order = sort_blocks_by_position(
+            self.bounding_boxes(), horizontal, vertical, prefer_dir
+        )
+        folder = self.drawing_path
+        pages = numbered_pdf_paths(folder, len(order))
+
+        previous_filedia = None
+        try:
+            try:
+                previous_filedia = self.doc.GetVariable("FILEDIA")
+            except Exception:
+                previous_filedia = None
+            self.doc.SetVariable("FILEDIA", 0)
+            for index, (block_id, page) in enumerate(zip(order, pages), start=1):
+                self.plot_block(
+                    block_id, page,
+                    way=way,
+                    config_name=config_name,
+                    paper_size=paper_size,
+                    orientation=orientation,
+                    stylesheet=stylesheet,
+                )
+                if progress is not None:
+                    progress(index, len(order))
+        finally:
+            if previous_filedia is not None:
+                try:
+                    self.doc.SetVariable("FILEDIA", previous_filedia)
+                except Exception:
+                    pass
+            elif previous_filedia is None:
+                try:
+                    self.doc.SetVariable("FILEDIA", 1)
+                except Exception:
+                    pass
+
+        output = merged_pdf_name(self.doc.FullName, folder)
+        if output.exists():
+            output.unlink()
+        merge_pdfs(pages, output)
+        if remove_pdfs:
+            for page in pages:
+                try:
+                    page.unlink()
+                except OSError:
+                    continue
+        return output
+
+    # ── sheet numbering ─────────────────────────────────────────────────
+    def number_blocks(
+        self,
+        *,
+        horizontal: str = "left",
+        vertical: str = "up",
+        prefer_dir: str = "vertical",
+        attribute_tag: str = "SHEET_NO",
+    ) -> int:
+        """Write 1..n into *attribute_tag* on every block, in plot order."""
+        order = sort_blocks_by_position(
+            self.bounding_boxes(), horizontal, vertical, prefer_dir
+        )
+        for index, block_id in enumerate(order, start=1):
+            block = self.doc.ObjectIdToObject(block_id)
+            if not block.HasAttributes:
+                raise PlotError(
+                    f"Block {block.Name!r} has no attributes, so {attribute_tag} "
+                    "cannot be written. Add the attribute in AutoCAD first."
+                )
+            found = False
+            for attr in block.GetAttributes():
+                if attr.TagString == attribute_tag:
+                    attr.TextString = str(index)
+                    attr.Update()
+                    found = True
+                    break
+            if not found:
+                raise PlotError(
+                    f"Block {block.Name!r} has no {attribute_tag!r} attribute."
+                )
+        return len(order)
+
+    # ── selection-set plumbing ──────────────────────────────────────────
+    def _new_selection_set(self):
+        name = "_CivilToolsPlot"
+        self._delete_named(name)
+        return self.doc.SelectionSets.Add(name)
+
+    def _delete_selection_set(self, sset) -> None:
+        try:
+            sset.Delete()
+        except Exception:
+            pass
+
+    def _delete_named(self, name: str) -> None:
+        sets = self.doc.SelectionSets
+        for index in range(sets.Count):
+            if sets.Item(index).Name == name:
+                sets.Item(index).Delete()
+                return
+
+    @staticmethod
+    def _int_array(values: list[int]):
+        try:
+            import pythoncom
+            import win32com.client
+
+            return win32com.client.VARIANT(
+                pythoncom.VT_ARRAY | pythoncom.VT_I2, values
+            )
+        except ImportError:  # pragma: no cover
+            from comtypes.automation import VARIANT, VT_ARRAY, VT_I2
+
+            return VARIANT(VT_ARRAY | VT_I2, values)
+
+    @staticmethod
+    def _variant_array(values: list[str]):
+        try:
+            import pythoncom
+            import win32com.client
+
+            return win32com.client.VARIANT(
+                pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, values
+            )
+        except ImportError:  # pragma: no cover
+            from comtypes.automation import VARIANT, VT_ARRAY, VT_VARIANT
+
+            return VARIANT(VT_ARRAY | VT_VARIANT, values)

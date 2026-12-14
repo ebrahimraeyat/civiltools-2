@@ -63,6 +63,7 @@ from civiltools.commands import (  # noqa: E402, F401
     zip_files,
     export_plans_to_dxf,
     export_rebar_plans_to_dxf,
+    dwg_to_pdf,
     # ── Shear Wall ──────────────────────────────────────────────
     shearwall_commands,
     # ── Wind ────────────────────────────────────────────────────
