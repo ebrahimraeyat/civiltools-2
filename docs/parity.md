@@ -87,7 +87,7 @@ Last full comparison: 2026-12-14.
 | `civiltools_views` | `viewer/` (no command) | ⚠️ | 3D viewer package exists but is not wired to a menu action. |
 | `civiltoos_dwg_to_pdf` | — | ❌ | |
 | `civiltoos_export_plans_to_dxf` | `py_widget/import_export/export_plans_to_dxf.py` | `commands/export_plans_to_dxf.py` | ✅ | Dialog only collects the name and the two options; the drawing is `etabs_api.etabs_api_export.export_plans_to_dxf.export_to_dxf`. |
-| `civiltoos_export_rebar_plans_to_dxf` | — | ❌ | |
+| `civiltoos_export_rebar_plans_to_dxf` | `py_widget/import_export/export_rebar_plans_to_dxf.py` | `commands/export_rebar_plans_to_dxf.py` | ✅ | Dialog builds the `3~16+2~12` specs, the `plans/` file name and the frame list; the drawing is `etabs_api_export.export_plans_to_dxf.export_to_dxf_beam_rebars`. |
 | `civiltoos_aparat_site` | — | ➖ | Opens a website. |
 
 ## Shear Wall / Report / Help
