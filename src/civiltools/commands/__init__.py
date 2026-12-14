@@ -56,6 +56,7 @@ from civiltools.commands import (  # noqa: E402, F401
     optimization,
     slab_rebar_plan,
     zip_files,
+    export_plans_to_dxf,
     # ── Shear Wall ──────────────────────────────────────────────
     shearwall_commands,
     # ── Wind ────────────────────────────────────────────────────

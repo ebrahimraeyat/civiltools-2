@@ -81,12 +81,12 @@ Last full comparison: 2026-12-14.
 | `civilTools_match_property` | `commands/tools_commands.py` | ✅ | |
 | `expand_area_load_sets` | `commands/tools_commands.py` | ✅ | |
 | `civiltools_transfer_loads_between_two_files` | `commands/tools_commands.py` | ✅ | |
-| `civiltools_discretize` | — | ❌ | |
-| `civiltools_import_model` | — | ❌ | |
-| `civiltools_import_dxf` | — | ❌ | |
+| `civiltools_discretize` | `gui_civiltools/tools/gui_discretize.py` | — | ➖ | Splits a `Part.Edge`/wire in the FreeCAD 3D view (ported from Chris_G's addon). No ETABS side, nothing to carry over. |
+| `civiltools_import_model` | `py_widget/import_model.py` | — | ➖ | Builds FreeCAD solids from ETABS beams/columns/walls/floors, then `Gui.SendMsgToActiveView("ViewFit")`. The standalone app has its own OCC viewer; the ETABS model is already live. |
+| `civiltools_import_dxf` | `gui_civiltools/import_export/gui_dxf.py` | — | ➖ | Opens a DXF into a FreeCAD document via Draft. Reading grids from DXF is already `commands/define_axes.py`. |
 | `civiltools_views` | `viewer/` (no command) | ⚠️ | 3D viewer package exists but is not wired to a menu action. |
 | `civiltoos_dwg_to_pdf` | — | ❌ | |
-| `civiltoos_export_plans_to_dxf` | — | ❌ | `dxf/` has export helpers, no command. |
+| `civiltoos_export_plans_to_dxf` | `py_widget/import_export/export_plans_to_dxf.py` | `commands/export_plans_to_dxf.py` | ✅ | Dialog only collects the name and the two options; the drawing is `etabs_api.etabs_api_export.export_plans_to_dxf.export_to_dxf`. |
 | `civiltoos_export_rebar_plans_to_dxf` | — | ❌ | |
 | `civiltoos_aparat_site` | — | ➖ | Opens a website. |
 
