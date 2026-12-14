@@ -1,15 +1,14 @@
 """
-Select a frame in ETABS from a result table, and make the change visible.
+Click a result-table cell and show that frame in ETABS.
 
-The FreeCAD original wired ``ResultWidget.row_clicked`` to
-``etabs.view.show_frame`` / ``show_frame_with_lable_and_story`` on every click.
-Those do three things: clear the selection, select the target, and refresh the
-view.
+The selection itself is **not implemented here**: ``etabs.view`` from
+``etabs_api`` already owns it (``show_frame``, ``show_frame_with_lable_and_story``
+— each clears the selection, selects the frame and refreshes the view). This
+module only decides *when* to call it.
 
-``RefreshView`` is the expensive call — on a large model it can stall for a
-second. Selecting is cheap, so it happens immediately and the refresh is
-coalesced: a burst of clicks produces one repaint after the user stops, instead
-of one per click.
+``RefreshView`` is the expensive part — on a large model it can stall for a
+second. So the call is coalesced: a burst of clicks produces one selection
+after the user stops, instead of one per click.
 
 Everything here takes a duck-typed *etabs* so it is testable without COM.
 """
@@ -25,24 +24,8 @@ REFRESH_DELAY_MS = 120
 CellHandler = Callable[[int, int], None]
 
 
-def _sapmodel(etabs):
-    return getattr(etabs, "SapModel", None)
-
-
-def refresh_view(etabs) -> bool:
-    """Repaint the ETABS view; without it a new selection is not visible."""
-    sap = _sapmodel(etabs)
-    if sap is None:
-        return False
-    try:
-        sap.View.RefreshView()
-    except Exception:  # noqa: BLE001 — a missing view must not break selection
-        return False
-    return True
-
-
-class RefreshScheduler:
-    """Debounce ``RefreshView`` so rapid clicks cost one repaint.
+class SelectionScheduler:
+    """Coalesce frame selections so rapid clicks cost one ETABS round trip.
 
     The timer is created on first use: importing this module must not require a
     ``QApplication``, and tests replace the scheduler with a synchronous fake.
@@ -51,16 +34,16 @@ class RefreshScheduler:
     def __init__(self, delay_ms: int = REFRESH_DELAY_MS):
         self._delay_ms = delay_ms
         self._timer = None
-        self._etabs = None
+        self._pending: tuple[object, Callable[[object], bool]] | None = None
 
-    def request(self, etabs) -> None:
-        """Ask for a repaint; a pending request is replaced, not queued."""
-        self._etabs = etabs
+    def request(self, etabs, action: Callable[[object], bool]) -> None:
+        """Ask for *action(etabs)*; a pending request is replaced, not queued."""
+        self._pending = (etabs, action)
         self._timer_object().start(self._delay_ms)
 
     def flush(self) -> bool:
-        """Cancel the pending delay and repaint now. Returns True if one ran."""
-        if self._etabs is None:
+        """Cancel the pending delay and run it now. Returns True if one ran."""
+        if self._pending is None:
             return False
         self._timer_object().stop()
         return self._fire()
@@ -75,58 +58,64 @@ class RefreshScheduler:
         return self._timer
 
     def _fire(self) -> bool:
-        etabs, self._etabs = self._etabs, None
-        if etabs is None:
+        pending, self._pending = self._pending, None
+        if pending is None:
             return False
-        return refresh_view(etabs)
+        etabs, action = pending
+        try:
+            return bool(action(etabs))
+        except Exception:  # noqa: BLE001 — ETABS busy or model closed
+            return False
 
 
-_scheduler: RefreshScheduler = RefreshScheduler()
+_scheduler: SelectionScheduler = SelectionScheduler()
 
 
-def set_refresh_scheduler(scheduler) -> None:
+def set_selection_scheduler(scheduler) -> None:
     """Replace the module scheduler (tests use a synchronous stand-in)."""
     global _scheduler
     _scheduler = scheduler
 
 
-def flush_pending_refresh() -> bool:
-    """Repaint now if a refresh is waiting, so it cannot fire mid-command.
+def flush_pending_selection() -> bool:
+    """Run a waiting selection now, so it cannot fire mid-command.
 
-    A deferred repaint left over from a click must not land while another
+    A deferred selection left over from a click must not land while another
     command is driving COM.
     """
     return _scheduler.flush()
 
 
-def select_frame(etabs, name: str) -> bool:
-    """Select the frame called *name* (an ETABS unique name) and repaint.
+def _view(etabs):
+    """Return ``etabs.view`` (the etabs_api View facade), or None."""
+    return getattr(etabs, "view", None)
 
-    The selection is applied at once; the repaint is scheduled so the click
-    handler returns without waiting on ETABS.
+
+def select_frame(etabs, name: str) -> bool:
+    """Select the frame called *name* (an ETABS unique name).
+
+    Delegates to ``etabs.view.show_frame``, which clears the selection, selects
+    the frame and refreshes the view. The call is coalesced, not the logic.
     """
-    sap = _sapmodel(etabs)
-    if sap is None or not name:
+    view = _view(etabs)
+    if view is None or not name:
         return False
-    try:
-        sap.SelectObj.ClearSelection()
-        sap.FrameObj.SetSelected(str(name), True)
-    except Exception:  # noqa: BLE001
-        return False
-    _scheduler.request(etabs)
+    _scheduler.request(etabs, lambda e: e.view.show_frame(str(name)))
     return True
 
 
 def select_frame_by_label_and_story(etabs, label: str, story: str) -> bool:
-    """Select a frame by its label and story, as the original P-M-M table did."""
-    sap = _sapmodel(etabs)
-    if sap is None or not label or not story:
+    """Select a frame by its label and story, as the original P-M-M table did.
+
+    Delegates to ``etabs.view.show_frame_with_lable_and_story``.
+    """
+    view = _view(etabs)
+    if view is None or not label or not story:
         return False
-    try:
-        name = sap.FrameObj.GetNameFromLabel(str(label), str(story))[0]
-    except Exception:  # noqa: BLE001
-        return False
-    return select_frame(etabs, name)
+    _scheduler.request(
+        etabs, lambda e: e.view.show_frame_with_lable_and_story(str(label), str(story))
+    )
+    return True
 
 
 def make_cell_handler(etabs, resolve: Callable[[int, int], str | None]) -> CellHandler:

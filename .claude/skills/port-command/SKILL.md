@@ -33,6 +33,10 @@ Write these down before editing anything. Every row is a potential regression.
 
 ## 3. Structure the port
 
+- **Check `etabs_api` before writing anything that touches ETABS.** Selecting,
+  reading tables, running analysis, writing sections — the library already has
+  it. Search `G:\etabs_api\src\etabs_api` for the method and call it. A parallel
+  implementation in this repo is a bug, even if it works.
 - Pure engineering math goes in `src/civiltools/core/` as a function taking plain values.
   No Qt, no COM. Write its test first.
 - The dialog/command calls that function and only handles Qt wiring.

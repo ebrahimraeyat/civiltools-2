@@ -27,6 +27,14 @@ See [README.md](README.md) for install/build details. Don't duplicate that here.
 - `building/`, `dxf/`, `wind/`, `db/` — domain helpers (live loads, DWG/DXF read, wind, CSV data).
 - `licensing/` — trial + hardware-locked serial keys.
 
+**This app is a GUI over `etabs_api`.** The library owns every ETABS operation —
+selecting, reading tables, running analysis, writing sections. civilTools owns
+widgets, layout, and orchestration. When a task looks like "do X in ETABS", `X`
+is almost certainly already a method on `EtabsModel` or one of its facades
+(`etabs.view`, `etabs.frame_obj`, `etabs.story`, `etabs.design`,
+`etabs.load_cases`, `etabs.prop_frame`, `etabs.database`, `etabs.analyze`, …).
+Find it and call it; do not reimplement it here.
+
 **Entry flow:** [`__main__.py`](src/civiltools/__main__.py) runs the license check *before* heavy imports, then [`app.py`](src/civiltools/app.py) builds `QApplication` + `MainWindow`. Keep GUI/ETABS imports lazy in startup paths.
 
 ## Adding a command (most common task)
@@ -77,6 +85,19 @@ Hard rules. A change that breaks one of these is not ready to commit.
    optional; a fallback invented during the port is.
 8. **Never edit generated or vendored trees** — `dist/`, `build_nuitka.build/`, `resources/`,
    `*_rc.py`, and the `section/sectionproperties` style ports. Change the source instead.
+9. **Never reimplement what `etabs_api` already does.** Before writing a function that touches
+   ETABS — selecting an object, reading a table, running analysis, setting a section, opening a
+   file — search the library for it:
+
+   ```
+   grep -rn "def <likely_name>" G:\etabs_api\src\etabs_api
+   ```
+
+   Call the library method. If the library is missing something, say so and propose the change
+   there (a separate commit in the other repository), rather than growing a parallel copy here.
+   The only thing civilTools should add around a library call is presentation: when to call it,
+   how to show the result, and what the user sees while it runs. `gui/frame_selection.py` is the
+   worked example — it delegates to `etabs.view.show_frame` and only adds click coalescing.
 
 ### Token discipline
 
