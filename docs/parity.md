@@ -32,7 +32,7 @@ Last full comparison: 2026-12-14.
 | `civilTools_control_joint_shear` | `py_widget/control/control_joint_shear.py` | `commands/joint_shear.py` | ✅ | |
 | `civilTools_check_deflection_of_beams` | `py_widget/control/control_deflection_of_beams.py` | `commands/beam_deflection.py` | ✅ | |
 | `civilTools_check_deflection` | `py_widget/control/control_deflection.py` | — | ❌ | Full deflection check with nonlinear combination creation, equivalent loads, main-file swap. |
-| `civilTools_check_deflection_of_slab` | `py_widget/control/control_deflection_of_slab.py` | — | ❌ | |
+| `civilTools_check_deflection_of_slab` | `py_widget/control/control_deflection_of_slab.py` | `commands/slab_deflection.py` | ⚠️ | Runs `etabs_api.area.get_deflection_of_slab` (cracked model, nonlinear cases, analysis) and reopens the main file. The original then drew the deflected mesh in FreeCAD; `viewer/` has no mesh-result layer yet, so the port lists the nodal displacements instead. |
 | `civilTools_checklist_pdf_control` | `gui_civiltools/control/gui_checklist_pdf_control.py` | — | ❌ | |
 | `civilTools_diaphragm_applied_forces` | `py_widget/control/diaphragm_applied_forces.py` | `commands/diaphragm_forces.py` | ✅ | |
 | `civilTools_run_and_design_concrete_frame` | `gui_civiltools/tools/gui_run_design.py` | `commands/design_columns.py` | ✅ | Gradient restored in `e33fb8a`, editable section combo in `6e4c4cd`. |

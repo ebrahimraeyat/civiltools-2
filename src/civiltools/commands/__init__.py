@@ -32,6 +32,7 @@ from civiltools.commands import (  # noqa: E402, F401
     weakness,
     story_stiffness,
     beam_deflection,
+    slab_deflection,
     columns_100_30,
     columns_control,
     controls_input,
