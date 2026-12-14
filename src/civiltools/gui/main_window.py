@@ -529,6 +529,8 @@ class MainWindow(QMainWindow):
             return
 
         # ── Dialog-based command (loads .ui file) ───────────────────
+        # A deferred table repaint must not fire while this command drives COM.
+        frame_selection.flush_pending_refresh()
         self._poll_busy = True   # prevent COM re-entrancy from the 10s timer
         try:
             if cmd_class.dialog_class:
