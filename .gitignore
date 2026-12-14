@@ -12,7 +12,7 @@ venv/
 
 # Build artifacts
 build_nuitka.build/
-build/
+build/*/
 *.spec
 
 # IDE
