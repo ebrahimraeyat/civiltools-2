@@ -17,7 +17,6 @@ import pandas as pd
 
 from civiltools.commands import register
 from civiltools.commands.base import BaseCommand, CommandParam, CommandResult
-from civiltools.core.seismic import SeismicInputError, allowable_drift, drift_limit
 
 
 @register
@@ -47,16 +46,22 @@ class DriftCheck(BaseCommand):
             no_story = int(params["no_story"])
             cdx = float(params["cdx"])
             cdy = float(params["cdy"])
-            # Fail before touching ETABS if the limits cannot be formed.
-            allowable_drift(no_story, cdx)
-            allowable_drift(no_story, cdy)
-        except (KeyError, TypeError, ValueError, SeismicInputError) as exc:
+        except (KeyError, TypeError, ValueError) as exc:
             return CommandResult(
                 title="Drift Check",
                 ok=False,
                 error=(
                     "Story count and Cd are required to pick the allowable drift "
                     f"({exc}).\n\nRun Project Settings first."
+                ),
+            )
+        if no_story < 1 or cdx <= 0 or cdy <= 0:
+            return CommandResult(
+                title="Drift Check",
+                ok=False,
+                error=(
+                    "Story count must be at least 1 and Cd must be positive. "
+                    "Run Project Settings first."
                 ),
             )
 
@@ -104,9 +109,7 @@ class DriftCheck(BaseCommand):
                 pass
 
         summary = (
-            f"Stories={no_story} → limit {drift_limit(no_story):.3f} | "
-            f"Cdx={cdx:g} → {allowable_drift(no_story, cdx):.4f}, "
-            f"Cdy={cdy:g} → {allowable_drift(no_story, cdy):.4f}  →  "
+            f"Stories={no_story}, Cdx={cdx:g}, Cdy={cdy:g}  →  "
             f"{'ALL DRIFTS OK' if all_ok else 'DRIFT EXCEEDS LIMIT'}"
         )
 

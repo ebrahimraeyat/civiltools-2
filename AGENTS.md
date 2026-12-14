@@ -70,8 +70,11 @@ Hard rules. A change that breaks one of these is not ready to commit.
 2. **Read the original before touching a port.** Open the matching file in the FreeCAD addon and
    name it in the commit message (e.g. `Ported from py_widget/drift.py`). A port that was not
    compared against the original is a guess.
-3. **Engineering formulas live in `core/`, as pure functions with tests.** Dialogs and commands
-   call them; they never carry the formula inline. `core/` stays free of Qt and COM imports.
+3. **Engineering formulas live in `core/`, as pure functions with tests** — unless `etabs_api`
+   already owns the rule. In that case call the library and do not restate the formula here; a
+   second copy drifts. `core/seismic.py` was removed for exactly this reason: `get_drifts` already
+   applies the 0.025/0.02 story-drift rule. Dialogs and commands call these helpers; they never
+   carry the formula inline. `core/` stays free of Qt and COM imports.
 4. **No silent defaults for engineering quantities.** A missing setting is an explicit error with
    a message naming the fix ("Run Project Settings first"), never `d.get("key", <made-up>)`.
    A wrong default here is a safety bug, not a UX nit.

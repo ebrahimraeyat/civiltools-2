@@ -15,7 +15,7 @@ Last full comparison: 2026-12-14.
 
 | Original command | Original source | Port | Status | Notes |
 |---|---|---|---|---|
-| `civil_automatic_drift` | `py_widget/drift.py` | `commands/drift.py` + `gui/dialogs/drift_dialog.py` | ✅ | Fixed in `3671d03`: inputs read strictly, Allowable Drift recomputed from `core/seismic.py`, T-file workflow and 2nd-system Cd fallback restored. |
+| `civil_automatic_drift` | `py_widget/drift.py` | `commands/drift.py` + `gui/dialogs/drift_dialog.py` | ✅ | Fixed in `3671d03`: inputs read strictly, T-file workflow and 2nd-system Cd fallback restored. The limit itself is `etabs_api.get_drifts`'s job — the dialog only supplies correct inputs. |
 | `civil_show_torsion` | `py_widget/torsion.py` | `commands/torsion.py` | ✅ | `TorsionModel` colours ≤1.2 / 1.2–1.4 / >1.4. |
 | `civil_get_weakness` | `py_widget/get_weakness.py` | `commands/weakness.py` | ✅ | |
 | `civil_get_weakness_torsion` | `py_widget/control/get_weakness_torsion.py` | `commands/weakness.py` | ⚠️ | Torsion-weakness variant merged into the generic weakness dialog; verify the torsion output columns still appear. |

@@ -92,54 +92,33 @@ def _drift_frame(allowable="0.0056"):
     )
 
 
-class TestRecomputeAllowableDrift:
-    def test_tall_building_gets_0_0044_for_cd_4_5(self):
-        df = DriftDialog.recompute_allowable_drift(_drift_frame(), 10, 4.5, 4.5)
-        assert set(df["Allowable Drift"]) == {"0.0044"}
-
-    def test_short_building_gets_0_0056_for_cd_4_5(self):
-        df = DriftDialog.recompute_allowable_drift(_drift_frame(), 4, 4.5, 4.5)
-        assert set(df["Allowable Drift"]) == {"0.0056"}
-
-    def test_overrides_a_stale_value_from_the_library(self):
-        # The library returned 0.0056 because it was called with no_story=1.
-        df = DriftDialog.recompute_allowable_drift(_drift_frame("0.0056"), 10, 4.5, 4.5)
-        assert set(df["Allowable Drift"]) == {"0.0044"}
-
-    def test_direction_picks_its_own_cd(self):
-        df = DriftDialog.recompute_allowable_drift(_drift_frame(), 10, 4.5, 5.0)
-        by_direction = dict(zip(df["Item"], df["Allowable Drift"], strict=True))
-        assert by_direction["Diaphragm X"] == "0.0044"   # 0.02 / 4.5
-        assert by_direction["Diaphragm Y"] == "0.0040"   # 0.02 / 5.0
-
-    def test_missing_column_is_left_alone(self):
-        df = _drift_frame().drop(columns=["Allowable Drift"])
-        out = DriftDialog.recompute_allowable_drift(df, 10, 4.5, 4.5)
-        assert "Allowable Drift" not in out.columns
-
-    def test_original_frame_not_mutated(self):
-        df = _drift_frame()
-        DriftDialog.recompute_allowable_drift(df, 10, 4.5, 4.5)
-        assert set(df["Allowable Drift"]) == {"0.0056"}
-
-
 class TestBuildSummary:
-    def test_summary_names_story_count_and_limits(self):
-        df = DriftDialog.recompute_allowable_drift(_drift_frame(), 10, 4.5, 4.5)
-        summary = DriftDialog.build_summary(df, 10, 4.5, 4.5)
+    def test_reports_the_limit_the_library_applied(self):
+        summary = DriftDialog.build_summary(_drift_frame("0.0044"), 10, 4.5, 4.5)
         assert "Stories=10" in summary
-        assert "0.020" in summary
+        assert "0.0044" in summary
+
+    def test_reports_both_direction_limits(self):
+        df = _drift_frame("0.0044")
+        df.loc[df["Item"] == "Diaphragm Y", "Allowable Drift"] = "0.0040"
+        summary = DriftDialog.build_summary(df, 10, 4.5, 5.0)
+        assert "0.0040" in summary
         assert "0.0044" in summary
 
     def test_passing_building_says_ok(self):
-        df = DriftDialog.recompute_allowable_drift(_drift_frame(), 10, 4.5, 4.5)
-        assert "ALL DRIFTS OK" in DriftDialog.build_summary(df, 10, 4.5, 4.5)
+        summary = DriftDialog.build_summary(_drift_frame("0.0044"), 10, 4.5, 4.5)
+        assert "ALL DRIFTS OK" in summary
 
     def test_failing_rows_are_counted(self):
-        df = DriftDialog.recompute_allowable_drift(_drift_frame(), 10, 4.5, 4.5)
+        df = _drift_frame("0.0044")
         df.loc[0, "Max Drift"] = 0.0099
         summary = DriftDialog.build_summary(df, 10, 4.5, 4.5)
         assert "EXCEEDS LIMIT in 1 row" in summary
+
+    def test_missing_column_does_not_crash(self):
+        df = _drift_frame().drop(columns=["Allowable Drift"])
+        summary = DriftDialog.build_summary(df, 10, 4.5, 4.5)
+        assert "not reported" in summary
 
 
 class TestTwoSystemCd:

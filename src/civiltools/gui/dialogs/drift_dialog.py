@@ -23,7 +23,6 @@ from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QDialog, QMessageBox, QVBoxLayout
 
 from civiltools.commands.base import CommandResult
-from civiltools.core.seismic import allowable_drift, drift_limit
 from civiltools.etabs import config
 from civiltools.etabs.config import get_settings_from_etabs
 from civiltools.gui.busy_dialog import BusyDialog
@@ -284,7 +283,6 @@ class DriftDialog(QDialog):
             return
 
         df = pd.DataFrame(ret[0], columns=ret[1])
-        df = self.recompute_allowable_drift(df, no_of_stories, cdx, cdy)
 
         analysis_type = "Dynamic" if tab == 1 else "Static"
         show_separate = self.ui.show_separate_checkbox.isChecked()
@@ -327,22 +325,25 @@ class DriftDialog(QDialog):
 
     @staticmethod
     def build_summary(df: pd.DataFrame, no_story: int, cdx: float, cdy: float) -> str:
-        """One line naming the story count, Cd, and the resulting limits.
+        """One line naming the inputs and the limits ETABS actually applied.
 
-        Showing the basis makes a wrong project setting obvious instead of
-        leaving it to look like a plausible number.
+        The limits are read from the returned table, not recomputed: the rule
+        lives in ``etabs_api.get_drifts``. Showing them makes a wrong project
+        setting obvious instead of leaving it to look like a plausible number.
         """
-        limit = drift_limit(no_story)
-        over = 0
         if {"Max Drift", "Allowable Drift"} <= set(df.columns):
             max_drift = pd.to_numeric(df["Max Drift"], errors="coerce")
             allowable = pd.to_numeric(df["Allowable Drift"], errors="coerce")
             over = int((max_drift > allowable).sum())
+            limits = sorted({f"{v:.4f}" for v in allowable.dropna().unique()})
+        else:
+            over = 0
+            limits = []
         verdict = "ALL DRIFTS OK" if over == 0 else f"DRIFT EXCEEDS LIMIT in {over} row(s)"
+        limit_text = ", ".join(limits) if limits else "not reported"
         return (
-            f"Stories={no_story} → limit {limit:.3f} | "
-            f"Cdx={cdx:g} → {allowable_drift(no_story, cdx):.4f}, "
-            f"Cdy={cdy:g} → {allowable_drift(no_story, cdy):.4f}  →  {verdict}"
+            f"Stories={no_story}, Cdx={cdx:g}, Cdy={cdy:g} | "
+            f"Allowable Drift = {limit_text}  →  {verdict}"
         )
 
     @staticmethod
@@ -387,30 +388,6 @@ class DriftDialog(QDialog):
         if not data:
             return
         self._etabs.apply_cfactors_to_edb(data, d=d)
-
-    @staticmethod
-    def recompute_allowable_drift(df: pd.DataFrame, no_story: int, cdx: float, cdy: float):
-        """Rewrite the Allowable Drift column from the settings actually used.
-
-        ``etabs_api.get_drifts`` computes the same column with the same rule, but
-        it is installed from GitHub; a stale copy there would keep the old number
-        without any sign. Recomputing here keeps this dialog authoritative.
-        """
-        if "Allowable Drift" not in df.columns:
-            return df
-        item_col = "Item" if "Item" in df.columns else None
-        values = []
-        for _, row in df.iterrows():
-            direction = ""
-            if item_col is not None:
-                direction = str(row[item_col]).strip().upper()
-            elif "OutputCase" in df.columns:
-                direction = str(row["OutputCase"]).strip().upper()
-            cd = cdy if direction.endswith("Y") else cdx
-            values.append(f"{allowable_drift(no_story, cd):.4f}")
-        df = df.copy()
-        df["Allowable Drift"] = values
-        return df
 
     def _get_load_cases(self, tab: int):
         """Get selected load cases from the active tab."""
