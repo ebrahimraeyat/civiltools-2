@@ -12,7 +12,27 @@ See [README.md](README.md) for install/build details. Don't duplicate that here.
 - Tests: `pytest`. Config in [pytest.ini](pytest.ini); `qt_api = pyside6`, tests live in [tests/](tests).
 - Lint/format: `ruff` — `line-length = 100`, target `py312`, rules `E,F,W,I,N,UP` (see [pyproject.toml](pyproject.toml)).
 - Builds: `python build/build_pyinstaller.py` (dev) or `python build/build_nuitka.py` (source-protected release).
+  **Do not build for a normal code change.** Builds are rare and slow; the developer runs the app from source
+  with `run.bat`, which imports `src/` directly. Only rebuild when the packaging itself changed (bundled data,
+  hidden imports) or when cutting a release.
 - `etabs-api` is an **external dependency** installed from `https://github.com/ebrahimraeyat/etabs_api2.git`; `G:\etabs_api\src` is only a local development fallback. ETABS commands need a *running* ETABS instance to execute.
+
+### Development loop
+
+`run.bat` is the normal way to run the app while working. It:
+
+- finds the `civiltools` environment's `python.exe` directly (no `conda run`, which costs ~1.4 s per call),
+  and puts the environment's `Library\bin` on `PATH` so numpy/MKL DLLs load without `conda activate`;
+- puts `src/` first on `PYTHONPATH`, so `import civiltools` resolves to this checkout;
+- points `ETABS_API_PATH` at the local `G:\etabs_api` checkout (override with `ETABS_API_DEV_DIR`), and
+  runs `pip install --editable` for it only when the editable link in site-packages is missing;
+- compiles `civiltools_rc.py` only when the file is missing.
+
+Icons are loaded from `src/civiltools/gui/icons/` by filename — never from a Qt resource path. Add a command's
+icon to `COMMAND_ICONS` in [gui/icons/__init__.py](src/civiltools/gui/icons/__init__.py); a command without an
+entry falls back to `<command_id>.svg`, then to the app icon, and `tests/test_command_icons.py` fails if the
+result renders blank.
+
 
 ## Architecture
 
