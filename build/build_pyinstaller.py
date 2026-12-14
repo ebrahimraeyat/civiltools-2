@@ -88,6 +88,23 @@ def _add_data_arg(source: Path, destination: str) -> list[str]:
     return ["--add-data", f"{source}{os.pathsep}{destination}"]
 
 
+def _runtime_imported_packages() -> list[str]:
+    """Submodules reached only through a string, e.g. ``dialog_class``.
+
+    ``BaseCommand.dialog_class`` and the menu model name are strings that
+    ``importlib`` resolves at click time, so PyInstaller's static analysis
+    cannot see them. Collecting the packages whole keeps every dialog and
+    command in the bundle instead of a hand-kept list that goes stale.
+    """
+    from PyInstaller.utils.hooks import collect_submodules
+
+    packages = ("civiltools.commands", "civiltools.gui.dialogs")
+    names: list[str] = []
+    for package in packages:
+        names.extend(collect_submodules(package, on_error="ignore"))
+    return names
+
+
 def build() -> int:
     """Run PyInstaller with the civilTools configuration."""
     cmd = [
@@ -105,7 +122,8 @@ def build() -> int:
         "--collect-all", "etabs_api",
     ]
 
-    for name in HIDDEN_IMPORTS:
+    hidden = list(HIDDEN_IMPORTS) + _runtime_imported_packages()
+    for name in hidden:
         cmd += ["--hidden-import", name]
     for name in EXCLUDES:
         cmd += ["--exclude-module", name]
