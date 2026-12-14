@@ -142,3 +142,11 @@ Both used to be done here because the library had no method for them. They now l
 
 When adding a command, check this list before writing a helper: the answer may already be a
 library method with a parameter for the difference you need.
+
+## Known defects in `etabs_api`
+
+Found while porting; they belong upstream, not here.
+
+| Defect | Effect | Where |
+|---|---|---|
+| `export_plans_to_dxf` looks for `etabs_api_export/templates/dxf/TEMPLATE_PLANS_OF_STORIES.dxf`, but the file sits in `templates/templates/dxf/`. | `ezdxf.readfile` raises and the exporter silently falls back to `ezdxf.new('R2010')`, so exported plans lose the template's layers and title block. | `etabs_api/etabs_api_export/export_plans_to_dxf.py` (`export_to_dxf`, `export_to_dxf_beam_rebars`) |
