@@ -49,6 +49,9 @@ from civiltools.building.rebar_block_parsing import (
 )
 
 CURVE_TYPES = ("AcDbLine", "AcDbPolyline", "AcDb2dPolyline")
+# Linear dimensions: the drawing checks read their Measurement as the length
+# a bar row spans.
+DIM_TYPES = ("AcDbRotatedDimension", "AcDbAlignedDimension")
 LEADER_TYPES = ("AcDbLeader", "AcDbMLeader")
 WARNING_LAYER = "ListoferWarnings"
 RED = 1
@@ -175,10 +178,13 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
 
         Sheet blocks are ordinary top-level block references. Rebar blocks are
         ordinary (non-nested) block references carrying DES1 and DES2 attributes.
+        Linear dimensions are kept too: they are what the drawing checks compare
+        a bar row's count against.
         """
         self.block_index = {}
         self.curve_refs = []
         self.text_refs = []
+        self.dim_refs = []
         self._sheet_refs = []
         # scan_document() runs again on every 'Re-read selection' and once per
         # exported sheet, so the leader cache must not accumulate duplicates.
@@ -229,6 +235,12 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
             elif oname in CURVE_TYPES:
                 try:
                     self.curve_refs.append((obj, oname, str(obj.Layer)))
+                except Exception:
+                    pass
+
+            elif oname in DIM_TYPES:
+                try:
+                    self.dim_refs.append(obj)
                 except Exception:
                     pass
 

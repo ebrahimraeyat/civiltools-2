@@ -1,0 +1,40 @@
+"""Check the open AutoCAD drawing for listofer mistakes, one rebar type at a time.
+
+Run it from a terminal with the drawing open in AutoCAD::
+
+    python check_rebar_drawing.py
+
+The first checker is the U-shaped bar (``TU``):
+
+* the drawn U mark's length, times the drawing factor, must equal ``L=``;
+* the dimension line that crosses that mark, divided by the bar spacing plus
+  one, must equal the written count (``n``);
+* ``n`` and the count written in ``DES1`` must agree.
+
+The rules live in :mod:`civiltools.building.rebar_drawing_checker`; the pure
+helpers in :mod:`civiltools.building.listofer_checks` are reusable for the
+listofer itself.
+
+Every offending block is circled in the drawing itself — red for an error,
+yellow for a note — with a numbered panel on the ``ListoferWarnings`` layer.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parent
+_SRC = _ROOT / "src"
+if _SRC.is_dir() and str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from civiltools.building.rebar_drawing_checker import run  # noqa: E402
+
+
+if __name__ == "__main__":
+    # The foundation plans are drawn in cm at 1:100: one model unit is 100 cm.
+    result = run(drawing_scale=100.0, unit="cm")
+    errors = sum(1 for issue in result["issues"] if issue.severity == "error")
+    print()
+    print(f"done: {len(result['issues'])} issue(s), {errors} error(s)")
