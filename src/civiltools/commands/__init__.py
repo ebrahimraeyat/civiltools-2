@@ -45,6 +45,7 @@ from civiltools.commands import (  # noqa: E402, F401
     earthquake_factor,
     beam_j,
     assign_commands,
+    assign_frame_sections,
     live_load,
     # ── Define ──────────────────────────────────────────────────
     explode_seismic,
