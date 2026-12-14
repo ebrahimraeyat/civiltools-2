@@ -25,19 +25,23 @@ class _FakeView:
         self.refreshed = 0
         self.label_map: dict[tuple[str, str], str] = {}
 
-    def show_frame(self, name):
-        self.calls.append(("show_frame", name))
+    def show_frame(self, name, refresh=True):
+        self.calls.append(("show_frame", name, refresh))
         self.cleared += 1
         self.selected.append(name)
-        self.refreshed += 1
+        if refresh:
+            self.refreshed += 1
         return True
 
-    def show_frame_with_lable_and_story(self, label, story):
-        self.calls.append(("show_frame_with_lable_and_story", label, story))
+    def show_frame_with_lable_and_story(self, label, story, refresh=True):
+        self.calls.append(("show_frame_with_lable_and_story", label, story, refresh))
         name = self.label_map.get((label, story))
         if not name:
             return False
-        return self.show_frame(name)
+        return self.show_frame(name, refresh=refresh)
+
+    def refresh_view(self):
+        self.refreshed += 1
 
 
 class _FakeEtabs:
@@ -53,7 +57,11 @@ class _ImmediateScheduler:
 
     def request(self, etabs, action):
         self.requests += 1
-        return action(etabs)
+        result = action(etabs)
+        view = getattr(etabs, "view", None)
+        if view is not None:
+            view.refresh_view()
+        return result
 
     def flush(self):
         return False
@@ -84,14 +92,14 @@ def _names_frame():
 class TestSelectFrame:
     def test_delegates_to_view_show_frame(self, etabs):
         assert frame_selection.select_frame(etabs, "31")
-        assert etabs.view.calls == [("show_frame", "31")]
+        assert etabs.view.calls == [("show_frame", "31", False)]
 
     def test_repeated_selection_calls_the_library_every_time(self, etabs):
         # The port used to skip this case, which is why only the first click
         # ever showed up in ETABS.
         frame_selection.select_frame(etabs, "31")
         frame_selection.select_frame(etabs, "31")
-        assert etabs.view.calls == [("show_frame", "31"), ("show_frame", "31")]
+        assert etabs.view.calls == [("show_frame", "31", False), ("show_frame", "31", False)]
 
     def test_empty_name_is_ignored(self, etabs):
         assert not frame_selection.select_frame(etabs, "")
@@ -106,8 +114,8 @@ class TestSelectByLabelAndStory:
         etabs.view.label_map[("C1", "Story2")] = "31"
         assert frame_selection.select_frame_by_label_and_story(etabs, "C1", "Story2")
         assert etabs.view.calls == [
-            ("show_frame_with_lable_and_story", "C1", "Story2"),
-            ("show_frame", "31"),
+            ("show_frame_with_lable_and_story", "C1", "Story2", False),
+            ("show_frame", "31", False),
         ]
 
     def test_unknown_label_selects_nothing(self, etabs):
@@ -167,7 +175,7 @@ class TestSelectionScheduler:
         frame_selection.select_frame(etabs, "31")
         assert etabs.view.calls == []
         qtbot.wait(150)
-        assert etabs.view.calls == [("show_frame", "31")]
+        assert etabs.view.calls == [("show_frame", "31", False)]
 
     def test_burst_of_clicks_gives_one_library_call(self, qtbot, etabs):
         scheduler = frame_selection.SelectionScheduler(delay_ms=40)
@@ -175,7 +183,7 @@ class TestSelectionScheduler:
         for name in ("31", "32", "33", "34", "31"):
             frame_selection.select_frame(etabs, name)
         qtbot.wait(200)
-        assert etabs.view.calls == [("show_frame", "31")]
+        assert etabs.view.calls == [("show_frame", "31", False)]
 
     def test_latest_target_wins(self, qtbot, etabs):
         other = _FakeEtabs()
@@ -185,16 +193,16 @@ class TestSelectionScheduler:
         frame_selection.select_frame(other, "32")
         qtbot.wait(150)
         assert etabs.view.calls == []
-        assert other.view.calls == [("show_frame", "32")]
+        assert other.view.calls == [("show_frame", "32", False)]
 
     def test_flush_runs_now_and_cancels_the_pending_one(self, qtbot, etabs):
         scheduler = frame_selection.SelectionScheduler(delay_ms=500)
         frame_selection.set_selection_scheduler(scheduler)
         frame_selection.select_frame(etabs, "31")
         assert frame_selection.flush_pending_selection() is True
-        assert etabs.view.calls == [("show_frame", "31")]
+        assert etabs.view.calls == [("show_frame", "31", False)]
         qtbot.wait(150)
-        assert etabs.view.calls == [("show_frame", "31")]
+        assert etabs.view.calls == [("show_frame", "31", False)]
 
     def test_flush_with_nothing_pending(self):
         scheduler = frame_selection.SelectionScheduler(delay_ms=30)
@@ -204,7 +212,7 @@ class TestSelectionScheduler:
     def test_library_error_does_not_escape(self, qtbot):
         class _BrokenView:
             @staticmethod
-            def show_frame(name):
+            def show_frame(name, refresh=True):
                 raise RuntimeError("busy")
 
         class _Broken:

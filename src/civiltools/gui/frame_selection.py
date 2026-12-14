@@ -63,9 +63,16 @@ class SelectionScheduler:
             return False
         etabs, action = pending
         try:
-            return bool(action(etabs))
+            action(etabs)
         except Exception:  # noqa: BLE001 — ETABS busy or model closed
             return False
+        view = _view(etabs)
+        if view is not None:
+            try:
+                view.refresh_view()
+            except Exception:  # noqa: BLE001
+                pass
+        return True
 
 
 _scheduler: SelectionScheduler = SelectionScheduler()
@@ -94,13 +101,13 @@ def _view(etabs):
 def select_frame(etabs, name: str) -> bool:
     """Select the frame called *name* (an ETABS unique name).
 
-    Delegates to ``etabs.view.show_frame``, which clears the selection, selects
-    the frame and refreshes the view. The call is coalesced, not the logic.
+    Delegates to ``etabs.view.show_frame`` with ``refresh=False``; the repaint
+    is coalesced here so a burst of clicks costs one ``RefreshView``.
     """
     view = _view(etabs)
     if view is None or not name:
         return False
-    _scheduler.request(etabs, lambda e: e.view.show_frame(str(name)))
+    _scheduler.request(etabs, lambda e: e.view.show_frame(str(name), refresh=False))
     return True
 
 
@@ -113,7 +120,10 @@ def select_frame_by_label_and_story(etabs, label: str, story: str) -> bool:
     if view is None or not label or not story:
         return False
     _scheduler.request(
-        etabs, lambda e: e.view.show_frame_with_lable_and_story(str(label), str(story))
+        etabs,
+        lambda e: e.view.show_frame_with_lable_and_story(
+            str(label), str(story), refresh=False
+        ),
     )
     return True
 

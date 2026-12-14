@@ -130,15 +130,15 @@ Last full comparison: 2026-12-14.
 checkout (271 files differed). Never trust a passing test run to reflect the working tree unless
 `conftest.py` is present.
 
-## Library gaps to raise in `etabs_api` (not to reimplement here)
+## Behaviours moved into `etabs_api`
 
-These are currently done in the GUI because the library has no method for them. Each is a
-candidate for `G:\etabs_api`, in its own commit there, after which the local code goes away.
+Both used to be done here because the library had no method for them. They now live upstream
+(commit `cdd0c59` in `G:\etabs_api`), and civilTools only calls them.
 
-| Behaviour | Where it lives now | What the library has |
+| Behaviour | Library method | civilTools call site |
 |---|---|---|
-| Collapse the concrete-column design summary to one row per column, keeping the governing (max) `PMMRatio` | `commands/design_columns.py` groupby | `design.get_concrete_columns_pmm_table()` returns every station/combo row |
-| Coalescing rapid table clicks into one ETABS call | `gui/frame_selection.py` | `view.show_frame` refreshes synchronously on every call |
+| Collapse the concrete-column design summary to the governing (max) `PMMRatio` row per column | `design.get_concrete_columns_pmm_summary()` | `commands/design_columns.py` |
+| Select a frame without paying for `RefreshView` on every call | `view.show_frame(..., refresh=False)` | `gui/frame_selection.py`, which coalesces the repaint |
 
-Note: the 0.025/0.02 story-drift rule is **not** on this list — `etabs_obj.get_drifts` already
-applies it, so civilTools must not restate it.
+When adding a command, check this list before writing a helper: the answer may already be a
+library method with a parameter for the difference you need.
