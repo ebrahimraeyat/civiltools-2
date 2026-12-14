@@ -66,7 +66,7 @@ Last full comparison: 2026-12-14.
 | `civilTools_create_frame_sections` / `civiltools_frame_sections` | — | ❌ | Frame-section builder (steel/concrete catalogs). |
 | `civilTools_create_push_load_combinations` | — | ❌ | |
 | `create_load_combinations_for_nonlinear_deflection` | — | ❌ | Pairs with the missing deflection check. |
-| `civiltools_load_combinations_to_f2k` | — | ❌ | |
+| `civiltools_load_combinations_to_f2k` | `py_widget/define/load_combinations_to_f2k.py` | `commands/load_combinations_to_f2k.py` | ✅ | Filtering is `load_combinations.get_load_combinations_of_type` + `database.get_design_load_combinations`; the write is `create_f2k.CreateF2kFile`. The disabled Help button was dropped. |
 
 ## Edit / Tools
 

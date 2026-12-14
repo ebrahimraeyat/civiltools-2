@@ -49,6 +49,7 @@ from civiltools.commands import (  # noqa: E402, F401
     explode_seismic,
     define_commands,
     define_axes,
+    load_combinations_to_f2k,
     # ── Tools ───────────────────────────────────────────────────
     tools_commands,
     backups,
