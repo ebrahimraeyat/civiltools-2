@@ -142,6 +142,7 @@ from civiltools.commands import REGISTRY
 from civiltools.commands.base import BaseCommand, CommandResult
 from civiltools.gui import table_models
 from civiltools.gui import delegates
+from civiltools.gui import frame_selection
 from civiltools.gui.result_widget import ResultWidget
 from civiltools.gui.result_persistence import persist_result_table
 from civiltools.gui.connect_dialog import ConnectDialog
@@ -319,6 +320,10 @@ class MainWindow(QMainWindow):
             # FreeCAD ControlColumnResultWidget.row_clicked → etabs.view.show_frame
             cell_selected = self._columns_control_selection_handler(result.kwargs)
             pause_poll = True
+        elif model_name == "ColumnsPMMModel":
+            # FreeCAD show_results(function=show_frame_with_lable_and_story)
+            cell_selected = self._columns_pmm_selection_handler(result)
+            pause_poll = True
 
         # Build DataFrame
         if result.dataframe is not None:
@@ -390,35 +395,50 @@ class MainWindow(QMainWindow):
             self._poll_timer.start()
 
     def _columns_control_selection_handler(self, kwargs: dict):
-        """Select the clicked frame in ETABS (no RefreshView — that freezes UI)."""
+        """Select the clicked column frame in ETABS on every click.
+
+        The original called ``etabs.view.show_frame`` for each click; that
+        clears the selection, selects the frame and refreshes the view. A
+        "same as last time" guard was added during the port and made every
+        click after the first do nothing, so it is gone.
+        """
         etabs = kwargs.get("etabs")
         names_df = kwargs.get("columns_type_names_df")
         if etabs is None or names_df is None:
             return None
 
-        last_name: list[str | None] = [None]
+        def resolve(row: int, col: int):
+            return names_df.iat[row, col]
 
-        def show_frame(row: int, col: int):
+        return frame_selection.make_cell_handler(etabs, resolve)
+
+    def _columns_pmm_selection_handler(self, result):
+        """Select the clicked column frame in ETABS from the P-M-M table.
+
+        The original passed ``etabs.view.show_frame_with_lable_and_story`` and
+        built its arguments from the Label and Story columns. Same here, so the
+        frame is found by label + story rather than by a name column that the
+        design summary may not carry.
+        """
+        etabs = result.kwargs.get("etabs") if result.kwargs else None
+        df = result.dataframe
+        if etabs is None or df is None:
+            return None
+        columns = list(df.columns)
+        if "Label" not in columns or "Story" not in columns:
+            return None
+        i_label = columns.index("Label")
+        i_story = columns.index("Story")
+
+        def handler(row: int, col: int) -> None:
             try:
-                frame_name = names_df.iat[row, col]
+                label = df.iat[row, i_label]
+                story = df.iat[row, i_story]
             except Exception:
                 return
-            if pd.isna(frame_name) or frame_name == "":
-                return
-            name = str(frame_name)
-            if last_name[0] == name:
-                return
-            last_name[0] = name
-            # Keep COM on the UI/STA thread. Skip RefreshView — it is the main
-            # freeze source when ETABS is busy; SetSelected still highlights.
-            try:
-                sap = etabs.SapModel
-                sap.SelectObj.ClearSelection()
-                sap.FrameObj.SetSelected(name, True)
-            except Exception:
-                pass
+            frame_selection.select_frame_by_label_and_story(etabs, label, story)
 
-        return show_frame
+        return handler
 
     # ── ETABS connection ────────────────────────────────────────────
 

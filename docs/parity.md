@@ -116,7 +116,11 @@ Last full comparison: 2026-12-14.
    never ported and comes with `civilTools_design_shear_walls`.
 3. **Editable cells dropped.** `ColumnsPMMAll` allowed changing `DesignSect` via a combo delegate
    that pushed the new section to ETABS. **Fixed** in `6e4c4cd`.
-4. **T-file workflow truncated.** `apply_cfactors_to_edb`, `save_analytical_periods`, and the
+4. **Table click no longer selects the frame.** The original wired every click to
+   `etabs.view.show_frame`, which also calls `RefreshView()`. The port dropped the refresh and
+   skipped a repeated click on the same frame, so only the first click was visible; the P-M-M
+   table had no handler at all. **Fixed** in `frame_selection.py`.
+5. **T-file workflow truncated.** `apply_cfactors_to_edb`, `save_analytical_periods`, and the
    second-system Cd fallback were missing from the drift dialog. **Fixed** in `3671d03`.
 
 ## Test bootstrap gotcha

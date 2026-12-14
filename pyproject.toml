@@ -74,6 +74,7 @@ select = ["E", "F", "W", "I", "N", "UP"]
 "src/civiltools/gui/delegates.py" = ["N802"]
 # Fakes mirror the ETABS COM API, which is CamelCase (SetSection, GetProjectInfo…).
 "tests/test_pmm_delegate.py" = ["N802"]
+"tests/test_frame_selection.py" = ["N802"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
