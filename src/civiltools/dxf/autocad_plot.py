@@ -658,28 +658,27 @@ class AutocadPlotter:
 
     @staticmethod
     def _int_array(values: list[int]):
-        try:
-            import pythoncom
-            import win32com.client
+        """A ``SAFEARRAY`` of ``short`` — the type an AutoCAD filter expects.
 
-            return win32com.client.VARIANT(
-                pythoncom.VT_ARRAY | pythoncom.VT_I2, values
-            )
-        except ImportError:  # pragma: no cover
-            from comtypes.automation import VARIANT, VT_ARRAY, VT_I2
+        Built with comtypes, the library ``get_autocad_app`` connects with. A
+        win32com ``VARIANT`` cannot be passed to a comtypes object at all
+        ("Cannot put win32com.client.VARIANT ... in VARIANT").
+        """
+        from ctypes import c_short
 
-            return VARIANT(VT_ARRAY | VT_I2, values)
+        from comtypes.safearray import _midlSAFEARRAY
+
+        return _midlSAFEARRAY(c_short).create(list(values))
 
     @staticmethod
     def _variant_array(values: list[str]):
-        try:
-            import pythoncom
-            import win32com.client
+        """A ``SAFEARRAY`` of ``VARIANT`` holding strings.
 
-            return win32com.client.VARIANT(
-                pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, values
-            )
-        except ImportError:  # pragma: no cover
-            from comtypes.automation import VARIANT, VT_ARRAY, VT_VARIANT
+        The values must be plain ``str``: comtypes wraps them itself. Passing
+        ready-made ``VARIANT(VT_BSTR, ...)`` objects produces empty variants,
+        and AutoCAD then matches nothing while reporting no error.
+        """
+        from comtypes.automation import VARIANT
+        from comtypes.safearray import _midlSAFEARRAY
 
-            return VARIANT(VT_ARRAY | VT_VARIANT, values)
+        return _midlSAFEARRAY(VARIANT).create(list(values))

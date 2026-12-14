@@ -577,3 +577,33 @@ def test_the_fallback_can_be_turned_off(tmp_path):
     with pytest.raises(PlotError, match="method 2"):
         plotter.plot_block("b1", tmp_path / "1.pdf", way=2, fallback=False)
     assert doc.api_calls == []
+
+
+# ── selection filter marshalling ───────────────────────────────────────
+def test_the_filter_arrays_are_built_for_the_comtypes_connection():
+    """A win32com VARIANT cannot be handed to a comtypes object.
+
+    ``get_autocad_app`` connects through comtypes, so the filter arrays must
+    come from comtypes too; mixing the two raised
+    "Cannot put win32com.client.VARIANT ... in VARIANT" in the dialog.
+    """
+    from comtypes.automation import VT_I2, VT_VARIANT
+
+    types = AutocadPlotter._int_array([2, 0])
+    values = AutocadPlotter._variant_array(["KADR-A1", "INSERT"])
+
+    assert types._vartype_ == VT_I2
+    assert values._vartype_ == VT_VARIANT
+    assert list(types.unpack()) == [2, 0]
+    assert list(values.unpack()) == ["KADR-A1", "INSERT"]
+
+
+def test_the_filter_values_stay_plain_strings():
+    """comtypes wraps plain strings itself.
+
+    Wrapping them by hand (``VARIANT(VT_BSTR, ...)``) produced empty variants;
+    AutoCAD then matched nothing and reported no error at all.
+    """
+    values = AutocadPlotter._variant_array(["KADR-A1", "INSERT"])
+
+    assert [type(value) for value in values.unpack()] == [str, str]
