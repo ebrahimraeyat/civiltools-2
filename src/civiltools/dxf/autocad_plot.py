@@ -47,17 +47,39 @@ class PlotError(RuntimeError):
 # Pure helpers
 # ═══════════════════════════════════════════════════════════════════════════
 
+def column_tolerance(boxes: dict[Any, tuple[float, float, float, float]]) -> float:
+    """Half the median sheet width — the distance that still counts as one column.
+
+    The original bucketed with ``int()``, so two sheets whose left edges were
+    0.9 apart fell into different columns even though they line up on the
+    drawing. A tolerance scaled to the sheets themselves follows the layout
+    the drafter actually drew.
+    """
+    widths = sorted(max(0.0, box[2] - box[0]) for box in boxes.values())
+    if not widths:
+        return 0.0
+    middle = widths[len(widths) // 2]
+    return middle / 2
+
+
+def _column_index(value: float, tolerance: float) -> int:
+    if tolerance <= 0:
+        return int(value)
+    return int(value // tolerance)
+
+
 def sort_blocks_by_position(
     boxes: dict[Any, tuple[float, float, float, float]],
     horizontal: str = "left",
     vertical: str = "up",
     prefer_dir: str = "vertical",
+    tolerance: float | None = None,
 ) -> list[Any]:
     """Order block ids into reading order.
 
     *boxes* maps an id to ``(min_x, min_y, max_x, max_y)``. The leading axis is
-    bucketed with ``int()`` so sheets in the same column group together, then
-    ordered by the exact coordinate of the other axis.
+    grouped by *tolerance* (see ``column_tolerance``) so sheets that line up
+    share a column, then ordered by the exact coordinate of the other axis.
 
     The signs are the original's: ``horizontal="left"`` walks the columns from
     the right-hand one, and ``vertical="up"`` walks each column from the
@@ -66,13 +88,60 @@ def sort_blocks_by_position(
     """
     if not boxes:
         return []
+    if tolerance is None:
+        tolerance = column_tolerance(boxes)
     x_sign = 1 if horizontal == "right" else -1
     y_sign = -1 if vertical == "down" else 1
     if prefer_dir == "vertical":
-        key = lambda k: (x_sign * int(boxes[k][0]), y_sign * boxes[k][1])  # noqa: E731
+        key = lambda k: (  # noqa: E731
+            x_sign * _column_index(boxes[k][0], tolerance),
+            y_sign * boxes[k][1],
+        )
     else:
-        key = lambda k: (y_sign * int(boxes[k][1]), x_sign * boxes[k][0])  # noqa: E731
+        key = lambda k: (  # noqa: E731
+            y_sign * _column_index(boxes[k][1], tolerance),
+            x_sign * boxes[k][0],
+        )
     return sorted(boxes, key=key)
+
+
+def sheet_label(
+    number: int, total: int, reverse: bool = False, width: int | None = None
+) -> str:
+    """The text written into ``SHEET_NO``.
+
+    The width follows the number of sheets, so every label in a set has the
+    same digit count: 8 of 40 becomes ``08``, 8 of 400 becomes ``008``.
+    *reverse* writes the digits backwards for right-to-left text styles, where
+    the font would otherwise show ``12`` as ``21``.
+    """
+    if width is None:
+        width = len(str(total))
+    text = f"{number:0{width}d}"
+    return text[::-1] if reverse else text
+
+
+#: Font-name markers that mean the glyphs run right to left.
+_RTL_MARKERS = (
+    "arabic",
+    "farsi",
+    "persian",
+    "nazanin",
+    "mitra",
+    "tahoma",
+    "iransans",
+    "b lotus",
+    "lotus",
+    "yekan",
+    "traffic",
+    "simplified arabic",
+)
+
+
+def looks_rtl(font_name: str) -> bool:
+    """Whether a font file name points at a right-to-left font."""
+    lowered = (font_name or "").lower()
+    return any(marker in lowered for marker in _RTL_MARKERS)
 
 
 def plot_command_lines(
@@ -268,6 +337,8 @@ class AutocadPlotter:
             )
         self.doc = self.acad.ActiveDocument
         self.block_ids: list[Any] = []
+        #: How long one page may take before it counts as failed.
+        self.plot_timeout = PLOT_TIMEOUT
 
     # ── document and block discovery ────────────────────────────────────
     @property
@@ -350,35 +421,59 @@ class AutocadPlotter:
         paper_size: str = DEFAULT_PAPER,
         orientation: str = DEFAULT_ORIENTATION,
         stylesheet: str = DEFAULT_STYLE,
-    ) -> None:
-        """Plot one block's bounding box to *pdf_path* and wait for the file."""
-        pdf_path = Path(pdf_path)
-        if pdf_path.exists():
-            pdf_path.unlink()
+        fallback: bool = True,
+    ) -> int:
+        """Plot one block's bounding box to *pdf_path* and wait for the file.
+
+        Returns the plot method that actually produced the page. With
+        *fallback*, a method that produces no page is retried with the other
+        one before giving up — AutoCAD versions differ in which one works.
+        """
         block = self.doc.ObjectIdToObject(block_id)
         min_point, max_point = block.GetBoundingBox()
-        if way == 1:
+        methods = [way, 2 if way == 1 else 1] if fallback else [way]
+        errors: list[str] = []
+        for method in methods:
+            pdf_path = Path(pdf_path)
+            if pdf_path.exists():
+                pdf_path.unlink()
+            try:
+                self._send_plot(
+                    method, min_point, max_point, pdf_path,
+                    config_name, paper_size, orientation, stylesheet,
+                )
+            except Exception as exc:  # noqa: BLE001 - the next method may work
+                errors.append(f"method {method}: {exc}")
+                continue
+            if wait_for_pdf(pdf_path, timeout=self.plot_timeout):
+                return method
+            errors.append(f"method {method}: no file was written")
+        raise PlotError(
+            f"AutoCAD did not write {Path(pdf_path).name} for block {block_id} "
+            f"({'; '.join(errors)})."
+        )
+
+    def _send_plot(
+        self, method, min_point, max_point, pdf_path,
+        config_name, paper_size, orientation, stylesheet,
+    ) -> None:
+        if method == 1:
             self._plot_with_api(
                 min_point, max_point, pdf_path,
                 config_name, paper_size, orientation, stylesheet,
             )
-        else:
-            self.doc.SendCommand(
-                plot_command(
-                    min_point=(min_point[0], min_point[1]),
-                    max_point=(max_point[0], max_point[1]),
-                    pdf_path=pdf_path,
-                    config_name=config_name,
-                    paper_size=paper_size,
-                    orientation=orientation,
-                    stylesheet=stylesheet,
-                )
+            return
+        self.doc.SendCommand(
+            plot_command(
+                min_point=(min_point[0], min_point[1]),
+                max_point=(max_point[0], max_point[1]),
+                pdf_path=pdf_path,
+                config_name=config_name,
+                paper_size=paper_size,
+                orientation=orientation,
+                stylesheet=stylesheet,
             )
-        if not wait_for_pdf(pdf_path):
-            raise PlotError(
-                f"AutoCAD did not write {pdf_path.name} for block {block_id}. "
-                f"Plot method {way} failed; try the other one."
-            )
+        )
 
     def _plot_with_api(
         self, min_point, max_point, pdf_path, config_name, paper_size,
@@ -414,6 +509,7 @@ class AutocadPlotter:
         stylesheet: str = DEFAULT_STYLE,
         paper_size: str = DEFAULT_PAPER,
         orientation: str = DEFAULT_ORIENTATION,
+        fallback: bool = True,
         progress: Callable[[int, int], None] | None = None,
     ) -> Path | None:
         """Plot every selected block in order and merge the pages."""
@@ -440,6 +536,7 @@ class AutocadPlotter:
                     paper_size=paper_size,
                     orientation=orientation,
                     stylesheet=stylesheet,
+                    fallback=fallback,
                 )
                 if progress is not None:
                     progress(index, len(order))
@@ -475,11 +572,21 @@ class AutocadPlotter:
         vertical: str = "up",
         prefer_dir: str = "vertical",
         attribute_tag: str = "SHEET_NO",
+        reverse_digits: bool | None = None,
     ) -> int:
-        """Write 1..n into *attribute_tag* on every block, in plot order."""
+        """Number every block 1..n in plot order, clearing the old numbers first.
+
+        *reverse_digits* writes the digits backwards for text styles whose font
+        renders right-to-left, where ``12`` would otherwise read as ``21``.
+        ``None`` detects that per block from the attribute's text style.
+
+        Every selected block is cleared before numbering, so running the
+        command twice cannot leave a stale number behind.
+        """
         order = sort_blocks_by_position(
             self.bounding_boxes(), horizontal, vertical, prefer_dir
         )
+        width = len(str(len(order)))
         for index, block_id in enumerate(order, start=1):
             block = self.doc.ObjectIdToObject(block_id)
             if not block.HasAttributes:
@@ -487,18 +594,48 @@ class AutocadPlotter:
                     f"Block {block.Name!r} has no attributes, so {attribute_tag} "
                     "cannot be written. Add the attribute in AutoCAD first."
                 )
-            found = False
-            for attr in block.GetAttributes():
-                if attr.TagString == attribute_tag:
-                    attr.TextString = str(index)
-                    attr.Update()
-                    found = True
-                    break
-            if not found:
+            attribute = self._find_attribute(block, attribute_tag)
+            if attribute is None:
                 raise PlotError(
                     f"Block {block.Name!r} has no {attribute_tag!r} attribute."
                 )
+            reverse = (
+                self._is_rtl(attribute) if reverse_digits is None else reverse_digits
+            )
+            attribute.TextString = sheet_label(index, len(order), reverse, width)
+            attribute.Update()
         return len(order)
+
+    def clear_numbers(self, *, attribute_tag: str = "SHEET_NO") -> int:
+        """Blank *attribute_tag* on every selected block; return how many."""
+        cleared = 0
+        for block_id in self.block_ids:
+            block = self.doc.ObjectIdToObject(block_id)
+            if not block.HasAttributes:
+                continue
+            attribute = self._find_attribute(block, attribute_tag)
+            if attribute is None:
+                continue
+            attribute.TextString = ""
+            attribute.Update()
+            cleared += 1
+        return cleared
+
+    @staticmethod
+    def _find_attribute(block, tag: str):
+        for attribute in block.GetAttributes():
+            if attribute.TagString == tag:
+                return attribute
+        return None
+
+    def _is_rtl(self, attribute) -> bool:
+        """Whether the attribute's text style uses a right-to-left font."""
+        try:
+            style = self.doc.TextStyles.Item(attribute.TextStyleName)
+            font = str(style.FontFile or "")
+        except Exception:
+            return False
+        return looks_rtl(font)
 
     # ── selection-set plumbing ──────────────────────────────────────────
     def _new_selection_set(self):

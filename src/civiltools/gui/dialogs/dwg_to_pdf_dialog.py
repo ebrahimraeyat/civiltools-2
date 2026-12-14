@@ -40,6 +40,15 @@ ORDER_CHOICES = {
 }
 
 
+#: ``rtl_digits_combobox`` index -> reverse_digits argument.
+RTL_CHOICES: dict[int, bool | None] = {0: None, 1: True, 2: False}
+
+
+def reverse_digits_choice(ui: Any) -> bool | None:
+    """Read the RTL combo: auto (None), always True, never False."""
+    return RTL_CHOICES.get(ui.rtl_digits_combobox.currentIndex(), None)
+
+
 def selected_order(ui: Any) -> tuple[str, str, str]:
     """Read the checked radio into ``(horizontal, vertical, prefer_dir)``."""
     for name, choice in ORDER_CHOICES.items():
@@ -198,10 +207,11 @@ class DwgToPdfDialog(QDialog):
         if plotter is None:
             return
         horizontal, vertical, prefer_dir = selected_order(self.ui)
+        reverse_digits = reverse_digits_choice(self.ui)
         try:
             with BusyDialog(
                 "Auto Numbering",
-                status_text="Writing sheet numbers into the title blocks…",
+                status_text="Clearing the old numbers and writing the new ones…",
                 parent=self,
                 disable_widgets=[self.ui],
             ) as dlg:
@@ -210,15 +220,20 @@ class DwgToPdfDialog(QDialog):
                         horizontal=horizontal,
                         vertical=vertical,
                         prefer_dir=prefer_dir,
+                        reverse_digits=reverse_digits,
                     )
                 )
         except Exception as exc:
             QMessageBox.critical(self, "Auto Numbering", str(exc))
             return
+        width = len(str(count))
+        example = autocad_plot.sheet_label(1, count, bool(reverse_digits), width)
         QMessageBox.information(
             self,
             "Auto Numbering",
-            f"{count} sheets were numbered in {plotter.drawing_name}.",
+            f"{count} sheets were numbered in {plotter.drawing_name}.\n"
+            f"Labels run from {example} to "
+            f"{autocad_plot.sheet_label(count, count, bool(reverse_digits), width)}.",
         )
 
     def _export(self) -> None:

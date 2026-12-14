@@ -232,6 +232,28 @@
       </widget>
      </item>
      <item>
+      <widget class="QComboBox" name="rtl_digits_combobox">
+       <property name="toolTip">
+        <string>Right-to-left text styles show 12 as 21; reversing the digits fixes that.</string>
+       </property>
+       <item>
+        <property name="text">
+         <string>RTL: auto</string>
+        </property>
+       </item>
+       <item>
+        <property name="text">
+         <string>RTL: reverse</string>
+        </property>
+       </item>
+       <item>
+        <property name="text">
+         <string>RTL: keep</string>
+        </property>
+       </item>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="export_button">
        <property name="enabled">
         <bool>false</bool>

@@ -16,11 +16,14 @@ from civiltools.dxf.autocad_plot import (
     DEFAULT_STYLE,
     AutocadPlotter,
     PlotError,
+    column_tolerance,
+    looks_rtl,
     merge_pdfs,
     merged_pdf_name,
     numbered_pdf_paths,
     plot_command,
     plot_command_lines,
+    sheet_label,
     sort_blocks_by_position,
     wait_for_pdf,
 )
@@ -59,6 +62,91 @@ def test_vertical_down_walks_each_column_from_the_top():
 def test_no_blocks_returns_an_empty_list():
     """The original raised UnboundLocalError here."""
     assert sort_blocks_by_position({}) == []
+
+
+# ── column grouping ────────────────────────────────────────────────────
+def test_column_tolerance_is_half_the_median_sheet_width():
+    boxes = {
+        "a": (0.0, 0.0, 10.0, 10.0),
+        "b": (0.0, 50.0, 20.0, 60.0),
+        "c": (0.0, 100.0, 30.0, 110.0),
+    }
+    assert column_tolerance(boxes) == 10.0
+
+
+def test_column_tolerance_of_nothing_is_zero():
+    assert column_tolerance({}) == 0.0
+
+
+def test_sheets_that_almost_line_up_share_a_column():
+    """The original's int() split these into two columns; a tolerance does not."""
+    boxes = {
+        "low": (0.0, 0.0, 10.0, 10.0),
+        "high": (0.9, 100.0, 10.9, 110.0),
+        "far": (500.0, 0.0, 510.0, 10.0),
+    }
+    order = sort_blocks_by_position(boxes, "right", "up", "vertical")
+    assert order == ["low", "high", "far"]
+
+
+def test_an_explicit_tolerance_overrides_the_measured_one():
+    boxes = {
+        "a": (0.0, 0.0, 10.0, 10.0),
+        "c": (0.0, 50.0, 10.0, 60.0),
+        "b": (6.0, 100.0, 16.0, 110.0),
+    }
+    # Measured tolerance is 5, so b falls into its own column and comes first
+    # for a "left" walk (the original's columns run right to left).
+    assert sort_blocks_by_position(boxes, "left", "up", "vertical") == ["b", "a", "c"]
+    # A wide tolerance keeps all three in one column, ordered by y.
+    assert sort_blocks_by_position(boxes, "left", "up", "vertical", tolerance=100) == [
+        "a",
+        "c",
+        "b",
+    ]
+
+
+# ── sheet labels ───────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    ("number", "total", "expected"),
+    [
+        (5, 9, "5"),
+        (8, 40, "08"),
+        (8, 400, "008"),
+        (12, 99, "12"),
+        (99, 99, "99"),
+        (100, 100, "100"),
+    ],
+)
+def test_sheet_labels_are_padded_to_the_sheet_count(number, total, expected):
+    assert sheet_label(number, total) == expected
+
+
+@pytest.mark.parametrize(
+    ("number", "total", "expected"),
+    [
+        (12, 99, "21"),
+        (8, 40, "80"),
+        (123, 400, "321"),
+        (5, 9, "5"),
+    ],
+)
+def test_rtl_labels_are_reversed(number, total, expected):
+    assert sheet_label(number, total, reverse=True) == expected
+
+
+@pytest.mark.parametrize(
+    ("font", "expected"),
+    [
+        ("b nazanin.ttf", True),
+        ("IRANSans.ttf", True),
+        ("arial.ttf", False),
+        ("simplex.shx", False),
+        ("", False),
+    ],
+)
+def test_looks_rtl(font, expected):
+    assert looks_rtl(font) is expected
 
 
 # ── command construction ───────────────────────────────────────────────
@@ -182,6 +270,55 @@ class _Attribute:
         self.updated += 1
 
 
+class _Plot:
+    """The ``doc.Plot`` object used by plot method 1."""
+
+    def __init__(self, doc):
+        self._doc = doc
+
+    def PlotToFile(self, path):
+        self._doc.api_calls.append(path)
+        if self._doc.api_fails:
+            raise RuntimeError("PlotToFile failed")
+        _blank_pdf(Path(path))
+
+
+class _Layout:
+    def __init__(self):
+        self.ConfigName = ""
+        self.CanonicalMediaName = ""
+        self.PaperUnits = 0
+        self.UseStandardScale = True
+        self.CenterPlot = False
+        self.PlotRotation = 0
+        self.StyleSheet = ""
+        self.PlotType = 0
+        self.StandardScale = 0
+        self.window = None
+
+    def SetCustomScale(self, numerator, denominator):
+        self.scale = (numerator, denominator)
+
+    def SetWindowToPlot(self, first, second):
+        self.window = (first, second)
+
+    def GetCanonicalMediaNames(self):
+        return ["ISO full bleed A3 (420.00 x 297.00 MM)", "ISO A4 (210.00 x 297.00 MM)"]
+
+
+class _TextStyles:
+    def __init__(self, fonts):
+        self._fonts = fonts
+
+    def Item(self, name):
+        return _TextStyle(self._fonts.get(name, ""))
+
+
+class _TextStyle:
+    def __init__(self, font):
+        self.FontFile = font
+
+
 class _Doc:
     def __init__(self, folder: Path, blocks: dict, full_name: str | None = None):
         self.Path = str(folder)
@@ -191,6 +328,11 @@ class _Doc:
         self.commands = []
         self.variables = {"FILEDIA": 1}
         self.failed = set()
+        self.api_fails = False
+        self.api_calls = []
+        self.ActiveLayout = _Layout()
+        self.Plot = _Plot(self)
+        self.TextStyles = _TextStyles({})
 
     def GetVariable(self, name):
         return self.variables[name]
@@ -219,7 +361,10 @@ class _Acad:
 def _plotter(tmp_path, blocks, failed=()):
     doc = _Doc(tmp_path, blocks)
     doc.failed = set(failed)
-    return AutocadPlotter(acad=_Acad(doc)), doc
+    plotter = AutocadPlotter(acad=_Acad(doc))
+    # A real plot takes a moment; the fake writes instantly or not at all.
+    plotter.plot_timeout = 0.2
+    return plotter, doc
 
 
 def test_export_plots_every_block_in_reading_order_and_merges(tmp_path):
@@ -255,13 +400,25 @@ def test_export_keeps_the_pages_when_asked(tmp_path):
 
 
 def test_a_failed_sheet_raises_instead_of_merging_a_gap(tmp_path):
-    """The original swallowed the error and merged whatever pages existed."""
+    """The original swallowed the error and merged whatever pages existed.
+
+    Both plot methods fail for page 2 here, so the fallback cannot rescue it.
+    """
     blocks = {
         "b1": _Block((0.0, 0.0, 1.0, 1.0)),
         "b2": _Block((0.0, 100.0, 1.0, 101.0)),
     }
     plotter, doc = _plotter(tmp_path, blocks, failed={"2"})
     plotter.block_ids = ["b1", "b2"]
+
+    def plot_to_file(path):
+        doc.api_calls.append(path)
+        if Path(path).stem == "2":
+            raise RuntimeError("PlotToFile failed")
+
+        _blank_pdf(Path(path))
+
+    doc.Plot.PlotToFile = plot_to_file
 
     with pytest.raises(PlotError, match="did not write"):
         plotter.export()
@@ -294,6 +451,102 @@ def test_number_blocks_writes_one_based_sheet_numbers(tmp_path):
     assert first.updated == 1
 
 
+def test_number_blocks_pads_to_the_digit_count_of_the_sheet_total(tmp_path):
+    """Twelve sheets means every label is two digits, so sheet 8 is "08"."""
+    attributes = {}
+    blocks = {}
+    for index in range(12):
+        attribute = _Attribute("SHEET_NO")
+        attributes[index] = attribute
+        blocks[f"b{index}"] = _Block(
+            (0.0, float(index) * 100, 10.0, float(index) * 100 + 10),
+            attributes=[attribute],
+        )
+    plotter, _doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = list(blocks)
+
+    assert plotter.number_blocks() == 12
+    assert attributes[0].TextString == "01"
+    assert attributes[7].TextString == "08"
+    assert attributes[11].TextString == "12"
+
+
+def test_number_blocks_clears_a_previous_number(tmp_path):
+    """Running the command twice must not leave the old value behind."""
+    attribute = _Attribute("SHEET_NO", text="77")
+    blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0), attributes=[attribute])}
+    plotter, _doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1"]
+
+    plotter.number_blocks()
+
+    assert attribute.TextString == "1"
+
+
+def test_clear_numbers_blanks_the_selected_blocks(tmp_path):
+    first = _Attribute("SHEET_NO", text="3")
+    second = _Attribute("SHEET_NO", text="4")
+    blocks = {
+        "b1": _Block((0.0, 0.0, 1.0, 1.0), attributes=[first]),
+        "b2": _Block((0.0, 100.0, 1.0, 101.0), attributes=[second]),
+    }
+    plotter, _doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1", "b2"]
+
+    assert plotter.clear_numbers() == 2
+    assert first.TextString == ""
+    assert second.TextString == ""
+
+
+def test_number_blocks_reverses_digits_for_an_rtl_text_style(tmp_path):
+    attribute = _Attribute("SHEET_NO")
+    attribute.TextStyleName = "Farsi"
+    blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0), attributes=[attribute])}
+    plotter, doc = _plotter(tmp_path, blocks)
+    doc.TextStyles = _TextStyles({"Farsi": "b nazanin.ttf"})
+    plotter.block_ids = ["b1"]
+
+    plotter.number_blocks()
+
+    # One sheet, so one digit: reversing "1" changes nothing.
+    assert attribute.TextString == "1"
+
+
+def test_number_blocks_reverses_two_digits_for_an_rtl_text_style(tmp_path):
+    attributes = []
+    blocks = {}
+    for index in range(12):
+        attribute = _Attribute("SHEET_NO")
+        attribute.TextStyleName = "Farsi"
+        attributes.append(attribute)
+        blocks[f"b{index}"] = _Block(
+            (0.0, float(index) * 100, 10.0, float(index) * 100 + 10),
+            attributes=[attribute],
+        )
+    plotter, doc = _plotter(tmp_path, blocks)
+    doc.TextStyles = _TextStyles({"Farsi": "b nazanin.ttf"})
+    plotter.block_ids = list(blocks)
+
+    plotter.number_blocks()
+
+    # Sheet 12 of 12 would render as "21" in the RTL font, so it is written "21".
+    assert attributes[11].TextString == "21"
+    assert attributes[0].TextString == "10"
+
+
+def test_number_blocks_can_be_forced_to_keep_ltr_digits(tmp_path):
+    attribute = _Attribute("SHEET_NO")
+    attribute.TextStyleName = "Farsi"
+    blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0), attributes=[attribute])}
+    plotter, doc = _plotter(tmp_path, blocks)
+    doc.TextStyles = _TextStyles({"Farsi": "b nazanin.ttf"})
+    plotter.block_ids = ["b1"]
+
+    plotter.number_blocks(reverse_digits=False)
+
+    assert attribute.TextString == "1"
+
+
 def test_number_blocks_refuses_a_block_without_the_attribute(tmp_path):
     blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0), attributes=[_Attribute("OTHER")])}
     plotter, _doc = _plotter(tmp_path, blocks)
@@ -301,3 +554,26 @@ def test_number_blocks_refuses_a_block_without_the_attribute(tmp_path):
 
     with pytest.raises(PlotError, match="SHEET_NO"):
         plotter.number_blocks()
+
+
+# ── plot method fallback ───────────────────────────────────────────────
+def test_a_block_falls_back_to_the_other_plot_method(tmp_path):
+    """Method 2 writes nothing here, so method 1 must be tried."""
+    plotter, doc = _plotter(tmp_path, {"b1": _Block((0.0, 0.0, 1.0, 1.0))})
+    plotter.block_ids = ["b1"]
+    doc.failed = {"1"}          # the -plot command never produces a page
+
+    used = plotter.plot_block("b1", tmp_path / "1.pdf", way=2)
+
+    assert used == 1
+    assert doc.api_calls == [str(tmp_path / "1.pdf")]
+    assert (tmp_path / "1.pdf").exists()
+
+
+def test_the_fallback_can_be_turned_off(tmp_path):
+    plotter, doc = _plotter(tmp_path, {"b1": _Block((0.0, 0.0, 1.0, 1.0))})
+    doc.failed = {"1"}
+
+    with pytest.raises(PlotError, match="method 2"):
+        plotter.plot_block("b1", tmp_path / "1.pdf", way=2, fallback=False)
+    assert doc.api_calls == []
