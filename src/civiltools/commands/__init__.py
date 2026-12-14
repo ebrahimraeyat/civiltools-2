@@ -52,6 +52,7 @@ from civiltools.commands import (  # noqa: E402, F401
     define_axes,
     load_combinations_to_f2k,
     nonlinear_deflection_combinations,
+    create_push_load_combination,
     # ── Tools ───────────────────────────────────────────────────
     tools_commands,
     backups,

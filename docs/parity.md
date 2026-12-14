@@ -64,7 +64,7 @@ Last full comparison: 2026-12-14.
 | `civilTools_define_axis` | `commands/define_axes.py` | ✅ | Grid lines from DXF. |
 | `civil_explod_load_patterns` | `commands/explode_seismic.py` | ✅ | |
 | `civilTools_create_frame_sections` / `civiltools_frame_sections` | — | ❌ | Frame-section builder (steel/concrete catalogs). |
-| `civilTools_create_push_load_combinations` | — | ❌ | |
+| `civilTools_create_push_load_combinations` | `py_widget/define/create_load_combination.py` | `commands/create_push_load_combination.py` | ✅ | Envelope combination via `load_combinations.add_load_combination`; the load/design filtering is the same helper the F2K dialog uses. |
 | `create_load_combinations_for_nonlinear_deflection` | `py_widget/define/create_load_combinations_for_nonlinear_deflection.py` | `commands/nonlinear_deflection_combinations.py` | ✅ | The combo building moved into `area.create_deflection_combinations` (library commit `38c0eb4`), so it is the same code `get_deflection_of_slab` runs. No analysis. |
 | `civiltools_load_combinations_to_f2k` | `py_widget/define/load_combinations_to_f2k.py` | `commands/load_combinations_to_f2k.py` | ✅ | Filtering is `load_combinations.get_load_combinations_of_type` + `database.get_design_load_combinations`; the write is `create_f2k.CreateF2kFile`. The disabled Help button was dropped. |
 
