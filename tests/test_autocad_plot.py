@@ -830,8 +830,8 @@ def _info(name, count, attributes, width, height):
     )
 
 
-def test_the_default_block_is_the_largest_attributed_one():
-    """Most-inserted ranks rebar symbols first; the title block is attributed."""
+def test_the_default_block_is_the_largest_one():
+    """Most-inserted ranks rebar symbols first; the title block is the biggest."""
     census = {
         "sanjag": _info("sanjag", 4185, False, 0.08, 0.08),
         "rebar-col": _info("rebar-col", 761, True, 3.0, 3.0),
@@ -842,22 +842,33 @@ def test_the_default_block_is_the_largest_attributed_one():
     assert default_block_name(census) == "KADR-A1"
 
 
-def test_an_unattributed_block_does_not_win_on_size_alone():
+def test_attributes_do_not_decide_the_default_block():
+    """A big block without attributes beats a small attributed one."""
     census = {
-        "B Fon": _info("B Fon", 1, False, 320.0, 60.0),
-        "KADR-A1": _info("KADR-A1", 19, True, 84.0, 59.0),
+        "POS": _info("POS", 218, True, 2.1, 0.4),
+        "title-A2": _info("title-A2", 36, False, 81.75, 55.44),
+    }
+
+    assert default_block_name(census) == "title-A2"
+
+
+def test_a_one_off_detail_does_not_beat_the_repeated_title_block():
+    """A 320-wide detail strip is bigger than the A1 frame but placed once."""
+    census = {
+        "B Fon": _info("B Fon", 1, False, 320.17, 59.79),
+        "KADR-A1": _info("KADR-A1", 19, False, 84.10, 59.40),
     }
 
     assert default_block_name(census) == "KADR-A1"
 
 
-def test_without_any_attributed_block_the_most_inserted_wins():
+def test_when_nothing_repeats_the_largest_box_wins():
     census = {
-        "small": _info("small", 400, False, 1.0, 1.0),
-        "big": _info("big", 2, False, 90.0, 60.0),
+        "small": _info("small", 1, False, 1.0, 1.0),
+        "big": _info("big", 1, False, 90.0, 60.0),
     }
 
-    assert default_block_name(census) == "small"
+    assert default_block_name(census) == "big"
 
 
 def test_anonymous_blocks_are_never_the_default():

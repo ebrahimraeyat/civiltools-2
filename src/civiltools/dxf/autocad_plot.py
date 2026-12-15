@@ -403,20 +403,26 @@ def read_census(path: Path | str) -> dict[str, BlockCensus]:
 def default_block_name(census: dict[str, BlockCensus]) -> str | None:
     """The block most likely to be the sheet title block.
 
-    Most-inserted is the wrong answer: rebar and bubble symbols repeat
-    thousands of times, so the count ranks them first. A title block is
-    attributed — the sheet number lives in one of its attributes — and it is
-    the largest attributed block on the sheet. Anonymous ``*`` blocks are
-    skipped, as the original did; they are dynamic-block instances and hatches,
-    not something anyone plots.
+    The title block is the biggest thing on a sheet, so the largest bounding
+    box wins. Most-inserted is the wrong answer — rebar and bubble symbols
+    repeat thousands of times — and "has attributes" is no better: on some
+    drawings the title block carries none.
+
+    A drawing also holds big one-off details whose box is larger than the
+    title block's, so a block that repeats beats a one-off: a title block is
+    inserted once per sheet, and a set has more than one sheet. Only when
+    nothing repeats does the largest box win outright.
+
+    Anonymous ``*`` blocks are skipped, as the original did; they are
+    dynamic-block instances and hatches, not something anyone plots.
     """
     named = [info for info in census.values() if not info.name.startswith("*")]
     if not named:
         return None
-    attributed = [info for info in named if info.has_attributes]
-    if attributed:
-        return max(attributed, key=lambda info: (info.area, info.count)).name
-    return max(named, key=lambda info: (info.count, info.area)).name
+    repeated = [info for info in named if info.count > 1]
+    pool = repeated or named
+    best = sorted(pool, key=lambda info: (-info.area, -info.count, info.name))
+    return best[0].name
 
 
 #: ``ISO_full_bleed_A3_(420.00_x_297.00_MM)`` -> 420.00, 297.00
