@@ -920,7 +920,11 @@ class AutocadPlotter:
         fallback: bool = True,
         progress: Callable[[int, int], None] | None = None,
     ) -> Path | None:
-        """Plot every selected block in order and merge the pages."""
+        """Plot every selected block in order and merge the pages.
+
+        *progress* is called as ``progress(index, total)`` just before each
+        sheet is plotted, so the caller can show which page is being produced.
+        """
         if not self.block_ids:
             return None
         order = sort_blocks_by_position(
@@ -937,6 +941,8 @@ class AutocadPlotter:
                 previous_filedia = None
             self.doc.SetVariable("FILEDIA", 0)
             for index, (block_id, page) in enumerate(zip(order, pages), start=1):
+                if progress is not None:
+                    progress(index, len(order))
                 self.plot_block(
                     block_id, page,
                     way=way,
@@ -946,8 +952,6 @@ class AutocadPlotter:
                     stylesheet=stylesheet,
                     fallback=fallback,
                 )
-                if progress is not None:
-                    progress(index, len(order))
         finally:
             if previous_filedia is not None:
                 try:

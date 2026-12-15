@@ -444,6 +444,10 @@ class _ThreadBoundPlotter:
     def export(self, **kwargs):
         self._check_thread()
         self.calls.append(("export", kwargs))
+        progress = kwargs.get("progress")
+        for index in range(1, len(self.block_ids) + 1):
+            if progress is not None:
+                progress(index, len(self.block_ids))
         return Path("E:/out/plan.pdf")
 
 
@@ -566,6 +570,43 @@ def test_export_offers_to_open_the_pdf_after_finishing(qtbot, monkeypatch):
     assert opened == []
 
 
+def test_export_shows_which_sheet_is_being_plotted(qtbot, monkeypatch):
+    created = []
+    statuses = []
+
+    def _make(*_a, **_k):
+        created.append(_ThreadBoundPlotter())
+        return created[-1]
+
+    class _Busy(_ThreadedBusy):
+        def set_status(self, text):
+            statuses.append(text)
+
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.AutocadPlotter", _make
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.BusyDialog", _Busy
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.information",
+        lambda *_a, **_k: None,
+    )
+    errors = []
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.critical",
+        lambda *args, **_k: errors.append(args[2]),
+    )
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    dlg._export()
+
+    assert errors == []
+    assert statuses == ["Plotting sheet 1 of 2…", "Plotting sheet 2 of 2…"]
+
+
 class _InstantBusy:
     """BusyDialog without the thread, for the test above."""
 
@@ -577,6 +618,9 @@ class _InstantBusy:
 
     def __exit__(self, *_exc):
         return False
+
+    def set_status(self, text):
+        pass
 
     def run(self, func):
         return func()

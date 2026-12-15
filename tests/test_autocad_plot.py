@@ -518,6 +518,26 @@ def test_export_without_blocks_returns_none(tmp_path):
     assert doc.commands == []
 
 
+def test_export_reports_each_sheet_before_plotting_it(tmp_path):
+    """The busy dialog shows which sheet is being produced right now."""
+    blocks = {
+        "b1": _Block((0.0, 0.0, 10.0, 10.0)),
+        "b2": _Block((0.0, 100.0, 10.0, 110.0)),
+    }
+    plotter, doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1", "b2"]
+    seen = []
+
+    def progress(index, total):
+        seen.append((index, total, len(doc.commands)))
+
+    plotter.export(progress=progress)
+
+    assert [(index, total) for index, total, _ in seen] == [(1, 2), (2, 2)]
+    # Each report comes before that sheet's plot command is sent.
+    assert [commands for _, _, commands in seen] == [0, 1]
+
+
 def test_number_blocks_writes_one_based_sheet_numbers(tmp_path):
     first = _Attribute("SHEET_NO")
     second = _Attribute("SHEET_NO")

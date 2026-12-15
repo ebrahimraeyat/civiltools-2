@@ -29,7 +29,7 @@ from __future__ import annotations
 import threading
 import time
 
-from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
+from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -129,6 +129,10 @@ class _CircularSpinner(QWidget):
 class BusyDialog(QDialog):
     """Non-blocking modal overlay with circular comet-tail spinner."""
 
+    #: Carries status text from any thread to the GUI thread, which owns the
+    #: label; run() pumps events, so a queued emission lands there at once.
+    status_requested = Signal(str)
+
     def __init__(
         self,
         label: str,
@@ -210,6 +214,7 @@ class BusyDialog(QDialog):
         # Timer: update elapsed seconds inside spinner
         self._elapsed_timer.setInterval(1_000)    # every 1 s
         self._elapsed_timer.timeout.connect(self._update_elapsed)
+        self.status_requested.connect(self._apply_status)
 
         # Live output panel — mini read-only log for current command output
         self._live_log = QTextEdit()
@@ -308,8 +313,15 @@ class BusyDialog(QDialog):
         QApplication.processEvents()
 
     def set_status(self, text: str):
+        """Change the status line; safe to call from the worker thread.
+
+        Qt widgets belong to the GUI thread, so the text is emitted and
+        applied there while ``run()`` pumps events.
+        """
+        self.status_requested.emit(text)
+
+    def _apply_status(self, text: str):
         self._lbl_status.setText(text)
-        QApplication.processEvents()
 
     # ── Live log tail ────────────────────────────────────────────────────────
 

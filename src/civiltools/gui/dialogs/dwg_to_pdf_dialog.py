@@ -342,20 +342,6 @@ class DwgToPdfDialog(QDialog):
         paper_size = self.ui.paper_size_combobox.currentText()
         orientation = self.ui.orientation_combobox.currentText()
 
-        def run():
-            with plotter.on_this_thread() as worker:
-                return worker.export(
-                    horizontal=horizontal,
-                    vertical=vertical,
-                    prefer_dir=prefer_dir,
-                    remove_pdfs=remove_pdfs,
-                    way=way,
-                    config_name=config_name,
-                    stylesheet=stylesheet,
-                    paper_size=paper_size,
-                    orientation=orientation,
-                )
-
         try:
             with BusyDialog(
                 "DWG to PDF",
@@ -363,6 +349,23 @@ class DwgToPdfDialog(QDialog):
                 parent=self,
                 disable_widgets=[self.ui],
             ) as dlg:
+                def run():
+                    with plotter.on_this_thread() as worker:
+                        return worker.export(
+                            horizontal=horizontal,
+                            vertical=vertical,
+                            prefer_dir=prefer_dir,
+                            remove_pdfs=remove_pdfs,
+                            way=way,
+                            config_name=config_name,
+                            stylesheet=stylesheet,
+                            paper_size=paper_size,
+                            orientation=orientation,
+                            progress=lambda index, total: dlg.set_status(
+                                f"Plotting sheet {index} of {total}…"
+                            ),
+                        )
+
                 output = dlg.run(run)
         except Exception as exc:
             QMessageBox.critical(self, "Plot Error", str(exc))
