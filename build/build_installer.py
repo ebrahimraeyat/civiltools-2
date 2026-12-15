@@ -4,7 +4,7 @@ Build the Windows installer from the portable folder.
 Usage::
 
     conda activate civiltools
-    python build/build_pyinstaller.py     # produces dist/civiltools/
+    python build/build_runtime.py         # produces dist/runtime/civiltools/
     python build/build_installer.py       # produces dist/installer/*.exe
 
 Requires Inno Setup 6 (``ISCC.exe``). Set ``INNO_SETUP_DIR`` if it is
@@ -20,7 +20,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = PROJECT_ROOT / "build" / "installer.iss"
-PORTABLE_DIR = PROJECT_ROOT / "dist" / "civiltools"
+PORTABLE_DIR = PROJECT_ROOT / "dist" / "runtime" / "civiltools"
 PORTABLE_EXE = PORTABLE_DIR / "civiltools.exe"
 OUTPUT_DIR = PROJECT_ROOT / "dist" / "installer"
 
@@ -45,8 +45,8 @@ def find_iscc() -> Path | None:
 
 def build() -> int:
     if not PORTABLE_EXE.is_file():
-        print(f"Portable build missing: {PORTABLE_EXE}")
-        print("Run build/build_pyinstaller.py first.")
+        print(f"Runtime build missing: {PORTABLE_EXE}")
+        print("Run build/build_runtime.py first.")
         return 1
 
     iscc = find_iscc()

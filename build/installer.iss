@@ -1,9 +1,13 @@
-; civilTools installer — wraps the portable folder from build_pyinstaller.py.
+; civilTools installer — wraps the launcher runtime from build_runtime.py.
 ;
 ; Build order:
 ;   conda activate civiltools
-;   python build/build_pyinstaller.py
+;   python build/build_runtime.py
 ;   python build/build_installer.py        (or run ISCC on this file)
+;
+; The installed folder is the fixed runtime only. The updatable packages
+; (civiltools, etabs_api) are seeded into %LOCALAPPDATA%\civilTools\civilTools\pkgs
+; on first launch and replaced there by the in-app updater.
 ;
 ; Output: dist/installer/civilTools-<version>-Setup.exe
 
@@ -11,7 +15,7 @@
 #define AppVersion     "1.0.0"
 #define AppPublisher   "civilTools"
 #define AppExeName     "civiltools.exe"
-#define SourceDir      "..\dist\civiltools"
+#define SourceDir      "..\dist\runtime\civiltools"
 
 [Setup]
 AppId={{8E2C4B71-9D3A-4F6E-9C1B-7A5D0E3F2B14}
@@ -19,12 +23,12 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
-DefaultDirName={autopf}\{#AppName}
+; Per-user install in %LOCALAPPDATA%\Programs\civilTools — no admin rights
+; and the updatable packages live in the user's AppData as well.
+DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
-; The app writes settings under %APPDATA%; no admin rights needed.
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist\installer
 OutputBaseFilename=civilTools-{#AppVersion}-Setup
 SetupIconFile=..\resources\icons\civiltools.ico
@@ -46,8 +50,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; \
     GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; The whole portable folder, including _internal\ where PyInstaller puts the
-; bundled .ui files, icons, help content and etabs_api.
+; The fixed runtime: _internal\ (PySide6, OCC, numpy, ...) and seed_pkgs\
+; with the initial civiltools and etabs_api packages copied on first launch.
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
