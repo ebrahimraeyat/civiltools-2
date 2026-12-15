@@ -195,6 +195,8 @@ class MainWindow(QMainWindow):
         self._license_info = license_info
         self._license_manager = manager
         self._company_keeper = None
+        self._update_controller = None
+        self._update_dialog = None
         self._conn = EtabsConnection()
 
         self._refresh_title()
@@ -204,6 +206,10 @@ class MainWindow(QMainWindow):
             and manager is not None
         ):
             QTimer.singleShot(500, self._ensure_company_keeper)
+        from civiltools.updater.service import updates_base_url
+
+        if updates_base_url():
+            QTimer.singleShot(3000, self._check_updates_on_startup)
         self.setWindowIcon(icon(APP_ICON))
         self.resize(1200, 800)
 
@@ -692,6 +698,8 @@ class MainWindow(QMainWindow):
         help_menu.addSeparator()
         act_license = help_menu.addAction("&License / Activation…")
         act_license.triggered.connect(self._show_license_dialog)
+        act_updates = help_menu.addAction("Check for &Updates…")
+        act_updates.triggered.connect(self._check_updates_interactive)
         help_menu.addSeparator()
         act_about = help_menu.addAction(icon(HELP_ICON), "&About")
         act_about.triggered.connect(self._show_about)
@@ -830,6 +838,59 @@ class MainWindow(QMainWindow):
         keeper = CompanySessionKeeper(self._license_manager, parent=self)
         self._company_keeper = keeper
         keeper.start()
+
+    # ── Updates ─────────────────────────────────────────────────────
+    def _ensure_update_controller(self):
+        if self._update_controller is None:
+            from civiltools.gui.dialogs.update_dialog import UpdateController
+
+            self._update_controller = UpdateController(
+                self._license_manager, parent=self
+            )
+        return self._update_controller
+
+    def _check_updates_on_startup(self) -> None:
+        from civiltools.updater.service import updates_base_url
+
+        if not updates_base_url():
+            return
+        controller = self._ensure_update_controller()
+        controller.check_finished.connect(self._on_startup_updates_checked)
+        controller.check(use_cache=True)
+
+    def _on_startup_updates_checked(self, result) -> None:
+        from civiltools.updater.service import should_notify
+
+        controller = self.sender()
+        if controller is not None:
+            try:
+                controller.check_finished.disconnect(self._on_startup_updates_checked)
+            except (RuntimeError, TypeError):
+                pass
+        if not should_notify(result):
+            return
+        self._show_update_dialog(result=result, check_now=False)
+
+    def _check_updates_interactive(self) -> None:
+        self._show_update_dialog(check_now=True)
+
+    def _show_update_dialog(self, *, result=None, check_now: bool) -> None:
+        from civiltools.gui.dialogs.update_dialog import (
+            UpdateController,
+            UpdateDialog,
+        )
+
+        controller = UpdateController(self._license_manager, parent=self)
+        dialog = UpdateDialog(controller, parent=self, result=result)
+        dialog.finished.connect(lambda _code: self._clear_update_dialog(dialog))
+        self._update_dialog = dialog
+        dialog.show()
+        if check_now:
+            dialog.start_check()
+
+    def _clear_update_dialog(self, dialog) -> None:
+        if self._update_dialog is dialog:
+            self._update_dialog = None
 
     def _show_about(self):
         n_cmds = len(REGISTRY)
