@@ -13,13 +13,18 @@ COUNT_TOL_BARS = listofer_checks.COUNT_TOL_BARS
 SEVERITY_ERROR = listofer_checks.SEVERITY_ERROR
 SEVERITY_WARNING = listofer_checks.SEVERITY_WARNING
 Mark = listofer_checks.Mark
+StirrupRow = listofer_checks.StirrupRow
 UBarRow = listofer_checks.UBarRow
+check_to_stirrup = listofer_checks.check_to_stirrup
+check_to_stirrups = listofer_checks.check_to_stirrups
 check_u_shape = listofer_checks.check_u_shape
 check_u_shapes = listofer_checks.check_u_shapes
+cluster_strokes = listofer_checks.cluster_strokes
 fmt = listofer_checks.fmt
 issues_table = listofer_checks.issues_table
 pair_marks_with_blocks = listofer_checks.pair_marks_with_blocks
 parse_bar_designation = listofer_checks.parse_bar_designation
+stirrup_hook_cm = listofer_checks.stirrup_hook_cm
 u_shape_expected_count = listofer_checks.u_shape_expected_count
 
 
@@ -155,6 +160,103 @@ def test_check_over_many_rows():
 
 def test_tolerance_is_one_bar():
     assert COUNT_TOL_BARS == 1.0
+
+
+# ------------------------------------------------------------------ stirrups
+def _stirrup_row(**kwargs) -> StirrupRow:
+    # The sheet's legend row: 74T12@12.5 over a 910 cm dimension, L=460.
+    base = dict(pos="1", count=74, stated_count=74, diameter=12, spacing_cm=12.5,
+                length_cm=460.0, drawn_cm=135.0, legs_cm=(135.0, 85.0), dim_cm=910.0)
+    base.update(kwargs)
+    return StirrupRow(**base)
+
+
+def test_stirrup_hook_is_the_rest_of_the_perimeter():
+    # 2 * (135 + 85) = 440, the 20 cm left over is two 10 cm hooks.
+    assert close(stirrup_hook_cm(460.0, (135.0, 85.0)), 10.0)
+    assert close(stirrup_hook_cm(545.0, (127.0, 135.0)), 10.5)
+    assert stirrup_hook_cm(None, (135.0, 85.0)) is None
+    assert stirrup_hook_cm(460.0, (135.0,)) is None
+
+
+def test_a_consistent_stirrup_row_has_no_issue():
+    assert check_to_stirrup(_stirrup_row()) == []
+
+
+def test_stirrup_count_disagreeing_with_the_dimension():
+    issues = check_to_stirrup(_stirrup_row(count=74, stated_count=74, dim_cm=621.0))
+    assert [i.check for i in issues] == ["count"]
+    assert issues[0].severity == SEVERITY_ERROR
+    assert issues[0].kind == "TO"
+    assert "50.68" in issues[0].message
+
+
+def test_stirrup_attribute_count_must_agree_with_DES1():
+    issues = check_to_stirrup(_stirrup_row(count=51, stated_count=74))
+    assert [i.check for i in issues] == ["attribute"]
+
+
+def test_stirrup_L_shorter_than_the_closed_perimeter():
+    # 2 * (135 + 85) = 440 cannot close inside L=430.
+    issues = check_to_stirrup(_stirrup_row(length_cm=430.0))
+    assert [i.check for i in issues] == ["length"]
+    assert "shorter than" in issues[0].message and "440" in issues[0].message
+
+
+def test_drawn_stirrup_strokes_must_match_the_first_leg():
+    issues = check_to_stirrup(_stirrup_row(drawn_cm=120.0))
+    assert [i.check for i in issues] == ["length"]
+    assert "TO states a leg of 135" in issues[0].message
+
+
+def test_drawn_stirrup_stroke_tolerance():
+    assert check_to_stirrup(_stirrup_row(drawn_cm=134.0)) == []
+    assert check_to_stirrup(_stirrup_row(drawn_cm=138.0)) == []
+    assert [i.check for i in check_to_stirrup(_stirrup_row(drawn_cm=139.0))] == ["length"]
+
+
+def test_stirrup_without_dimension_is_only_a_note():
+    issues = check_to_stirrup(_stirrup_row(dim_cm=None))
+    assert [i.check for i in issues] == ["geometry"]
+    assert issues[0].severity == SEVERITY_WARNING
+
+
+def test_stirrup_without_legs_is_only_a_note():
+    issues = check_to_stirrup(_stirrup_row(legs_cm=()))
+    assert [i.check for i in issues] == ["shape"]
+    assert issues[0].severity == SEVERITY_WARNING
+
+
+def test_stirrup_without_L_is_only_a_note():
+    issues = check_to_stirrup(_stirrup_row(length_cm=None))
+    assert [i.check for i in issues] == ["length"]
+    assert issues[0].severity == SEVERITY_WARNING
+
+
+def test_stirrup_block_without_drawn_strokes():
+    issues = check_to_stirrup(_stirrup_row(drawn_cm=None))
+    assert [i.check for i in issues] == ["collection"]
+    assert issues[0].severity == SEVERITY_WARNING
+
+
+def test_check_to_stirrups_over_many_rows():
+    rows = [_stirrup_row(), _stirrup_row(count=74, stated_count=74, dim_cm=621.0),
+            _stirrup_row()]
+    assert [i.check for i in check_to_stirrups(rows)] == ["count"]
+
+
+def test_cluster_strokes_groups_one_stirrups_bundle():
+    # Four vertical strokes 7.5 cm apart, all 1.35 units long (TO135,85),
+    # plus a second bundle 10 units away and a horizontal bundle below.
+    vert = [((301.12 + 0.075 * k, 5.23, 301.12 + 0.075 * k, 6.58), 1.35)
+            for k in range(4)]
+    other = [((311.53 + 0.075 * k, 5.23, 311.53 + 0.075 * k, 6.58), 1.35)
+             for k in range(4)]
+    horiz = [((309.58, 7.26 + 0.075 * k, 310.93, 7.26 + 0.075 * k), 1.35)
+             for k in range(4)]
+    groups = cluster_strokes(vert + other + horiz)
+    assert sorted(sorted(g) for g in groups) == [
+        [0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
 
 
 # ------------------------------------------------------------------ pairing

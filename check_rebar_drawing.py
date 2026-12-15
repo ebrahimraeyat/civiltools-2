@@ -4,12 +4,16 @@ Run it from a terminal with the drawing open in AutoCAD::
 
     python check_rebar_drawing.py
 
-The first checker is the U-shaped bar (``TU``):
+The checkers are per rebar type.  The first two are the U-shaped bar
+(``TU``) and the closed stirrup (``TO135,85``):
 
-* the drawn U mark's length, times the drawing factor, must equal ``L=``;
+* the drawn shape's length, times the drawing factor, must equal ``L=``
+  (for a stirrup: the strokes equal the first leg, ``L=`` the closed
+  perimeter plus hooks);
 * the dimension line that crosses that mark, divided by the bar spacing plus
-  one, must equal the written count (``n``);
-* ``n`` and the count written in ``DES1`` must agree.
+  one, must equal the written count;
+* the annotation count (``DES1`` / ``n``) must agree with itself and with the
+  drawing.
 
 The rules live in :mod:`civiltools.building.rebar_drawing_checker`; the pure
 helpers in :mod:`civiltools.building.listofer_checks` are reusable for the

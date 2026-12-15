@@ -10,10 +10,14 @@ this module only collects the geometry through COM:
 
 * a U-shaped bar (``TU``) is drawn as a bracket mark on a ``U TOP``/``U BOT``
   layer, so the mark and the annotation block are paired by position;
+* a closed stirrup (``TO135,85``) is drawn on the ``KHAMOT`` layer as a
+  bundle of short parallel strokes whose length is the first leg (``135``),
+  so the strokes are clustered into one mark before pairing;
 * the dimension that crosses that mark gives the length the bars span, and
   ``count = dimension / spacing + 1`` is what the drawing implies;
 * the drawn mark's path length, times the drawing factor, is the bar length to
-  compare with ``L=``.
+  compare with ``L=`` (for a stirrup, ``L=`` is checked against the closed
+  perimeter ``2 * (a + b)`` and the strokes against the first leg).
 """
 
 from __future__ import annotations
@@ -36,9 +40,11 @@ from civiltools.building.rebar_block_parsing import (
 )
 
 U_SHAPE = listofer_checks.U_SHAPE
+TO_SHAPE = listofer_checks.TO_SHAPE
 SEVERITY_ERROR = listofer_checks.SEVERITY_ERROR
 Mark = listofer_checks.Mark
 RebarIssue = listofer_checks.RebarIssue
+StirrupRow = listofer_checks.StirrupRow
 UBarRow = listofer_checks.UBarRow
 
 #: ``IntersectWith`` option: do not extend either entity.
@@ -46,6 +52,9 @@ ACAD_EXTEND_NONE = 0
 
 #: Layers that carry the drawn U-shaped bar marks ("U TOP & BOT X" / "... Y").
 U_MARK_LAYERS = ("U TOP", "U BOT")
+#: Layer that carries the drawn closed-stirrup marks (a bundle of short
+#: parallel strokes, one per stirrup group).
+TO_MARK_LAYERS = ("KHAMOT",)
 
 #: A mark's annotation block sits on the same row (drawing units).
 ROW_TOL = 4.0
@@ -61,6 +70,7 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
     row_tol = ROW_TOL
     dim_text_tol = DIM_TEXT_TOL
     u_mark_layers = U_MARK_LAYERS
+    to_mark_layers = TO_MARK_LAYERS
 
     def __init__(
         self,
@@ -148,15 +158,62 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
             )
         return marks
 
+    def _is_to_mark(self, layer: str) -> bool:
+        upper = str(layer or "").upper()
+        return any(upper.startswith(prefix) for prefix in self.to_mark_layers)
+
+    def to_marks(self) -> list[tuple[Mark, list[Any]]]:
+        """The drawn closed-stirrup marks, one per bundle of parallel strokes.
+
+        A stirrup (``TO135,85``) is drawn on the ``KHAMOT`` layer as a bundle
+        of short parallel strokes: the strokes of one stirrup share their
+        length and their span along the stroke, and sit a few centimetres
+        apart.  They are clustered back into one :class:`Mark` whose bounding
+        box covers the bundle and whose ``length_cm`` is the strokes' length
+        (the first leg of ``Des3``).
+        """
+        segments: list[dict[str, Any]] = []
+        for obj, oname, layer in self.curve_refs:
+            if not self._is_to_mark(layer):
+                continue
+            data = self._curve_data(obj, oname, layer)
+            if not data or data["length"] <= 0.0:
+                continue
+            segments.append({"obj": obj, "data": data, "layer": layer})
+
+        groups = self._cluster_strokes(segments)
+        marks: list[tuple[Mark, list[Any]]] = []
+        for group in groups:
+            boxes = [seg["data"]["bbox"] for seg in group]
+            bbox = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                    max(b[2] for b in boxes), max(b[3] for b in boxes))
+            length_model = sum(seg["data"]["length"] for seg in group) / len(group)
+            marks.append(
+                (Mark(cx=(bbox[0] + bbox[2]) / 2.0,
+                      cy=(bbox[1] + bbox[3]) / 2.0,
+                      length_cm=length_model * self.factor,
+                      layer=group[0]["layer"], bbox=bbox),
+                 [seg["obj"] for seg in group])
+            )
+        return marks
+
+    @staticmethod
+    def _cluster_strokes(segments: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        """Group the KHAMOT strokes that belong to one stirrup (see rules)."""
+        index_groups = listofer_checks.cluster_strokes(
+            [(seg["data"]["bbox"], float(seg["data"]["length"])) for seg in segments]
+        )
+        return [[segments[i] for i in group] for group in index_groups]
+
     # -------------------------------------------------------------- blocks
-    def u_blocks(self) -> list[dict[str, Any]]:
-        """Annotation blocks whose ``Des3`` is a U shape."""
+    def _shape_blocks(self, codes: set[str] | tuple[str, ...]) -> list[dict[str, Any]]:
+        """Annotation blocks whose ``Des3`` shape code is one of *codes*."""
         blocks: list[dict[str, Any]] = []
         for items in self.block_index.values():
             for item in items:
                 attrs = item.get("attrs") or {}
-                code, _params = parse_shape(attrs.get("DES3", ""))
-                if code != U_SHAPE:
+                code, params = parse_shape(attrs.get("DES3", ""))
+                if code not in codes:
                     continue
                 ip = item.get("ip") or (0.0, 0.0)
                 length = parse_length(attrs.get("DES2"))
@@ -171,11 +228,20 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
                         "des1": str(attrs.get("DES1", "") or ""),
                         "des2": str(attrs.get("DES2", "") or ""),
                         "des3": str(attrs.get("DES3", "") or ""),
+                        "params": list(params),
                         "length_cm": length[0] if length else None,
                         "shape_code": code,
                     }
                 )
         return blocks
+
+    def u_blocks(self) -> list[dict[str, Any]]:
+        """Annotation blocks whose ``Des3`` is a U shape."""
+        return self._shape_blocks((U_SHAPE,))
+
+    def to_blocks(self) -> list[dict[str, Any]]:
+        """Annotation blocks whose ``Des3`` is a closed stirrup (``TOa,b``)."""
+        return self._shape_blocks((TO_SHAPE,))
 
     # ---------------------------------------------------------- dimensions
     @staticmethod
@@ -286,14 +352,22 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
 
     @staticmethod
     def _crossers(mark_obj: Any, dims: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Dimensions that really intersect the mark.
+
+        *mark_obj* is one COM object (a U mark) or a list of them (the strokes
+        of one stirrup); intersecting any of them counts.
+        """
+        objs = list(mark_obj) if isinstance(mark_obj, (list, tuple)) else [mark_obj]
         crossers = []
         for dim in dims:
-            try:
-                points = mark_obj.IntersectWith(dim["object"], ACAD_EXTEND_NONE)
-            except Exception:
-                continue
-            if points:
-                crossers.append(dim)
+            for obj in objs:
+                try:
+                    points = obj.IntersectWith(dim["object"], ACAD_EXTEND_NONE)
+                except Exception:
+                    continue
+                if points:
+                    crossers.append(dim)
+                    break
         return crossers
 
     # ----------------------------------------------------------------- rows
@@ -344,14 +418,65 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
             rows.append(self._row(block, None, None))
         return rows
 
+    def _to_row(self, block: dict[str, Any] | None, mark: Mark | None,
+                dim_cm: float | None) -> StirrupRow:
+        design = block["designation"] if block else None
+        return StirrupRow(
+            pos=str(block["pos"]) if block else "",
+            count=block["count"] if block else None,
+            stated_count=design.count if design else None,
+            diameter=design.diameter if design else None,
+            spacing_cm=design.spacing if design else None,
+            length_cm=block["length_cm"] if block else None,
+            drawn_cm=mark.length_cm if mark else None,
+            legs_cm=tuple(block.get("params") or ()) if block else (),
+            dim_cm=dim_cm,
+            shape_code=(block["shape_code"] if block else TO_SHAPE),
+            block_xy=(block["x"], block["y"]) if block else None,
+        )
+
+    def to_rows(self) -> list[StirrupRow]:
+        """Every closed-stirrup group: its annotation block and its drawn mark."""
+        marks = self.to_marks()
+        blocks = self.to_blocks()
+        pairs = listofer_checks.pair_marks_with_blocks(
+            [mark for mark, _objs in marks],
+            [(block["x"], block["y"]) for block in blocks],
+            row_tol=self.row_tol,
+        )
+        rows: list[StirrupRow] = []
+        used_blocks: set[int] = set()
+        for mi, bi in pairs:
+            mark, mark_objs = marks[mi]
+            block = blocks[bi] if bi is not None else None
+            if bi is not None:
+                used_blocks.add(bi)
+            block_xy = (block["x"], block["y"]) if block else None
+            expected_cm = None
+            designation = block.get("designation") if block else None
+            if designation and designation.count and designation.spacing:
+                expected_cm = (designation.count - 1) * designation.spacing
+            dim_cm = self.dimension_for(mark, mark_objs, block_xy, expected_cm)
+            rows.append(self._to_row(block, mark, dim_cm))
+
+        for bi, block in enumerate(blocks):
+            if bi in used_blocks:
+                continue
+            rows.append(self._to_row(block, None, None))
+        return rows
+
     # --------------------------------------------------------------- checks
     def check_u(self) -> list[RebarIssue]:
         """The U-shaped bar check (``TU``)."""
         return listofer_checks.check_u_shapes(self.u_rows())
 
+    def check_to(self) -> list[RebarIssue]:
+        """The closed-stirrup check (``TO``)."""
+        return listofer_checks.check_to_stirrups(self.to_rows())
+
     def check(self) -> list[RebarIssue]:
         """Every checker this module knows; more types are added here."""
-        self.issues = self.check_u()
+        self.issues = self.check_u() + self.check_to()
         return self.issues
 
     # --------------------------------------------------------------- report
@@ -480,6 +605,7 @@ def run(
     return {
         "issues": issues,
         "rows": checker.u_rows(),
+        "to_rows": checker.to_rows(),
         "factor": checker.factor,
         "checker": checker,
         "circles": circles,
