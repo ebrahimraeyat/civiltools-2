@@ -114,3 +114,49 @@ def test_export_without_autocad_warns_instead_of_crashing(qtbot, monkeypatch):
     dlg._export()
 
     assert warnings == ["AutoCAD is not running."]
+
+
+# ── icons ──────────────────────────────────────────────────────────────
+def test_every_order_radio_has_its_original_icon():
+    """The ported .ui lost its <iconset> elements; the icons are set in Python.
+
+    Without them the sheet-order radios showed text only, which is what the
+    original never did — the picture is the whole point of that control.
+    """
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import ORDER_CHOICES, ORDER_ICONS
+    from civiltools.gui.icons import icon_path
+
+    assert set(ORDER_ICONS) == set(ORDER_CHOICES)
+    missing = [name for name, file in ORDER_ICONS.items() if not icon_path(file)]
+    assert not missing, f"order icons missing from gui/icons: {missing}"
+
+
+def test_the_buttons_keep_their_original_icons():
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import BUTTON_ICONS
+    from civiltools.gui.icons import icon_path
+
+    missing = [name for name, file in BUTTON_ICONS.items() if not icon_path(file)]
+    assert not missing, f"button icons missing from gui/icons: {missing}"
+
+
+def test_apply_icons_sets_an_icon_on_every_named_widget(qapp):
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import apply_icons
+
+    class _Widget:
+        def __init__(self):
+            self.icon = None
+
+        def setIcon(self, value):
+            self.icon = value
+
+    class _Ui:
+        def __init__(self):
+            for name in ("left_up_vertical", "select_blocks_button"):
+                setattr(self, name, _Widget())
+
+    ui = _Ui()
+    apply_icons(ui)
+
+    assert ui.left_up_vertical.icon is not None
+    assert not ui.left_up_vertical.icon.isNull()
+    assert ui.select_blocks_button.icon is not None

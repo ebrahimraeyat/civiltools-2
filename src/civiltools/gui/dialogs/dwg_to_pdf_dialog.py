@@ -25,6 +25,7 @@ from civiltools.dxf import autocad_plot
 from civiltools.dxf.autocad_plot import AutocadPlotter, PlotError
 from civiltools.gui.busy_dialog import BusyDialog
 from civiltools.gui.helpers import set_dialog_icon
+from civiltools.gui.icons import icon
 
 _UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -38,6 +39,38 @@ ORDER_CHOICES = {
     "right_down_horizontal": ("right", "down", "horizontal"),
     "left_down_horizontal": ("left", "down", "horizontal"),
 }
+
+#: radio widget name -> icon file, as the original .ui declared them.
+ORDER_ICONS = {
+    "left_up_vertical": "left-up_vertical.svg",
+    "right_up_vertical": "right-up_vertical.svg",
+    "left_down_vertical": "left-down_vertical.svg",
+    "right_down_vertical": "right-bottom_vertical.svg",
+    "left_up_horizontal": "left-up_horizental.svg",
+    "right_down_horizontal": "right-down_horizental.svg",
+    "left_down_horizontal": "left-down_horizental.svg",
+}
+
+#: button widget name -> icon file, as the original .ui declared them.
+BUTTON_ICONS = {
+    "select_blocks_button": "dwg_to_pdf.svg",
+    "export_button": "PDF_file_icon.svg",
+    "auto_numbering": "123.svg",
+    "cancel_pushbutton": "cancel.svg",
+}
+
+
+def apply_icons(ui: Any) -> None:
+    """Put the original's icons back on the order radios and the buttons.
+
+    The ported ``.ui`` was stripped of its ``<iconset>`` elements because they
+    pointed at Qt resources, which this app does not ship. The same images are
+    on disk in ``gui/icons``, so they are set from Python instead.
+    """
+    for name, filename in {**ORDER_ICONS, **BUTTON_ICONS}.items():
+        widget = getattr(ui, name, None)
+        if widget is not None:
+            widget.setIcon(icon(filename))
 
 
 #: ``rtl_digits_combobox`` index -> reverse_digits argument.
@@ -92,6 +125,7 @@ class DwgToPdfDialog(QDialog):
         self.setWindowTitle("DWG to PDF")
         self.resize(self.ui.size())
         set_dialog_icon(self, "dwg_to_pdf.svg")
+        apply_icons(self.ui)
 
         self._connect_autocad()
         self._fill_setup()
