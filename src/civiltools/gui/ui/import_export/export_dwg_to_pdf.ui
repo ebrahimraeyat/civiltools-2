@@ -335,6 +335,19 @@
       </widget>
      </item>
      <item>
+      <widget class="QCheckBox" name="open_pdf_checkbox">
+       <property name="text">
+        <string>Open PDF</string>
+       </property>
+       <property name="toolTip">
+        <string>Open the merged PDF after the export finishes</string>
+       </property>
+       <property name="checked">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="auto_numbering">
        <property name="enabled">
         <bool>false</bool>

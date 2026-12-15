@@ -13,6 +13,7 @@ order they will be plotted, which is the check the user actually needs.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -335,6 +336,7 @@ class DwgToPdfDialog(QDialog):
         horizontal, vertical, prefer_dir = selected_order(self.ui)
         way = int(self.ui.way_combobox.currentText())
         remove_pdfs = self.ui.remove_pdf_checkbox.isChecked()
+        open_pdf = self.ui.open_pdf_checkbox.isChecked()
         config_name = self.ui.printers.currentText()
         stylesheet = self.ui.plot_style.currentText()
         paper_size = self.ui.paper_size_combobox.currentText()
@@ -374,8 +376,21 @@ class DwgToPdfDialog(QDialog):
             ok=True,
         )
         QMessageBox.information(self, "DWG to PDF", f"PDF written to {output}")
+        if open_pdf:
+            _open_pdf(output)
         self.accept()
 
     @property
     def result(self) -> CommandResult | None:
         return self._result
+
+
+def _open_pdf(path: Path | str) -> None:
+    """Show *path* in the system's default PDF viewer, as the original did."""
+    path = Path(path)
+    if not path.exists():
+        return
+    try:
+        os.startfile(str(path))  # type: ignore[attr-defined]  # Windows viewer
+    except OSError:
+        pass

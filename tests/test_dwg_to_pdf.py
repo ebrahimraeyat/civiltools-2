@@ -528,6 +528,44 @@ def test_export_connects_on_the_worker_thread(qtbot, monkeypatch):
     assert [name for name, _ in worker_plotter.calls] == ["export"]
 
 
+def test_export_offers_to_open_the_pdf_after_finishing(qtbot, monkeypatch):
+    """The original always opened the result; the box controls that now."""
+    created = []
+    opened = []
+
+    def _make(*_a, **_k):
+        created.append(_ThreadBoundPlotter())
+        return created[-1]
+
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.AutocadPlotter", _make
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.BusyDialog", _ThreadedBusy
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.information",
+        lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog._open_pdf",
+        lambda path: opened.append(str(path)),
+    )
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    assert dlg.ui.open_pdf_checkbox.isChecked()
+
+    dlg._export()
+    assert opened == [str(Path("E:/out/plan.pdf"))]
+
+    opened.clear()
+    dlg.ui.open_pdf_checkbox.setChecked(False)
+    dlg._export()
+    assert opened == []
+
+
 class _InstantBusy:
     """BusyDialog without the thread, for the test above."""
 
