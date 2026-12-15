@@ -628,12 +628,51 @@ def _point_variant(x: float, y: float):
         return VARIANT(VT_ARRAY | VT_R8, (x, y))
 
 
+def _double_array(values: Iterable[float]):
+    """A comtypes VARIANT holding a SAFEARRAY of doubles (VT_ARRAY | VT_R8).
+
+    ActiveX methods that take a point read the coordinates as a SAFEARRAY of
+    doubles inside a VARIANT. A plain tuple becomes an array of VARIANTs,
+    which AutoCAD rejects with "The parameter is incorrect", and a win32com
+    VARIANT cannot be passed to a comtypes connection.
+    """
+    from array import array
+
+    from comtypes.automation import VARIANT
+
+    return VARIANT(array("d", values))
+
+
+def _lisp_string(text: str) -> str:
+    """Quote *text* as an AutoLISP string literal."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _enable_dispatch_arrays() -> None:
+    """Let comtypes unpack a SAFEARRAY of IDispatch.
+
+    ``block.GetAttributes()`` returns a VARIANT holding a SAFEARRAY of
+    IDispatch. comtypes 1.4 has no entry for ``VT_DISPATCH`` in its
+    ``_vartype_to_ctype`` table (the source marks it "not yet implemented"),
+    so unpacking the attribute collection raised ``KeyError: 9`` — the bare
+    "9" the Auto Numbering dialog reported. The table maps VARIANT type
+    codes to ctypes types, so the missing one is supplied here.
+    """
+    from ctypes import POINTER
+
+    import comtypes.automation as automation
+    from comtypes.automation import IDispatch
+
+    automation._vartype_to_ctype.setdefault(automation.VT_DISPATCH, POINTER(IDispatch))
+
+
 class AutocadPlotter:
     """Plot the selected blocks of one AutoCAD drawing into a single PDF."""
 
     def __init__(self, acad: Any = None):
         from civiltools.dxf.autocad_reader import get_autocad_app
 
+        _enable_dispatch_arrays()
         self.acad = acad if acad is not None else get_autocad_app()
         if self.acad is None:
             raise PlotError(
@@ -1000,12 +1039,19 @@ class AutocadPlotter:
                 self._attribute_height(),
                 0,  # acAttributeModeNormal: visible and editable
                 f"{attribute_tag}:",
-                (5.0, 5.0, 0.0),  # the original's offset from the base point
+                # the original's offset from the base point
+                _double_array((5.0, 5.0, 0.0)),
                 attribute_tag,
                 "",
             )
             # _N keeps the values already written into the other inserts.
-            self.doc.SendCommand(f"_-ATTSYNC _N {name} ")
+            # AutoLISP passes the name as one argument, so a block name with
+            # a space is not split across two prompts the way SendCommand
+            # text is, and _-ATTSYNC as a command string did not run at all.
+            self.doc.SendCommand(
+                '(progn (command "_.ATTSYNC" "_N" '
+                f"{_lisp_string(name)}) (princ))\n"
+            )
             self._attributed_blocks.add(name)
         return self._wait_for_attribute(block, attribute_tag)
 
@@ -1050,8 +1096,23 @@ class AutocadPlotter:
         return cleared
 
     @staticmethod
+    def _attributes(block) -> list[Any]:
+        """The attribute references of *block*, ready for property access.
+
+        AutoCAD returns them as a SAFEARRAY of IDispatch, which comtypes
+        unpacks into raw IDispatch pointers — no TagString, no TextString.
+        The dynamic dispatcher wraps each pointer so it exposes properties;
+        the test fakes are plain objects and pass through untouched.
+        """
+        if not getattr(block, "HasAttributes", True):
+            return []
+        from comtypes.client.dynamic import Dispatch
+
+        return [Dispatch(attribute) for attribute in block.GetAttributes()]
+
+    @staticmethod
     def _find_attribute(block, tag: str):
-        for attribute in block.GetAttributes():
+        for attribute in AutocadPlotter._attributes(block):
             if attribute.TagString == tag:
                 return attribute
         return None
@@ -1059,7 +1120,7 @@ class AutocadPlotter:
     def _is_rtl(self, attribute) -> bool:
         """Whether the attribute's text style uses a right-to-left font."""
         try:
-            style = self.doc.TextStyles.Item(attribute.TextStyleName)
+            style = self.doc.TextStyles.Item(attribute.StyleName)
             font = str(style.FontFile or "")
         except Exception:
             return False

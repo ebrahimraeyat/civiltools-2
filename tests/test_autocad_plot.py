@@ -282,6 +282,7 @@ class _Attribute:
     def __init__(self, tag, text=""):
         self.TagString = tag
         self.TextString = text
+        self.StyleName = "Standard"
         self.updated = 0
 
     def Update(self):
@@ -297,7 +298,13 @@ class _BlockDefinition:
 
     def AddAttribute(self, height, mode, prompt, point, tag, value):
         self._doc.definition_additions.append(
-            {"block": self.Name, "tag": tag, "height": height, "value": value}
+            {
+                "block": self.Name,
+                "tag": tag,
+                "height": height,
+                "point": point,
+                "value": value,
+            }
         )
 
 
@@ -408,8 +415,9 @@ class _Doc:
 
     def SendCommand(self, command):
         self.commands.append(command)
-        if command.startswith("_-ATTSYNC"):
-            self._sync_attributes(command.split()[-1])
+        if "ATTSYNC" in command:
+            name = re.search(r'ATTSYNC" "_N" "([^"]*)"', command).group(1)
+            self._sync_attributes(name)
             return
         if command.startswith("(progn"):
             if self.census is None:
@@ -575,7 +583,7 @@ def test_clear_numbers_blanks_the_selected_blocks(tmp_path):
 
 def test_number_blocks_reverses_digits_for_an_rtl_text_style(tmp_path):
     attribute = _Attribute("SHEET_NO")
-    attribute.TextStyleName = "Farsi"
+    attribute.StyleName = "Farsi"
     blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0), attributes=[attribute])}
     plotter, doc = _plotter(tmp_path, blocks)
     doc.TextStyles = _TextStyles({"Farsi": "b nazanin.ttf"})
@@ -592,7 +600,7 @@ def test_number_blocks_reverses_two_digits_for_an_rtl_text_style(tmp_path):
     blocks = {}
     for index in range(12):
         attribute = _Attribute("SHEET_NO")
-        attribute.TextStyleName = "Farsi"
+        attribute.StyleName = "Farsi"
         attributes.append(attribute)
         blocks[f"b{index}"] = _Block(
             (0.0, float(index) * 100, 10.0, float(index) * 100 + 10),
@@ -611,7 +619,7 @@ def test_number_blocks_reverses_two_digits_for_an_rtl_text_style(tmp_path):
 
 def test_number_blocks_can_be_forced_to_keep_ltr_digits(tmp_path):
     attribute = _Attribute("SHEET_NO")
-    attribute.TextStyleName = "Farsi"
+    attribute.StyleName = "Farsi"
     blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0), attributes=[attribute])}
     plotter, doc = _plotter(tmp_path, blocks)
     doc.TextStyles = _TextStyles({"Farsi": "b nazanin.ttf"})
@@ -632,7 +640,7 @@ def test_number_blocks_adds_the_attribute_when_it_is_missing(tmp_path):
 
     assert doc.definition_additions[0]["block"] == "TITLE"
     assert doc.definition_additions[0]["tag"] == "SHEET_NO"
-    assert any(command.startswith("_-ATTSYNC") for command in doc.commands)
+    assert any("ATTSYNC" in command for command in doc.commands)
     assert blocks["b1"]._attributes[-1].TagString == "SHEET_NO"
     assert blocks["b1"]._attributes[-1].TextString == "1"
 
@@ -649,7 +657,7 @@ def test_the_attribute_definition_is_added_once_per_block_name(tmp_path):
     plotter.number_blocks()
 
     assert len(doc.definition_additions) == 1
-    assert sum(c.startswith("_-ATTSYNC") for c in doc.commands) == 1
+    assert sum("ATTSYNC" in c for c in doc.commands) == 1
     # Each insert still gets its own number.
     assert blocks["b1"]._attributes[-1].TextString == "1"
     assert blocks["b2"]._attributes[-1].TextString == "2"
@@ -664,6 +672,56 @@ def test_a_new_attribute_takes_the_drawings_text_height(tmp_path):
     plotter.number_blocks()
 
     assert doc.definition_additions[0]["height"] == 3.5
+
+
+def test_comtypes_can_unpack_the_attribute_collection(tmp_path):
+    """``GetAttributes()`` returns a SAFEARRAY of IDispatch.
+
+    comtypes had no VT_DISPATCH entry in its type table, so unpacking the
+    attribute collection raised KeyError: 9 inside comtypes. The dialog
+    showed that as a bare "9" and no sheet was numbered at all.
+    """
+    from ctypes import POINTER
+
+    import comtypes.automation as automation
+    from comtypes.automation import IDispatch
+
+    _plotter(tmp_path, {})
+
+    assert automation._vartype_to_ctype[automation.VT_DISPATCH] is POINTER(IDispatch)
+
+
+def test_the_new_attribute_point_is_a_double_safearray(tmp_path):
+    """A tuple became an array of VARIANTs, which AutoCAD rejects."""
+    from comtypes.automation import VT_ARRAY, VT_R8
+
+    blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0))}
+    plotter, doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1"]
+
+    plotter.number_blocks()
+
+    point = doc.definition_additions[0]["point"]
+    assert point.vt == VT_ARRAY | VT_R8
+    assert point.value == (5.0, 5.0, 0.0)
+
+
+def test_the_attribute_sync_passes_the_block_name_as_one_lisp_argument(tmp_path):
+    """AutoLISP keeps a block name with a space in one piece.
+
+    Sending ``_-ATTSYNC _N name`` as command text did not run at all, and
+    an ATTSYNC command typed line by line split the name at its space.
+    """
+    blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0), name="TITLE A")}
+    plotter, doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1"]
+
+    plotter.number_blocks()
+
+    sync = [c for c in doc.commands if "ATTSYNC" in c]
+    assert len(sync) == 1
+    assert '(command "_.ATTSYNC" "_N" "TITLE A")' in sync[0]
+    assert blocks["b1"]._attributes[-1].TextString == "1"
 
 
 # ── plot method fallback ───────────────────────────────────────────────
