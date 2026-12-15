@@ -788,6 +788,47 @@ def test_block_census_returns_nothing_when_autocad_stays_silent(tmp_path):
     assert census == {}
 
 
+def test_a_worker_connection_is_a_plotter_of_its_own_on_that_thread(tmp_path, monkeypatch):
+    """AutoCAD COM objects belong to the thread that made them.
+
+    BusyDialog.run runs its work on a new thread, so the work cannot use the
+    dialog's plotter there (RPC_E_WRONG_THREAD). It asks for a plotter whose
+    connection is opened on the calling thread, with the same block ids.
+    """
+    import threading
+
+    from civiltools.dxf import autocad_reader
+
+    plotter, doc = _plotter(tmp_path, {})
+    plotter.block_ids = [101, 102]
+    acad = _Acad(doc)
+    asked_on: list[threading.Thread] = []
+
+    def fake_get_app():
+        asked_on.append(threading.current_thread())
+        return acad
+
+    monkeypatch.setattr(autocad_reader, "get_autocad_app", fake_get_app)
+    seen = {}
+
+    def worker():
+        with plotter.on_this_thread() as w:
+            seen["plotter"] = w
+            seen["ids"] = list(w.block_ids)
+            seen["thread"] = threading.current_thread()
+            seen["doc"] = w.doc
+
+    t = threading.Thread(target=worker, name="busy-worker")
+    t.start()
+    t.join(10)
+
+    assert seen["plotter"] is not plotter
+    assert seen["ids"] == [101, 102]
+    assert seen["thread"] is t
+    assert seen["doc"] is doc
+    assert asked_on == [t]
+
+
 def test_the_census_lisp_survives_an_insert_it_cannot_read():
     """One bad insert used to kill the loop and return no blocks at all.
 

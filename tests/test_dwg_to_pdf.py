@@ -5,6 +5,10 @@ Ported from civilTools/py_widget/import_export/export_dwg_to_pdf.py.
 
 from __future__ import annotations
 
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
 import pytest
 
 from civiltools.gui.dialogs.dwg_to_pdf_dialog import (
@@ -376,6 +380,10 @@ def test_the_pattern_reaches_the_plotter(qtbot, monkeypatch):
         def block_names_by_frequency(self):
             return []
 
+        @contextmanager
+        def on_this_thread(self):
+            yield self
+
         def number_blocks(self, **kwargs):
             used.update(kwargs)
             return 1
@@ -402,6 +410,124 @@ def test_the_pattern_reaches_the_plotter(qtbot, monkeypatch):
     assert used["pattern"] == "S-$NUMBER/$TOTALPAGE"
 
 
+class _ThreadBoundPlotter:
+    """Stands in for AutoCAD's COM objects: usable only on the thread that made it."""
+
+    drawing_name = "plan.dwg"
+
+    def __init__(self, block_ids=(1, 2)):
+        self.block_ids = list(block_ids)
+        self.owner = threading.current_thread()
+        self.calls: list[tuple[str, dict]] = []
+
+    def open_drawing_names(self):
+        return ["plan.dwg"]
+
+    def block_names_by_frequency(self):
+        return []
+
+    @contextmanager
+    def on_this_thread(self):
+        worker = _ThreadBoundPlotter(self.block_ids)
+        self.worker = worker
+        yield worker
+
+    def _check_thread(self):
+        if threading.current_thread() is not self.owner:
+            raise RuntimeError("RPC_E_WRONG_THREAD")
+
+    def number_blocks(self, **kwargs):
+        self._check_thread()
+        self.calls.append(("number", kwargs))
+        return len(self.block_ids)
+
+    def export(self, **kwargs):
+        self._check_thread()
+        self.calls.append(("export", kwargs))
+        return Path("E:/out/plan.pdf")
+
+
+def test_auto_numbering_connects_on_the_worker_thread(qtbot, monkeypatch):
+    """AutoCAD is apartment-threaded: BusyDialog.run uses a new thread.
+
+    Calling the dialog's plotter there raised RPC_E_WRONG_THREAD, so the
+    dialog must ask for a connection that belongs to the worker thread and
+    carry the selected block ids across.
+    """
+    created = []
+
+    def _make(*_a, **_k):
+        created.append(_ThreadBoundPlotter())
+        return created[-1]
+
+    errors = []
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.AutocadPlotter", _make
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.BusyDialog", _ThreadedBusy
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.information",
+        lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.critical",
+        lambda *args, **_k: errors.append(args[2]),
+    )
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    dlg._auto_numbering()
+
+    assert errors == []
+    main_plotter = created[0]
+    worker_plotter = main_plotter.worker
+    assert worker_plotter is not main_plotter
+    assert worker_plotter.owner is not main_plotter.owner
+    assert worker_plotter.block_ids == main_plotter.block_ids
+    assert main_plotter.calls == []
+    assert [name for name, _ in worker_plotter.calls] == ["number"]
+
+
+def test_export_connects_on_the_worker_thread(qtbot, monkeypatch):
+    created = []
+
+    def _make(*_a, **_k):
+        created.append(_ThreadBoundPlotter())
+        return created[-1]
+
+    errors = []
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.AutocadPlotter", _make
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.BusyDialog", _ThreadedBusy
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.information",
+        lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.critical",
+        lambda *args, **_k: errors.append(args[2]),
+    )
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    dlg._export()
+
+    assert errors == []
+    main_plotter = created[0]
+    worker_plotter = main_plotter.worker
+    assert worker_plotter is not main_plotter
+    assert worker_plotter.owner is not main_plotter.owner
+    assert main_plotter.calls == []
+    assert [name for name, _ in worker_plotter.calls] == ["export"]
+
+
 class _InstantBusy:
     """BusyDialog without the thread, for the test above."""
 
@@ -416,3 +542,23 @@ class _InstantBusy:
 
     def run(self, func):
         return func()
+
+
+class _ThreadedBusy(_InstantBusy):
+    """BusyDialog.run as the real one works: on a thread of its own."""
+
+    def run(self, func):
+        result, errors = [], []
+
+        def worker():
+            try:
+                result.append(func())
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        t = threading.Thread(target=worker, name="busy-worker")
+        t.start()
+        t.join(10)
+        if errors:
+            raise errors[0]
+        return result[0]

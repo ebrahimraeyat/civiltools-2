@@ -33,7 +33,8 @@ import re
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -664,6 +665,29 @@ class AutocadPlotter:
                 self.doc = doc
                 return
         raise PlotError(f"Drawing {name!r} is not open in AutoCAD.")
+
+    @contextmanager
+    def on_this_thread(self) -> Iterator[AutocadPlotter]:
+        """A plotter connected on the calling thread, with the same selection.
+
+        AutoCAD is an apartment-threaded COM server: its objects belong to the
+        thread that created them, and a call from any other thread fails with
+        ``RPC_E_WRONG_THREAD``. Work handed to ``BusyDialog.run`` runs on a new
+        thread, so it cannot use the plotter the dialog built; it opens its own
+        connection to the same AutoCAD instead. The selected block ids are
+        plain numbers, so they carry over.
+        """
+        import comtypes
+
+        comtypes.CoInitialize()
+        worker: AutocadPlotter | None = None
+        try:
+            worker = AutocadPlotter()
+            worker.block_ids = list(self.block_ids)
+            yield worker
+        finally:
+            worker = None  # release the proxies while COM is still initialised
+            comtypes.CoUninitialize()
 
     def block_census(
         self,

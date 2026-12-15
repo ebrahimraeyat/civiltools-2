@@ -296,15 +296,17 @@ class DwgToPdfDialog(QDialog):
                 parent=self,
                 disable_widgets=[self.ui],
             ) as dlg:
-                count = dlg.run(
-                    lambda: plotter.number_blocks(
-                        horizontal=horizontal,
-                        vertical=vertical,
-                        prefer_dir=prefer_dir,
-                        reverse_digits=reverse_digits,
-                        pattern=pattern,
-                    )
-                )
+                def run():
+                    with plotter.on_this_thread() as worker:
+                        return worker.number_blocks(
+                            horizontal=horizontal,
+                            vertical=vertical,
+                            prefer_dir=prefer_dir,
+                            reverse_digits=reverse_digits,
+                            pattern=pattern,
+                        )
+
+                count = dlg.run(run)
         except Exception as exc:
             QMessageBox.critical(self, "Auto Numbering", str(exc))
             return
@@ -332,19 +334,25 @@ class DwgToPdfDialog(QDialog):
 
         horizontal, vertical, prefer_dir = selected_order(self.ui)
         way = int(self.ui.way_combobox.currentText())
+        remove_pdfs = self.ui.remove_pdf_checkbox.isChecked()
+        config_name = self.ui.printers.currentText()
+        stylesheet = self.ui.plot_style.currentText()
+        paper_size = self.ui.paper_size_combobox.currentText()
+        orientation = self.ui.orientation_combobox.currentText()
 
         def run():
-            return plotter.export(
-                horizontal=horizontal,
-                vertical=vertical,
-                prefer_dir=prefer_dir,
-                remove_pdfs=self.ui.remove_pdf_checkbox.isChecked(),
-                way=way,
-                config_name=self.ui.printers.currentText(),
-                stylesheet=self.ui.plot_style.currentText(),
-                paper_size=self.ui.paper_size_combobox.currentText(),
-                orientation=self.ui.orientation_combobox.currentText(),
-            )
+            with plotter.on_this_thread() as worker:
+                return worker.export(
+                    horizontal=horizontal,
+                    vertical=vertical,
+                    prefer_dir=prefer_dir,
+                    remove_pdfs=remove_pdfs,
+                    way=way,
+                    config_name=config_name,
+                    stylesheet=stylesheet,
+                    paper_size=paper_size,
+                    orientation=orientation,
+                )
 
         try:
             with BusyDialog(
