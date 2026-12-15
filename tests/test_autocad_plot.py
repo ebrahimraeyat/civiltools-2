@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from civiltools.dxf.autocad_plot import (
+    _CENSUS_LISP,
     DEFAULT_CONFIG,
     DEFAULT_PAPER,
     DEFAULT_STYLE,
@@ -785,6 +786,25 @@ def test_block_census_returns_nothing_when_autocad_stays_silent(tmp_path):
     census = plotter.block_census(timeout=0.05, poll=0.005)
 
     assert census == {}
+
+
+def test_the_census_lisp_survives_an_insert_it_cannot_read():
+    """One bad insert used to kill the loop and return no blocks at all.
+
+    A drawing here holds inserts whose ``entget`` is nil. The error aborted
+    the ``repeat``, so the data file stayed half-written and the marker was
+    never created — the reader then waited out its whole timeout for nothing.
+    """
+    lisp = _CENSUS_LISP.format(path="C:/t/c.txt", marker="C:/t/c.done")
+
+    # The guard has to cover the whole per-insert body, not just the geometry.
+    body = lisp[lisp.index("(vl-catch-all-apply"): lisp.index("(setq i (1+ i))")]
+    assert "entget" in body
+    assert "write-line" in body
+    # An empty selection set is not a crash either.
+    assert "(if ss" in lisp
+    # The marker is written after the loop, so a finished census always reports.
+    assert lisp.index("(setq i (1+ i))") < lisp.index('(open "C:/t/c.done"')
 
 
 def test_block_names_by_frequency_puts_the_most_inserted_first(tmp_path):

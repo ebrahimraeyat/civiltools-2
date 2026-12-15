@@ -57,19 +57,28 @@ ATTRIBUTE_SYNC_TIMEOUT = 10.0
 #: ``ssget "_X"`` searches every space, so layout title blocks are included.
 #: The marker file is written after the data file is closed, so the reader
 #: never sees half a census.
+#:
+#: Every insert is handled inside ``vl-catch-all-apply``. A drawing can hold
+#: selection-set entries that ``entget`` returns nothing for, and a block whose
+#: bounding box cannot be read — either one used to abort the whole loop, so
+#: the census came back empty and the reader waited out its timeout.
 _CENSUS_LISP = (
     "(progn (vl-load-com)"
     ' (setq ss (ssget "_X" (list (cons 0 "INSERT")))'
     ' f (open "{path}" "w") i 0)'
-    " (repeat (sslength ss)"
-    " (setq e (ssname ss i) d (entget e))"
-    " (vla-getboundingbox (vlax-ename->vla-object e) 'mn 'mx)"
-    " (setq a (vlax-safearray->list mn) b (vlax-safearray->list mx))"
-    ' (write-line (strcat (cdr (assoc 2 d)) "|" (if (assoc 66 d) "1" "0") "|"'
-    '  (vl-princ-to-string (float (abs (- (car b) (car a))))) "|"'
-    '  (vl-princ-to-string (float (abs (- (cadr b) (cadr a)))))) f)'
-    " (setq i (1+ i)))"
-    ' (close f) (close (open "{marker}" "w")) (princ))'
+    " (if ss (repeat (sslength ss)"
+    "  (setq e (ssname ss i))"
+    "  (vl-catch-all-apply '(lambda ()"
+    "   (setq d (entget e) n (cdr (assoc 2 d)))"
+    '   (if (and n (/= n ""))'
+    "    (progn"
+    "     (vla-getboundingbox (vlax-ename->vla-object e) 'mn 'mx)"
+    "     (setq a (vlax-safearray->list mn) b (vlax-safearray->list mx))"
+    '     (write-line (strcat n "|" (if (assoc 66 d) "1" "0") "|"'
+    '      (vl-princ-to-string (float (abs (- (car b) (car a))))) "|"'
+    '      (vl-princ-to-string (float (abs (- (cadr b) (cadr a)))))) f)))))'
+    "  (setq i (1+ i))))"
+    ' (if f (close f)) (close (open "{marker}" "w")) (princ))'
 )
 
 
