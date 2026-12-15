@@ -63,8 +63,10 @@ if os.path.isdir(_pywin32_system32):
 import pythoncom  # noqa: E402,I001
 import win32com.client  # noqa: E402
 
+from civiltools.building import listofer_summary as _listofer_summary  # noqa: E402
 from civiltools.building.listofer_style import (  # noqa: E402
     CELL_HEIGHT as DEFAULT_LONGITUDINAL_TABLE_CELL_H,
+    COUNT_COL_WIDTH,
     DEFAULT_LISTOFER_TEMPLATE,
     DESCRIPTION_COL_WIDTH,
     DIA_COL_WIDTH as DEFAULT_LONGITUDINAL_TABLE_DIA_COL_WIDTH,
@@ -1589,6 +1591,140 @@ class LongitudinalRebarFromDwg:
 
         print(f"Drew listofer table with {total_rows} row(s) on layer '{self.layer}'.")
         return total_rows
+
+    # ------------------------------------------------ interactive POS listofer
+    def _focus_autocad_window(self) -> None:
+        """Bring the AutoCAD window forward before asking the user for input."""
+        try:
+            import ctypes
+
+            hwnd = getattr(self.acad, "HWND", None)
+            if hwnd:
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+
+    def select_blocks_on_screen(
+        self,
+        prompt: str = "\nSelect the rebar annotation blocks for the listofer "
+                     "(press Enter to use all): ",
+    ) -> set[int] | None:
+        """Let the user pick annotation blocks in AutoCAD; return their ObjectIDs.
+
+        Returns ``None`` when nothing was selected: the caller then uses every
+        block.  The temporary selection set is deleted afterwards.
+        """
+        self._focus_autocad_window()
+        ss_name = f"_ListoferSel_{uuid.uuid4().hex[:8]}"
+        ids: set[int] = set()
+        try:
+            selection_set = self.doc.SelectionSets.Add(ss_name)
+        except Exception as exc:
+            print(f"Selection prompt failed: {exc}")
+            return None
+        try:
+            try:
+                self.doc.Utility.Prompt(prompt)
+            except Exception:
+                pass
+            selection_set.SelectOnScreen()
+            for i in range(selection_set.Count):
+                try:
+                    ids.add(int(selection_set.Item(i).ObjectID))
+                except Exception:
+                    continue
+        except Exception as exc:
+            print(f"Selection cancelled: {exc}")
+            ids = set()
+        finally:
+            try:
+                selection_set.Delete()
+            except Exception:
+                pass
+        return ids or None
+
+    def ask_insertion_point(
+        self,
+        prompt: str = "\nSpecify the insertion point of the POS table: ",
+    ) -> tuple[float, float] | None:
+        """Ask the user for the insertion point in AutoCAD (None on cancel)."""
+        self._focus_autocad_window()
+        try:
+            self.doc.Utility.Prompt(prompt)
+            point = self.doc.Utility.GetPoint()
+            return float(point[0]), float(point[1])
+        except Exception:
+            return None
+
+    def draw_pos_summary(
+        self,
+        rows: list[_listofer_summary.PosSummaryRow],
+        insert_point: tuple[float, float],
+        scale: float = 1.0,
+        title: str = "LISTOFER - POS SUMMARY",
+    ) -> int:
+        """Draw the POS summary table in AutoCAD at *insert_point*.
+
+        One row per POS with its counts added up (see
+        :func:`civiltools.building.listofer_summary.summarize_pos_items`).
+        Columns: POS, Shape, Bar, L (cm), Cnt.  Returns the number of data rows
+        drawn.
+        """
+        if not rows:
+            print("No rebar annotation to summarise for the POS table.")
+            return 0
+
+        self._ensure_layer()
+        cell_h = DEFAULT_LONGITUDINAL_TABLE_CELL_H * scale
+        text_h = resolve_text_height(
+            scale,
+            text_height=DEFAULT_LONGITUDINAL_TABLE_TEXT_H,
+            text_height_factor=DEFAULT_LONGITUDINAL_TABLE_TEXT_FACTOR,
+            cell_height=DEFAULT_LONGITUDINAL_TABLE_CELL_H,
+            min_text_height=DEFAULT_LONGITUDINAL_TABLE_MIN_TEXT_H,
+        )
+        base_widths = [
+            POS_COL_WIDTH, SHAPE_COL_WIDTH, DESCRIPTION_COL_WIDTH, 14.0,
+            COUNT_COL_WIDTH,
+        ]
+        col_widths = [width * scale for width in base_widths]
+        x0, y_top = float(insert_point[0]), float(insert_point[1])
+        total_width = sum(col_widths)
+
+        self._add_text_center(
+            title, x0 + total_width * 0.5, y_top - cell_h * 0.5, text_h)
+        y = y_top - cell_h
+
+        x = x0
+        for width, header in zip(col_widths, _listofer_summary.POS_TABLE_HEADERS):
+            self._draw_cell(x, y, width, cell_h)
+            self._add_text_center(
+                header, x + width * 0.5, y - cell_h * 0.5, text_h,
+                color=HEADER_FILL_COLOR,
+            )
+            x += width
+        y -= cell_h
+
+        conflicts: list[str] = []
+        values = _listofer_summary.pos_table_values(rows)
+        for row, cells in zip(rows, values):
+            if row.conflict and row.conflict not in conflicts:
+                conflicts.append(row.conflict)
+            x = x0
+            for width, cell in zip(col_widths, cells):
+                self._draw_cell(x, y, width, cell_h)
+                self._add_text_center(
+                    cell, x + width * 0.5, y - cell_h * 0.5, text_h,
+                    color=1 if row.conflict else None,
+                )
+                x += width
+            y -= cell_h
+
+        for message in conflicts:
+            print(f"[listofer] {message}")
+        print(f"Drew POS summary table with {len(rows)} row(s) at "
+              f"X={x0:.1f}, Y={y_top:.1f}.")
+        return len(rows)
 
     def _draw_longitudinal_summary_dxf(
         self,

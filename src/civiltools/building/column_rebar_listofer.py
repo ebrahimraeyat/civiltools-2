@@ -18,7 +18,12 @@ What this module does
      merge is reported;
 
 5. writes an Excel workbook (one sheet per column + one combined sheet + the
-   warnings) and a DXF with the same tables.
+   warnings) and a DXF with the same tables;
+6. asks in AutoCAD which annotation blocks to include in the listofer (Enter =
+   all), then for an insertion point, and draws a POS summary table there: one
+   row per POS with the counts of that POS added together
+   (:mod:`civiltools.building.listofer_summary`; ``pos_listofer=False`` skips
+   the interactive step).
 
 Drawing model
 -------------
@@ -48,6 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from civiltools.building import listofer_summary
 from civiltools.building import longitudinal_rebar_from_dwg as _base
 from civiltools.building.column_rebar_parsing import (
     DEDUPE_TOL,
@@ -869,11 +875,30 @@ def run(
     dxf_path: str | Path | None = None,
     open_dxf: bool = False,
     verbose: bool = True,
+    pos_listofer: bool = True,
+    pos_scale: float = 1.0,
 ) -> dict[str, Any]:
-    """Read the open drawing and write the Excel workbook and the DXF tables."""
+    """Read the open drawing and write the Excel workbook and the DXF tables.
+
+    With ``pos_listofer`` the user is asked in AutoCAD to select the rebar
+    blocks to include (Enter = all) before the listofer is built, and then to
+    pick an insertion point; a summary table of the bar positions (one row
+    per POS, counts added up) is drawn there.
+    """
     extractor = ColumnRebarExtractor(
         doc=doc, unit=unit, drawing_scale=drawing_scale)
-    extractor.prepare()
+    extractor.scan_document()
+    entries = extractor.build_entries()
+    if pos_listofer:
+        selected = extractor.select_blocks_on_screen()
+        if selected is not None:
+            known = {int(e["id"]) for e in entries if e.get("id") is not None}
+            chosen = selected & known
+            if chosen:
+                entries = [e for e in entries if e.get("id") in chosen]
+            else:
+                print("No rebar annotation block was selected; using all blocks.")
+    extractor.prepare(entries)
     if not extractor.rebars:
         raise ValueError(
             "No rebar annotation (DES1 + DES2) was found in ModelSpace. "
@@ -882,6 +907,15 @@ def run(
     excel = extractor.export_excel(excel_path)
     dxf = extractor.export_dxf(dxf_path, open_file=open_dxf)
     red, yellow = extractor.warning_counts()
+
+    pos_rows: list[listofer_summary.PosSummaryRow] = []
+    pos_point: tuple[float, float] | None = None
+    if pos_listofer:
+        pos_point = extractor.ask_insertion_point()
+        if pos_point is not None:
+            items = listofer_summary.pos_items_from_rebar_data(extractor.rebars)
+            pos_rows = listofer_summary.summarize_pos_items(items)
+            extractor.draw_pos_summary(pos_rows, pos_point, scale=pos_scale)
 
     if verbose:
         print(extractor.report_text())
@@ -892,6 +926,8 @@ def run(
         "excel": excel,
         "dxf": dxf,
         "rows": len(extractor.grouped_rows()),
+        "pos_rows": pos_rows,
+        "pos_point": pos_point,
         "annotations": len(extractor.rebars),
         "errors": red,
         "infos": yellow,

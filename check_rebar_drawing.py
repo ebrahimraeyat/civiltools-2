@@ -21,6 +21,13 @@ listofer itself.
 
 Every offending block is circled in the drawing itself — red for an error,
 yellow for a note — with a numbered panel on the ``ListoferWarnings`` layer.
+
+After the check the user is asked in AutoCAD to select the rebar annotation
+blocks for the listofer (Enter uses all of them) and then to pick an insertion
+point; a POS summary table is drawn there: one row per POS with the counts of
+the bars in that POS added together (see
+:mod:`civiltools.building.listofer_summary`).  Pass ``pos_listofer=False`` to
+skip this step.
 """
 
 from __future__ import annotations

@@ -113,6 +113,8 @@ class UBarRow:
     dim_cm: float | None = None
     shape_code: str = U_SHAPE
     block_xy: tuple[float, float] | None = None
+    shape_text: str = ""
+    block_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +234,8 @@ class StirrupRow:
     dim_cm: float | None = None
     shape_code: str = TO_SHAPE
     block_xy: tuple[float, float] | None = None
+    shape_text: str = ""
+    block_id: int | None = None
 
 
 def stirrup_hook_cm(length_cm: float | None,

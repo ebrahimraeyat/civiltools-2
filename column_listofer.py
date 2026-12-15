@@ -20,7 +20,11 @@ What it does
      merge is reported;
 
 4. writes an Excel workbook (one sheet per column, one combined sheet, the
-   column summary and the warnings) and a DXF with the same tables.
+   column summary and the warnings) and a DXF with the same tables;
+5. asks the user in AutoCAD to select the rebar annotation blocks to include
+   (Enter uses all of them), then for an insertion point, and draws a POS
+   summary table there: one row per POS with the counts in that POS summed
+   (the ``pos_listofer=False`` argument skips this step).
 
 The drawing must be exploded to ModelSpace: a rebar block nested inside a
 column block is shared by every piece of the column and would be counted once

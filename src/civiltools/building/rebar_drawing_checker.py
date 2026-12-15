@@ -25,7 +25,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from civiltools.building import listofer_checks
+from civiltools.building import listofer_checks, listofer_summary
 from civiltools.building import longitudinal_rebar_from_dwg as _base
 from civiltools.building.longitudinal_rebar_sheet_listofer import (
     RED,
@@ -231,6 +231,7 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
                         "params": list(params),
                         "length_cm": length[0] if length else None,
                         "shape_code": code,
+                        "id": item.get("id"),
                     }
                 )
         return blocks
@@ -385,6 +386,8 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
             dim_cm=dim_cm,
             shape_code=(block["shape_code"] if block else U_SHAPE),
             block_xy=(block["x"], block["y"]) if block else None,
+            shape_text=(block["des3"] if block else ""),
+            block_id=(block.get("id") if block else None),
         )
 
     def u_rows(self) -> list[UBarRow]:
@@ -433,6 +436,8 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
             dim_cm=dim_cm,
             shape_code=(block["shape_code"] if block else TO_SHAPE),
             block_xy=(block["x"], block["y"]) if block else None,
+            shape_text=(block["des3"] if block else ""),
+            block_id=(block.get("id") if block else None),
         )
 
     def to_rows(self) -> list[StirrupRow]:
@@ -478,6 +483,19 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
         """Every checker this module knows; more types are added here."""
         self.issues = self.check_u() + self.check_to()
         return self.issues
+
+    def pos_summary_items(
+        self,
+        rows: list[UBarRow],
+        to_rows: list[StirrupRow],
+        block_ids: set[int] | None = None,
+    ) -> list[listofer_summary.PosItem]:
+        """Summary items for the POS listofer, optionally limited to *block_ids*."""
+        items = (listofer_summary.pos_items_from_u_rows(rows)
+                 + listofer_summary.pos_items_from_stirrup_rows(to_rows))
+        if block_ids is not None:
+            items = [item for item in items if item.block_id in block_ids]
+        return items
 
     # --------------------------------------------------------------- report
     def report_text(self) -> str:
@@ -589,23 +607,48 @@ def run(
     unit: str = "cm",
     verbose: bool = True,
     mark: bool = True,
+    pos_listofer: bool = True,
+    pos_scale: float = 1.0,
 ) -> dict[str, Any]:
     """Check the open drawing and return every issue found.
 
     With ``mark`` the offending blocks are circled in the drawing itself: red
     for an error, yellow for a note (same as the listofer's warning pass).
+
+    With ``pos_listofer`` the user is then asked in AutoCAD to select the
+    rebar blocks for the listofer (Enter = all selected blocks) and to pick an
+    insertion point; a summary table of the bar positions (one row per POS,
+    counts added up) is drawn there.
     """
     checker = RebarDrawingChecker(
         doc=doc, unit=unit, drawing_scale=drawing_scale)
     checker.scan_document()
     issues = checker.check()
+    rows = checker.u_rows()
+    to_rows = checker.to_rows()
     if verbose:
         print(checker.report_text())
     circles = checker.draw_issue_circles(verbose=verbose) if mark else 0
+
+    pos_rows: list[listofer_summary.PosSummaryRow] = []
+    pos_point: tuple[float, float] | None = None
+    if pos_listofer:
+        selected = checker.select_blocks_on_screen()
+        items = checker.pos_summary_items(rows, to_rows, selected)
+        if not items:
+            print("No rebar annotation block was selected; the POS table was not drawn.")
+        else:
+            pos_point = checker.ask_insertion_point()
+            if pos_point is not None:
+                pos_rows = listofer_summary.summarize_pos_items(items)
+                checker.draw_pos_summary(pos_rows, pos_point, scale=pos_scale)
+
     return {
         "issues": issues,
-        "rows": checker.u_rows(),
-        "to_rows": checker.to_rows(),
+        "rows": rows,
+        "to_rows": to_rows,
+        "pos_rows": pos_rows,
+        "pos_point": pos_point,
         "factor": checker.factor,
         "checker": checker,
         "circles": circles,
