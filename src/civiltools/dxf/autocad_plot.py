@@ -48,6 +48,9 @@ POLL_INTERVAL = 0.15
 #: Seconds to wait for AutoCAD to answer the block census.
 CENSUS_TIMEOUT = 20.0
 
+#: Seconds to wait for ``_-ATTSYNC`` to reach the block inserts.
+ATTRIBUTE_SYNC_TIMEOUT = 10.0
+
 #: LISP that writes one line per block reference:
 #: ``name|has-attributes|width|height``.
 #: ``ssget "_X"`` searches every space, so layout title blocks are included.
@@ -608,6 +611,8 @@ class AutocadPlotter:
         self.block_ids: list[Any] = []
         #: How long one page may take before it counts as failed.
         self.plot_timeout = PLOT_TIMEOUT
+        #: Block names this run gave a new attribute definition to.
+        self._attributed_blocks: set[str] = set()
 
     # ── document and block discovery ────────────────────────────────────
     @property
@@ -886,6 +891,12 @@ class AutocadPlotter:
 
         Every selected block is cleared before numbering, so running the
         command twice cannot leave a stale number behind.
+
+        A title block that has no *attribute_tag* gets one: the attribute
+        definition is added to the block definition and ``_-ATTSYNC`` pushes it
+        to the inserts, as the original did. The definition is touched once per
+        block name and the value is written per insert, so sheets sharing a
+        title block do not all end up with the same number.
         """
         order = sort_blocks_by_position(
             self.bounding_boxes(), horizontal, vertical, prefer_dir
@@ -893,15 +904,14 @@ class AutocadPlotter:
         width = len(str(len(order)))
         for index, block_id in enumerate(order, start=1):
             block = self.doc.ObjectIdToObject(block_id)
-            if not block.HasAttributes:
-                raise PlotError(
-                    f"Block {block.Name!r} has no attributes, so {attribute_tag} "
-                    "cannot be written. Add the attribute in AutoCAD first."
-                )
             attribute = self._find_attribute(block, attribute_tag)
             if attribute is None:
+                attribute = self._add_attribute(block, attribute_tag)
+            if attribute is None:
                 raise PlotError(
-                    f"Block {block.Name!r} has no {attribute_tag!r} attribute."
+                    f"Block {block.Name!r} has no {attribute_tag!r} attribute and "
+                    "AutoCAD did not accept a new one. Add it in the block "
+                    "editor first."
                 )
             reverse = (
                 self._is_rtl(attribute) if reverse_digits is None else reverse_digits
@@ -911,6 +921,54 @@ class AutocadPlotter:
             )
             attribute.Update()
         return len(order)
+
+    def _add_attribute(self, block: Any, attribute_tag: str) -> Any:
+        """Give *block* an *attribute_tag* attribute, then return it.
+
+        The definition is edited once per block name: adding it per insert
+        would add a definition for every sheet, and ``_-ATTSYNC`` resets the
+        values of every insert of that block.
+        """
+        name = block.Name
+        if name not in self._attributed_blocks:
+            definition = self.doc.Blocks.Item(name)
+            definition.AddAttribute(
+                self._attribute_height(),
+                0,  # acAttributeModeNormal: visible and editable
+                f"{attribute_tag}:",
+                (5.0, 5.0, 0.0),  # the original's offset from the base point
+                attribute_tag,
+                "",
+            )
+            # _N keeps the values already written into the other inserts.
+            self.doc.SendCommand(f"_-ATTSYNC _N {name} ")
+            self._attributed_blocks.add(name)
+        return self._wait_for_attribute(block, attribute_tag)
+
+    def _attribute_height(self) -> float:
+        """The drawing's own text height, so the new attribute looks native."""
+        try:
+            height = float(self.doc.GetVariable("TEXTSIZE"))
+        except Exception:
+            return 2.5
+        return height if height > 0 else 2.5
+
+    def _wait_for_attribute(
+        self,
+        block: Any,
+        attribute_tag: str,
+        timeout: float = ATTRIBUTE_SYNC_TIMEOUT,
+        poll: float = POLL_INTERVAL,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> Any:
+        """Wait for ``_-ATTSYNC`` to reach the insert, which it does asynchronously."""
+        deadline = clock() + timeout
+        while True:
+            attribute = self._find_attribute(block, attribute_tag)
+            if attribute is not None or clock() >= deadline:
+                return attribute
+            sleep(poll)
 
     def clear_numbers(self, *, attribute_tag: str = "SHEET_NO") -> int:
         """Blank *attribute_tag* on every selected block; return how many."""

@@ -288,6 +288,27 @@ class _Attribute:
         self.updated += 1
 
 
+class _BlockDefinition:
+    """``doc.Blocks.Item(name)``; records the attribute definitions added."""
+
+    def __init__(self, doc, name):
+        self._doc = doc
+        self.Name = name
+
+    def AddAttribute(self, height, mode, prompt, point, tag, value):
+        self._doc.definition_additions.append(
+            {"block": self.Name, "tag": tag, "height": height, "value": value}
+        )
+
+
+class _Blocks:
+    def __init__(self, doc):
+        self._doc = doc
+
+    def Item(self, name):
+        return _BlockDefinition(self._doc, name)
+
+
 class _Plot:
     """The ``doc.Plot`` object used by plot method 1."""
 
@@ -351,6 +372,9 @@ class _Doc:
         self.ActiveLayout = _Layout()
         self.Plot = _Plot(self)
         self.TextStyles = _TextStyles({})
+        self.Blocks = _Blocks(self)
+        #: Attribute definitions this fake was asked to add.
+        self.definition_additions: list[dict] = []
         #: Block names the LISP census should write back, one per line.
         self.census: list[str] | None = None
         self.activated = 0
@@ -367,8 +391,24 @@ class _Doc:
     def ObjectIdToObject(self, block_id):
         return self._blocks[block_id]
 
+    def _sync_attributes(self, block_name):
+        """What ``_-ATTSYNC`` does: push the new definition to every insert."""
+        for block in self._blocks.values():
+            if block.Name != block_name:
+                continue
+            for addition in self.definition_additions:
+                if addition["block"] != block_name:
+                    continue
+                if any(a.TagString == addition["tag"] for a in block._attributes):
+                    continue
+                block._attributes.append(_Attribute(addition["tag"]))
+                block.HasAttributes = True
+
     def SendCommand(self, command):
         self.commands.append(command)
+        if command.startswith("_-ATTSYNC"):
+            self._sync_attributes(command.split()[-1])
+            return
         if command.startswith("(progn"):
             if self.census is None:
                 return  # AutoCAD never answered
@@ -579,13 +619,48 @@ def test_number_blocks_can_be_forced_to_keep_ltr_digits(tmp_path):
     assert attribute.TextString == "1"
 
 
-def test_number_blocks_refuses_a_block_without_the_attribute(tmp_path):
+def test_number_blocks_adds_the_attribute_when_it_is_missing(tmp_path):
+    """The original created SHEET_NO in the block instead of giving up."""
     blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0), attributes=[_Attribute("OTHER")])}
-    plotter, _doc = _plotter(tmp_path, blocks)
+    plotter, doc = _plotter(tmp_path, blocks)
     plotter.block_ids = ["b1"]
 
-    with pytest.raises(PlotError, match="SHEET_NO"):
-        plotter.number_blocks()
+    plotter.number_blocks()
+
+    assert doc.definition_additions[0]["block"] == "TITLE"
+    assert doc.definition_additions[0]["tag"] == "SHEET_NO"
+    assert any(command.startswith("_-ATTSYNC") for command in doc.commands)
+    assert blocks["b1"]._attributes[-1].TagString == "SHEET_NO"
+    assert blocks["b1"]._attributes[-1].TextString == "1"
+
+
+def test_the_attribute_definition_is_added_once_per_block_name(tmp_path):
+    """Every insert would otherwise add another definition to the same block."""
+    blocks = {
+        "b1": _Block((0.0, 0.0, 1.0, 1.0)),
+        "b2": _Block((0.0, 100.0, 1.0, 101.0)),
+    }
+    plotter, doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1", "b2"]
+
+    plotter.number_blocks()
+
+    assert len(doc.definition_additions) == 1
+    assert sum(c.startswith("_-ATTSYNC") for c in doc.commands) == 1
+    # Each insert still gets its own number.
+    assert blocks["b1"]._attributes[-1].TextString == "1"
+    assert blocks["b2"]._attributes[-1].TextString == "2"
+
+
+def test_a_new_attribute_takes_the_drawings_text_height(tmp_path):
+    blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0))}
+    plotter, doc = _plotter(tmp_path, blocks)
+    doc.variables["TEXTSIZE"] = 3.5
+    plotter.block_ids = ["b1"]
+
+    plotter.number_blocks()
+
+    assert doc.definition_additions[0]["height"] == 3.5
 
 
 # ── plot method fallback ───────────────────────────────────────────────
