@@ -1086,9 +1086,13 @@ class AutocadPlotter:
         otherwise read as ``21``. ``None`` detects that per block from the
         attribute's text style.
 
-        *attribute_offset* places a newly created attribute definition, in the
-        block's own coordinates; ``None`` keeps :data:`DEFAULT_ATTRIBUTE_OFFSET`.
-        An attribute the block already has keeps its place.
+        *attribute_offset* is the attribute definition's point in the block's
+        own coordinates (measured from the block base point). ``None`` keeps
+        the old behaviour: a new attribute goes to :data:`DEFAULT_ATTRIBUTE_OFFSET`
+        and an attribute the block already has keeps its place. An explicit
+        offset also moves an existing attribute definition there, so a point
+        picked with :meth:`pick_attribute_offset` takes effect even when the
+        attribute was created by an earlier run.
 
         Every selected block is cleared before numbering, so running the
         command twice cannot leave a stale number behind.
@@ -1106,17 +1110,28 @@ class AutocadPlotter:
             self.bounding_boxes(), horizontal, vertical, prefer_dir
         )
         width = len(str(len(order)))
+        positioned: set[str] = set()
         for index, block_id in enumerate(order, start=1):
             block = self.doc.ObjectIdToObject(block_id)
             attribute = self._find_attribute(block, attribute_tag)
-            if attribute is None:
+            created = attribute is None
+            if created:
                 attribute = self._add_attribute(block, attribute_tag, offset)
+                # The new definition is already at the requested point.
+                positioned.add(block.Name)
             if attribute is None:
                 raise PlotError(
                     f"Block {block.Name!r} has no {attribute_tag!r} attribute and "
                     "AutoCAD did not accept a new one. Add it in the block "
                     "editor first."
                 )
+            if attribute_offset is not None and block.Name not in positioned:
+                positioned.add(block.Name)
+                if self._move_attribute_definition(block.Name, attribute_tag, offset):
+                    attribute = (
+                        self._wait_for_attribute_at(block, attribute_tag, offset)
+                        or attribute
+                    )
             reverse = (
                 self._is_rtl(attribute) if reverse_digits is None else reverse_digits
             )
@@ -1150,15 +1165,100 @@ class AutocadPlotter:
                 "",
             )
             # _N keeps the values already written into the other inserts.
-            # AutoLISP passes the name as one argument, so a block name with
-            # a space is not split across two prompts the way SendCommand
-            # text is, and _-ATTSYNC as a command string did not run at all.
-            self.doc.SendCommand(
-                '(progn (command "_.ATTSYNC" "_N" '
-                f"{_lisp_string(name)}) (princ))\n"
-            )
+            self._attsync(name)
             self._attributed_blocks.add(name)
         return self._wait_for_attribute(block, attribute_tag)
+
+    def _attsync(self, block_name: str) -> None:
+        """Push the block's attribute definitions to all of its inserts.
+
+        ``_N`` keeps the values already written into the other inserts.
+        AutoLISP passes the name as one argument, so a block name with a space
+        is not split across two prompts the way SendCommand text is, and
+        ``_-ATTSYNC`` as a command string did not run at all.
+        """
+        self.doc.SendCommand(
+            '(progn (command "_.ATTSYNC" "_N" '
+            f"{_lisp_string(block_name)}) (princ))\n"
+        )
+
+    def _find_attribute_definition(self, block_name: str, attribute_tag: str) -> Any:
+        """The ``AcDbAttributeDefinition`` *attribute_tag* inside the block definition."""
+        from comtypes.client.dynamic import Dispatch
+
+        definition = self.doc.Blocks.Item(block_name)
+        count = int(getattr(definition, "Count", 0) or 0)
+        for index in range(count):
+            entity = Dispatch(definition.Item(index))
+            if (
+                getattr(entity, "EntityName", "") == "AcDbAttributeDefinition"
+                and entity.TagString == attribute_tag
+            ):
+                return entity
+        return None
+
+    def _move_attribute_definition(
+        self, block_name: str, attribute_tag: str, offset: tuple[float, float]
+    ) -> bool:
+        """Move the block's attribute definition to *offset* in block coordinates."""
+        try:
+            definition_attribute = self._find_attribute_definition(
+                block_name, attribute_tag
+            )
+        except Exception:
+            return False
+        if definition_attribute is None:
+            return False
+        definition_attribute.InsertionPoint = _double_array(
+            (float(offset[0]), float(offset[1]), 0.0)
+        )
+        self._attsync(block_name)
+        return True
+
+    @staticmethod
+    def _offset_to_point(block, offset: tuple[float, float]) -> tuple[float, float]:
+        """Where a block-coordinate *offset* lands in the drawing, for *block*."""
+        origin = block.InsertionPoint
+        rotation = float(getattr(block, "Rotation", 0.0) or 0.0)
+        x_scale = float(getattr(block, "XScaleFactor", 1.0) or 1.0)
+        y_scale = float(getattr(block, "YScaleFactor", 1.0) or 1.0)
+        dx = float(offset[0]) * x_scale
+        dy = float(offset[1]) * y_scale
+        cos_r, sin_r = math.cos(rotation), math.sin(rotation)
+        return (
+            float(origin[0]) + dx * cos_r - dy * sin_r,
+            float(origin[1]) + dx * sin_r + dy * cos_r,
+        )
+
+    def _wait_for_attribute_at(
+        self,
+        block: Any,
+        attribute_tag: str,
+        offset: tuple[float, float],
+        timeout: float = ATTRIBUTE_SYNC_TIMEOUT,
+        poll: float = POLL_INTERVAL,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> Any:
+        """Wait for ``ATTSYNC`` to move the insert's attribute to *offset*."""
+        expected = self._offset_to_point(block, offset)
+        deadline = clock() + timeout
+        attribute = None
+        while True:
+            attribute = self._find_attribute(block, attribute_tag)
+            if attribute is not None:
+                try:
+                    point = attribute.InsertionPoint
+                    if (
+                        abs(float(point[0]) - expected[0]) <= 1e-3
+                        and abs(float(point[1]) - expected[1]) <= 1e-3
+                    ):
+                        return attribute
+                except Exception:
+                    return attribute  # nothing to measure; keep this reference
+            if clock() >= deadline:
+                return attribute
+            sleep(poll)
 
     def _attribute_height(self) -> float:
         """The drawing's own text height, so the new attribute looks native."""

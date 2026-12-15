@@ -303,10 +303,21 @@ class _Attribute:
         self.TagString = tag
         self.TextString = text
         self.StyleName = "Standard"
+        self.InsertionPoint = (0.0, 0.0, 0.0)
         self.updated = 0
 
     def Update(self):
         self.updated += 1
+
+
+class _AttributeDefinition:
+    """An attribute definition inside ``doc.Blocks.Item(name)``."""
+
+    EntityName = "AcDbAttributeDefinition"
+
+    def __init__(self, tag, point):
+        self.TagString = tag
+        self.InsertionPoint = point
 
 
 class _BlockDefinition:
@@ -316,7 +327,17 @@ class _BlockDefinition:
         self._doc = doc
         self.Name = name
 
+    @property
+    def Count(self):
+        return len(self._doc.attribute_definitions.get(self.Name, []))
+
+    def Item(self, index):
+        return self._doc.attribute_definitions[self.Name][index]
+
     def AddAttribute(self, height, mode, prompt, point, tag, value):
+        self._doc.attribute_definitions.setdefault(self.Name, []).append(
+            _AttributeDefinition(tag, point)
+        )
         self._doc.definition_additions.append(
             {
                 "block": self.Name,
@@ -404,6 +425,8 @@ class _Doc:
         self.Blocks = _Blocks(self)
         #: Attribute definitions this fake was asked to add.
         self.definition_additions: list[dict] = []
+        #: Per block name, the attribute definitions inside its definition.
+        self.attribute_definitions: dict[str, list[_AttributeDefinition]] = {}
         #: Block names the LISP census should write back, one per line.
         self.census: list[str] | None = None
         #: Pretend AutoCAD died before finishing the census.
@@ -423,17 +446,36 @@ class _Doc:
         return self._blocks[block_id]
 
     def _sync_attributes(self, block_name):
-        """What ``_-ATTSYNC`` does: push the new definition to every insert."""
+        """What ``ATTSYNC`` does: push the block definition to every insert."""
         for block in self._blocks.values():
             if block.Name != block_name:
                 continue
-            for addition in self.definition_additions:
-                if addition["block"] != block_name:
-                    continue
-                if any(a.TagString == addition["tag"] for a in block._attributes):
-                    continue
-                block._attributes.append(_Attribute(addition["tag"]))
-                block.HasAttributes = True
+            for attribute_definition in self.attribute_definitions.get(block_name, []):
+                attribute = next(
+                    (
+                        a
+                        for a in block._attributes
+                        if a.TagString == attribute_definition.TagString
+                    ),
+                    None,
+                )
+                if attribute is None:
+                    attribute = _Attribute(attribute_definition.TagString)
+                    block._attributes.append(attribute)
+                    block.HasAttributes = True
+                raw = getattr(attribute_definition.InsertionPoint, "value", None)
+                if raw is None:
+                    raw = attribute_definition.InsertionPoint
+                dx = float(raw[0]) * block.XScaleFactor
+                dy = float(raw[1]) * block.YScaleFactor
+                cos_r = math.cos(block.Rotation)
+                sin_r = math.sin(block.Rotation)
+                origin = block.InsertionPoint
+                attribute.InsertionPoint = (
+                    origin[0] + dx * cos_r - dy * sin_r,
+                    origin[1] + dx * sin_r + dy * cos_r,
+                    0.0,
+                )
 
     def SendCommand(self, command):
         self.commands.append(command)
@@ -694,7 +736,9 @@ def test_number_blocks_reverses_digits_for_a_backwards_text_style(tmp_path):
             attributes=[attribute],
         )
     plotter, doc = _plotter(tmp_path, blocks)
-    doc.TextStyles = _TextStyles({"Backwards": "simplex.shx"}, flags={"Backwards": 2})
+    doc.TextStyles = _TextStyles(
+        {"Backwards": "simplex.shx"}, flags={"Backwards": 2}
+    )
     plotter.block_ids = list(blocks)
 
     plotter.number_blocks()
@@ -924,6 +968,83 @@ def test_number_blocks_places_a_new_attribute_at_the_given_offset(tmp_path):
 
     point = doc.definition_additions[0]["point"]
     assert point.value == (12.5, -4.0, 0.0)
+
+
+def test_an_explicit_offset_moves_an_existing_attribute_definition(tmp_path):
+    attribute = _Attribute("SHEET_NO")
+    attribute.InsertionPoint = (15.0, 25.0, 0.0)
+    blocks = {
+        "b1": _Block(
+            (10.0, 20.0, 30.0, 40.0),
+            attributes=[attribute],
+            insertion=(10.0, 20.0, 0.0),
+        )
+    }
+    plotter, doc = _plotter(tmp_path, blocks)
+    doc.attribute_definitions["TITLE"] = [
+        _AttributeDefinition("SHEET_NO", (5.0, 5.0, 0.0))
+    ]
+    plotter.block_ids = ["b1"]
+
+    plotter.number_blocks(attribute_offset=(30.0, 40.0))
+
+    assert doc.definition_additions == []
+    definition = doc.attribute_definitions["TITLE"][0]
+    assert tuple(definition.InsertionPoint.value) == pytest.approx((30.0, 40.0, 0.0))
+    assert attribute.InsertionPoint == pytest.approx((40.0, 60.0, 0.0))
+    assert attribute.TextString == "1"
+    assert any("ATTSYNC" in command for command in doc.commands)
+
+
+def test_without_an_explicit_offset_an_existing_attribute_keeps_its_place(tmp_path):
+    attribute = _Attribute("SHEET_NO")
+    attribute.InsertionPoint = (15.0, 25.0, 0.0)
+    blocks = {
+        "b1": _Block(
+            (10.0, 20.0, 30.0, 40.0),
+            attributes=[attribute],
+            insertion=(10.0, 20.0, 0.0),
+        )
+    }
+    plotter, doc = _plotter(tmp_path, blocks)
+    doc.attribute_definitions["TITLE"] = [
+        _AttributeDefinition("SHEET_NO", (5.0, 5.0, 0.0))
+    ]
+    plotter.block_ids = ["b1"]
+
+    plotter.number_blocks()
+
+    assert attribute.InsertionPoint == (15.0, 25.0, 0.0)
+    assert not any("ATTSYNC" in command for command in doc.commands)
+
+
+def test_an_explicit_offset_moves_a_shared_definition_once_for_all_sheets(tmp_path):
+    first = _Attribute("SHEET_NO")
+    second = _Attribute("SHEET_NO")
+    blocks = {
+        "b1": _Block(
+            (0.0, 0.0, 10.0, 10.0),
+            attributes=[first],
+            insertion=(0.0, 0.0, 0.0),
+        ),
+        "b2": _Block(
+            (0.0, 100.0, 10.0, 110.0),
+            attributes=[second],
+            insertion=(0.0, 100.0, 0.0),
+        ),
+    }
+    plotter, doc = _plotter(tmp_path, blocks)
+    doc.attribute_definitions["TITLE"] = [
+        _AttributeDefinition("SHEET_NO", (5.0, 5.0, 0.0))
+    ]
+    plotter.block_ids = ["b1", "b2"]
+
+    plotter.number_blocks(attribute_offset=(12.0, 8.0))
+
+    assert sum("ATTSYNC" in command for command in doc.commands) == 1
+    assert first.InsertionPoint == pytest.approx((12.0, 8.0, 0.0))
+    assert second.InsertionPoint == pytest.approx((12.0, 108.0, 0.0))
+    assert {first.TextString, second.TextString} == {"1", "2"}
 
 
 # ── plot method fallback ───────────────────────────────────────────────
