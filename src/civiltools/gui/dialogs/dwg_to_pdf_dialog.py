@@ -111,7 +111,7 @@ class DwgToPdfDialog(QDialog):
         self._result: CommandResult | None = None
         self._plotter: AutocadPlotter | None = None
         self._connect_error = ""
-        self._block_counts: dict[str, int] = {}
+        self._census: dict[str, autocad_plot.BlockCensus] = {}
 
         loader = QUiLoader()
         ui_file = QFile(str(_UI_DIR / "import_export" / "export_dwg_to_pdf.ui"))
@@ -144,12 +144,14 @@ class DwgToPdfDialog(QDialog):
         self._fill_block_names()
 
     def _fill_block_names(self) -> None:
-        """List the blocks that are actually inserted, most-inserted first."""
+        """List the blocks that are actually inserted, and pick the title block."""
         self.ui.block_names.clear()
-        self._block_counts = dict(self._plotter.block_names_by_frequency())
-        self.ui.block_names.addItems(list(self._block_counts))
-        if self._block_counts:
-            self.ui.block_names.setCurrentIndex(0)
+        census = {info.name: info for info in self._plotter.block_names_by_frequency()}
+        self._census = census
+        self.ui.block_names.addItems(list(census))
+        default = autocad_plot.default_block_name(census)
+        if default is not None:
+            self.ui.block_names.setCurrentText(default)
 
     # ── setup lists ─────────────────────────────────────────────────────
     def _fill_setup(self) -> None:

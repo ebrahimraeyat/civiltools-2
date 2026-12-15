@@ -17,15 +17,17 @@ from civiltools.dxf.autocad_plot import (
     DEFAULT_PAPER,
     DEFAULT_STYLE,
     AutocadPlotter,
+    BlockCensus,
     PlotError,
     column_tolerance,
-    count_lines,
+    default_block_name,
     looks_rtl,
     merge_pdfs,
     merged_pdf_name,
     numbered_pdf_paths,
     plot_command,
     plot_command_lines,
+    read_census,
     sheet_label,
     sort_blocks_by_position,
     wait_for_pdf,
@@ -627,49 +629,130 @@ def test_the_filter_values_stay_plain_strings():
 
 
 # ── block census ───────────────────────────────────────────────────────
-def test_count_lines_counts_identical_names(tmp_path):
+def _census_file(tmp_path, rows):
     census = tmp_path / "census.txt"
-    census.write_bytes(b"TITLE\nTITLE\nREBAR\n\nTITLE\n")
+    census.write_bytes("\n".join(rows).encode("mbcs") + b"\n")
+    return census
 
-    assert count_lines(census) == {"TITLE": 3, "REBAR": 1}
+
+def test_read_census_counts_identical_names(tmp_path):
+    census = _census_file(
+        tmp_path, ["TITLE|1|84.0|59.0", "TITLE|1|84.0|59.0", "REBAR|0|3.0|3.0"]
+    )
+
+    result = read_census(census)
+
+    assert result["TITLE"].count == 2
+    assert result["REBAR"].count == 1
+    assert result["TITLE"].has_attributes
+    assert not result["REBAR"].has_attributes
 
 
-def test_count_lines_reads_the_ansi_codepage_autocad_writes(tmp_path):
+def test_read_census_reads_the_ansi_codepage_autocad_writes(tmp_path):
     # \xe9 is "é" in the ANSI codepage but not valid UTF-8, so decoding with
     # the wrong codec would mangle the name and the later filter would miss.
-    census = tmp_path / "census.txt"
-    census.write_bytes(b"Caf\xe9\nCaf\xe9\n")
+    census = _census_file(tmp_path, ["Caf\xe9|0|1.0|1.0", "Caf\xe9|0|1.0|1.0"])
 
-    assert count_lines(census) == {"Café": 2}
+    assert read_census(census)["Café"].count == 2
 
 
-def test_block_instance_counts_asks_autocad_for_the_census(tmp_path):
+def test_read_census_takes_the_median_size(tmp_path):
+    census = _census_file(
+        tmp_path,
+        ["T|0|10.0|10.0", "T|0|20.0|20.0", "T|0|90.0|90.0"],
+    )
+
+    assert read_census(census)["T"].width == 20.0
+
+
+def test_read_census_skips_a_malformed_line(tmp_path):
+    census = _census_file(tmp_path, ["T|0|10.0|10.0", "broken", "X|0|no|size"])
+
+    assert list(read_census(census)) == ["T"]
+
+
+def test_block_census_asks_autocad_for_the_census(tmp_path):
     """Counting over COM took minutes; the LISP answer is the fast path."""
     plotter, doc = _plotter(tmp_path, {})
-    doc.census = ["TITLE", "TITLE", "REBAR"]
+    doc.census = ["TITLE|1|84.0|59.0", "TITLE|1|84.0|59.0", "REBAR|0|3.0|3.0"]
 
-    counts = plotter.block_instance_counts()
+    census = plotter.block_census()
 
-    assert counts == {"TITLE": 2, "REBAR": 1}
+    assert census["TITLE"].count == 2
+    assert census["REBAR"].count == 1
     # The LISP ran in the active document, and its scratch file is gone.
     assert doc.activated == 1
     assert doc.commands[0].startswith("(progn")
     assert not list(Path(tempfile.gettempdir()).glob("civiltools_blocks_*.txt"))
 
 
-def test_block_instance_counts_returns_nothing_when_autocad_stays_silent(tmp_path):
+def test_block_census_returns_nothing_when_autocad_stays_silent(tmp_path):
     plotter, doc = _plotter(tmp_path, {})
     doc.census = None
 
-    counts = plotter.block_instance_counts(timeout=0.05, poll=0.005)
+    census = plotter.block_census(timeout=0.05, poll=0.005)
 
-    assert counts == {}
+    assert census == {}
 
 
 def test_block_names_by_frequency_puts_the_most_inserted_first(tmp_path):
     plotter, doc = _plotter(tmp_path, {})
-    doc.census = ["sanjag", "rebar", "sanjag", "KADR-A1", "sanjag", "rebar"]
+    doc.census = [
+        "sanjag|0|1.0|1.0",
+        "rebar|0|1.0|1.0",
+        "sanjag|0|1.0|1.0",
+        "KADR-A1|1|84.0|59.0",
+        "sanjag|0|1.0|1.0",
+        "rebar|0|1.0|1.0",
+    ]
 
-    names = plotter.block_names_by_frequency()
+    names = [info.name for info in plotter.block_names_by_frequency()]
 
-    assert names == [("sanjag", 3), ("rebar", 2), ("KADR-A1", 1)]
+    assert names == ["sanjag", "rebar", "KADR-A1"]
+
+
+# ── which block is the title block ─────────────────────────────────────
+def _info(name, count, attributes, width, height):
+    return BlockCensus(
+        name=name, count=count, has_attributes=attributes, width=width, height=height
+    )
+
+
+def test_the_default_block_is_the_largest_attributed_one():
+    """Most-inserted ranks rebar symbols first; the title block is attributed."""
+    census = {
+        "sanjag": _info("sanjag", 4185, False, 0.08, 0.08),
+        "rebar-col": _info("rebar-col", 761, True, 3.0, 3.0),
+        "POS": _info("POS", 218, True, 2.1, 0.4),
+        "KADR-A1": _info("KADR-A1", 19, True, 84.0, 59.0),
+    }
+
+    assert default_block_name(census) == "KADR-A1"
+
+
+def test_an_unattributed_block_does_not_win_on_size_alone():
+    census = {
+        "B Fon": _info("B Fon", 1, False, 320.0, 60.0),
+        "KADR-A1": _info("KADR-A1", 19, True, 84.0, 59.0),
+    }
+
+    assert default_block_name(census) == "KADR-A1"
+
+
+def test_without_any_attributed_block_the_most_inserted_wins():
+    census = {
+        "small": _info("small", 400, False, 1.0, 1.0),
+        "big": _info("big", 2, False, 90.0, 60.0),
+    }
+
+    assert default_block_name(census) == "small"
+
+
+def test_anonymous_blocks_are_never_the_default():
+    census = {"*U10056": _info("*U10056", 9, True, 320.0, 60.0)}
+
+    assert default_block_name(census) is None
+
+
+def test_no_blocks_means_no_default():
+    assert default_block_name({}) is None

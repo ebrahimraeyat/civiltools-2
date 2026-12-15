@@ -163,7 +163,7 @@ def test_apply_icons_sets_an_icon_on_every_named_widget(qapp):
 
 
 # ── defaults ───────────────────────────────────────────────────────────
-def _fake_plotter(monkeypatch, names):
+def _fake_plotter(monkeypatch, blocks):
     class _Plotter:
         drawing_name = "plan.dwg"
         block_ids: list = []
@@ -172,11 +172,19 @@ def _fake_plotter(monkeypatch, names):
             return ["plan.dwg"]
 
         def block_names_by_frequency(self):
-            return list(names)
+            return list(blocks)
 
     monkeypatch.setattr(
         "civiltools.gui.dialogs.dwg_to_pdf_dialog.AutocadPlotter",
         lambda *_args, **_kwargs: _Plotter(),
+    )
+
+
+def _census(name, count, attributes, width=1.0, height=1.0):
+    from civiltools.dxf.autocad_plot import BlockCensus
+
+    return BlockCensus(
+        name=name, count=count, has_attributes=attributes, width=width, height=height
     )
 
 
@@ -188,7 +196,7 @@ def test_select_by_name_is_the_default(qtbot, monkeypatch):
     explicit — and why the second radio is back, so on-screen is still
     reachable.
     """
-    _fake_plotter(monkeypatch, [("sanjag", 4185), ("KADR-A1", 19)])
+    _fake_plotter(monkeypatch, [_census("sanjag", 4185, False), _census("KADR-A1", 19, True)])
     from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
 
     dlg = DwgToPdfDialog()
@@ -198,15 +206,25 @@ def test_select_by_name_is_the_default(qtbot, monkeypatch):
     assert not dlg.ui.select_in_autocad.isChecked()
 
 
-def test_the_most_inserted_block_is_selected_by_default(qtbot, monkeypatch):
-    _fake_plotter(monkeypatch, [("sanjag", 4185), ("rebar", 761), ("KADR-A1", 19)])
+def test_the_title_block_is_selected_by_default_not_the_most_inserted(qtbot, monkeypatch):
+    """sanjag repeats 4,185 times but is a rebar symbol, not a sheet frame."""
+    _fake_plotter(
+        monkeypatch,
+        [
+            _census("sanjag", 4185, False, 0.08, 0.08),
+            _census("rebar", 761, True, 3.0, 3.0),
+            _census("KADR-A1", 19, True, 84.0, 59.0),
+        ],
+    )
     from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
 
     dlg = DwgToPdfDialog()
     qtbot.addWidget(dlg)
 
     assert dlg.ui.block_names.count() == 3
-    assert dlg.ui.block_names.currentText() == "sanjag"
+    assert dlg.ui.block_names.currentText() == "KADR-A1"
+    # The list itself stays in frequency order.
+    assert dlg.ui.block_names.itemText(0) == "sanjag"
 
 
 def test_the_block_list_is_empty_when_autocad_has_no_inserts(qtbot, monkeypatch):

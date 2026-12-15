@@ -32,7 +32,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 DEFAULT_CONFIG = "DWG To PDF.pc3"
 DEFAULT_STYLE = "monochrome.ctb"
@@ -46,13 +46,20 @@ POLL_INTERVAL = 0.15
 #: Seconds to wait for AutoCAD to answer the block census.
 CENSUS_TIMEOUT = 20.0
 
-#: LISP that writes one line per block reference: the block name.
+#: LISP that writes one line per block reference:
+#: ``name|has-attributes|width|height``.
 #: ``ssget "_X"`` searches every space, so layout title blocks are included.
 _CENSUS_LISP = (
-    '(progn (setq ss (ssget "_X" (list (cons 0 "INSERT")))'
+    "(progn (vl-load-com)"
+    ' (setq ss (ssget "_X" (list (cons 0 "INSERT")))'
     ' f (open "{path}" "w") i 0)'
     " (repeat (sslength ss)"
-    " (write-line (cdr (assoc 2 (entget (ssname ss i)))) f)"
+    " (setq e (ssname ss i) d (entget e))"
+    " (vla-getboundingbox (vlax-ename->vla-object e) 'mn 'mx)"
+    " (setq a (vlax-safearray->list mn) b (vlax-safearray->list mx))"
+    ' (write-line (strcat (cdr (assoc 2 d)) "|" (if (assoc 66 d) "1" "0") "|"'
+    '  (vl-princ-to-string (float (abs (- (car b) (car a))))) "|"'
+    '  (vl-princ-to-string (float (abs (- (cadr b) (cadr a)))))) f)'
     " (setq i (1+ i)))"
     " (close f) (princ))"
 )
@@ -227,17 +234,77 @@ def _decode_ansi(raw: bytes) -> str:
         return raw.decode("utf-8", errors="replace").strip()
 
 
-def count_lines(path: Path | str) -> dict[str, int]:
-    """How many times each distinct line occurs in *path*.
+class BlockCensus(NamedTuple):
+    """What the census learned about one block name."""
 
-    ``count_lines`` reads the census AutoCAD wrote: one block name per line.
+    name: str
+    count: int
+    has_attributes: bool
+    width: float
+    height: float
+
+    @property
+    def area(self) -> float:
+        return self.width * self.height
+
+
+def read_census(path: Path | str) -> dict[str, BlockCensus]:
+    """Parse the ``name|has-attributes|width|height`` file AutoCAD wrote.
+
+    The size of a name is the median over its inserts, so one scaled or
+    rotated instance cannot decide the block's size.
     """
     counts: dict[str, int] = {}
+    attributed: dict[str, bool] = {}
+    sizes: dict[str, list[tuple[float, float]]] = {}
     for raw in Path(path).read_bytes().splitlines():
-        name = _decode_ansi(raw)
-        if name:
-            counts[name] = counts.get(name, 0) + 1
-    return counts
+        line = _decode_ansi(raw)
+        if not line:
+            continue
+        parts = line.split("|")
+        if len(parts) != 4:
+            continue
+        name, flag, width, height = parts
+        try:
+            size = (float(width), float(height))
+        except ValueError:
+            continue
+        counts[name] = counts.get(name, 0) + 1
+        attributed[name] = attributed.get(name, False) or flag == "1"
+        sizes.setdefault(name, []).append(size)
+
+    census: dict[str, BlockCensus] = {}
+    for name, count in counts.items():
+        widths = sorted(size[0] for size in sizes[name])
+        heights = sorted(size[1] for size in sizes[name])
+        middle = len(widths) // 2
+        census[name] = BlockCensus(
+            name=name,
+            count=count,
+            has_attributes=attributed[name],
+            width=widths[middle],
+            height=heights[middle],
+        )
+    return census
+
+
+def default_block_name(census: dict[str, BlockCensus]) -> str | None:
+    """The block most likely to be the sheet title block.
+
+    Most-inserted is the wrong answer: rebar and bubble symbols repeat
+    thousands of times, so the count ranks them first. A title block is
+    attributed — the sheet number lives in one of its attributes — and it is
+    the largest attributed block on the sheet. Anonymous ``*`` blocks are
+    skipped, as the original did; they are dynamic-block instances and hatches,
+    not something anyone plots.
+    """
+    named = [info for info in census.values() if not info.name.startswith("*")]
+    if not named:
+        return None
+    attributed = [info for info in named if info.has_attributes]
+    if attributed:
+        return max(attributed, key=lambda info: (info.area, info.count)).name
+    return max(named, key=lambda info: (info.count, info.area)).name
 
 
 def wait_for_pdf(
@@ -400,19 +467,19 @@ class AutocadPlotter:
                 return
         raise PlotError(f"Drawing {name!r} is not open in AutoCAD.")
 
-    def block_instance_counts(
+    def block_census(
         self,
         timeout: float = CENSUS_TIMEOUT,
         poll: float = POLL_INTERVAL,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
-    ) -> dict[str, int]:
-        """Block name -> how many times it is inserted in the drawing.
+    ) -> dict[str, BlockCensus]:
+        """What the drawing contains, per block name.
 
-        The count comes from AutoCAD's LISP engine. Walking the block
+        The census comes from AutoCAD's LISP engine. Walking the block
         references over COM costs about 30 ms each — a few thousand inserts
-        take minutes and freeze the dialog — while LISP answers in well under
-        a second because it never leaves the AutoCAD process.
+        take minutes and freeze the dialog — while LISP answers in about a
+        second because it never leaves the AutoCAD process.
 
         Returns an empty mapping if AutoCAD does not answer in *timeout*.
         """
@@ -432,14 +499,14 @@ class AutocadPlotter:
         if not target.exists():
             return {}
         try:
-            return count_lines(target)
+            return read_census(target)
         finally:
             target.unlink(missing_ok=True)
 
-    def block_names_by_frequency(self) -> list[tuple[str, int]]:
-        """``(name, inserts)`` pairs, most-inserted first."""
-        counts = self.block_instance_counts()
-        return sorted(counts.items(), key=lambda item: (-item[1], item[0].lower()))
+    def block_names_by_frequency(self) -> list[BlockCensus]:
+        """The census, most-inserted first."""
+        census = self.block_census()
+        return sorted(census.values(), key=lambda info: (-info.count, info.name.lower()))
 
     def select_blocks_by_name(self, block_name: str) -> list[Any]:
         """Every insert of *block_name* in the current space."""
