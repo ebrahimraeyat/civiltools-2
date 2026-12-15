@@ -19,11 +19,16 @@ Differences from the original, all of them failure modes it hid:
 * ``FILEDIA`` is restored in a ``finally`` that covers the whole run.
 * pyautocad is gone; the one call it served (``AddText``) goes through the
   document's ModelSpace, and point arrays use pywin32 directly.
+* The block list comes from AutoCAD's LISP engine, not from walking
+  ``Database.Blocks``. A drawing with 10,599 block definitions cost 70 seconds
+  of COM round trips and froze the dialog before it appeared; the same census
+  in LISP takes a fraction of a second.
 """
 
 from __future__ import annotations
 
 import os
+import tempfile
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -37,6 +42,20 @@ DEFAULT_ORIENTATION = "Landscape"
 #: Seconds to wait for one page before calling the plot failed.
 PLOT_TIMEOUT = 30.0
 POLL_INTERVAL = 0.15
+
+#: Seconds to wait for AutoCAD to answer the block census.
+CENSUS_TIMEOUT = 20.0
+
+#: LISP that writes one line per block reference: the block name.
+#: ``ssget "_X"`` searches every space, so layout title blocks are included.
+_CENSUS_LISP = (
+    '(progn (setq ss (ssget "_X" (list (cons 0 "INSERT")))'
+    ' f (open "{path}" "w") i 0)'
+    " (repeat (sslength ss)"
+    " (write-line (cdr (assoc 2 (entget (ssname ss i)))) f)"
+    " (setq i (1+ i)))"
+    " (close f) (princ))"
+)
 
 
 class PlotError(RuntimeError):
@@ -200,6 +219,27 @@ def merged_pdf_name(full_name: str | None, fallback_dir: Path | str) -> Path:
     return Path(fallback_dir) / "civiltools_plot_to_dwg.pdf"
 
 
+def _decode_ansi(raw: bytes) -> str:
+    """Decode a line AutoCAD wrote, which uses the Windows ANSI codepage."""
+    try:
+        return raw.decode("mbcs").strip()
+    except (LookupError, UnicodeDecodeError):
+        return raw.decode("utf-8", errors="replace").strip()
+
+
+def count_lines(path: Path | str) -> dict[str, int]:
+    """How many times each distinct line occurs in *path*.
+
+    ``count_lines`` reads the census AutoCAD wrote: one block name per line.
+    """
+    counts: dict[str, int] = {}
+    for raw in Path(path).read_bytes().splitlines():
+        name = _decode_ansi(raw)
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
 def wait_for_pdf(
     path: Path | str,
     timeout: float = PLOT_TIMEOUT,
@@ -360,15 +400,46 @@ class AutocadPlotter:
                 return
         raise PlotError(f"Drawing {name!r} is not open in AutoCAD.")
 
-    def block_definition_names(self) -> list[str]:
-        """Block definitions that could be title blocks (no ``*`` names/layouts)."""
-        names = []
-        for block in self.doc.Database.Blocks:
-            name = block.Name
-            if name.startswith("*") or block.IsLayout:
-                continue
-            names.append(name)
-        return names
+    def block_instance_counts(
+        self,
+        timeout: float = CENSUS_TIMEOUT,
+        poll: float = POLL_INTERVAL,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> dict[str, int]:
+        """Block name -> how many times it is inserted in the drawing.
+
+        The count comes from AutoCAD's LISP engine. Walking the block
+        references over COM costs about 30 ms each — a few thousand inserts
+        take minutes and freeze the dialog — while LISP answers in well under
+        a second because it never leaves the AutoCAD process.
+
+        Returns an empty mapping if AutoCAD does not answer in *timeout*.
+        """
+        if self.doc is None:
+            raise PlotError("No AutoCAD drawing is open.")
+        self.doc.Activate()  # SendCommand only reaches the active document
+        target = Path(tempfile.gettempdir()) / f"civiltools_blocks_{os.getpid()}.txt"
+        target.unlink(missing_ok=True)
+        # LISP reads a backslash inside a string as an escape, so hand it a
+        # forward-slash path.
+        lisp = _CENSUS_LISP.format(path=str(target).replace("\\", "/"))
+        self.doc.SendCommand(lisp + "\n")
+
+        deadline = clock() + timeout
+        while clock() < deadline and not target.exists():
+            sleep(poll)
+        if not target.exists():
+            return {}
+        try:
+            return count_lines(target)
+        finally:
+            target.unlink(missing_ok=True)
+
+    def block_names_by_frequency(self) -> list[tuple[str, int]]:
+        """``(name, inserts)`` pairs, most-inserted first."""
+        counts = self.block_instance_counts()
+        return sorted(counts.items(), key=lambda item: (-item[1], item[0].lower()))
 
     def select_blocks_by_name(self, block_name: str) -> list[Any]:
         """Every insert of *block_name* in the current space."""

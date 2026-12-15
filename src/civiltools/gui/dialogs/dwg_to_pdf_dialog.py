@@ -78,6 +78,7 @@ class DwgToPdfDialog(QDialog):
         self._result: CommandResult | None = None
         self._plotter: AutocadPlotter | None = None
         self._connect_error = ""
+        self._block_counts: dict[str, int] = {}
 
         loader = QUiLoader()
         ui_file = QFile(str(_UI_DIR / "import_export" / "export_dwg_to_pdf.ui"))
@@ -106,8 +107,15 @@ class DwgToPdfDialog(QDialog):
         self.ui.drawing_names.clear()
         self.ui.drawing_names.addItems(self._plotter.open_drawing_names())
         self.ui.drawing_names.setCurrentText(self._plotter.drawing_name)
+        self._fill_block_names()
+
+    def _fill_block_names(self) -> None:
+        """List the blocks that are actually inserted, most-inserted first."""
         self.ui.block_names.clear()
-        self.ui.block_names.addItems(self._plotter.block_definition_names())
+        self._block_counts = dict(self._plotter.block_names_by_frequency())
+        self.ui.block_names.addItems(list(self._block_counts))
+        if self._block_counts:
+            self.ui.block_names.setCurrentIndex(0)
 
     # ── setup lists ─────────────────────────────────────────────────────
     def _fill_setup(self) -> None:
@@ -170,8 +178,7 @@ class DwgToPdfDialog(QDialog):
             QMessageBox.critical(self, "Drawing", str(exc))
             return
         plotter.block_ids = []
-        self.ui.block_names.clear()
-        self.ui.block_names.addItems(plotter.block_definition_names())
+        self._fill_block_names()
         self.ui.select_blocks_button.setText("Select Blocks")
         self.ui.export_button.setEnabled(False)
         self.ui.auto_numbering.setEnabled(False)

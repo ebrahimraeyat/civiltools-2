@@ -6,6 +6,8 @@ everything that decides order, command text or file handling is real.
 
 from __future__ import annotations
 
+import re
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,7 @@ from civiltools.dxf.autocad_plot import (
     AutocadPlotter,
     PlotError,
     column_tolerance,
+    count_lines,
     looks_rtl,
     merge_pdfs,
     merged_pdf_name,
@@ -333,6 +336,12 @@ class _Doc:
         self.ActiveLayout = _Layout()
         self.Plot = _Plot(self)
         self.TextStyles = _TextStyles({})
+        #: Block names the LISP census should write back, one per line.
+        self.census: list[str] | None = None
+        self.activated = 0
+
+    def Activate(self):
+        self.activated += 1
 
     def GetVariable(self, name):
         return self.variables[name]
@@ -345,6 +354,14 @@ class _Doc:
 
     def SendCommand(self, command):
         self.commands.append(command)
+        if command.startswith("(progn"):
+            if self.census is None:
+                return  # AutoCAD never answered
+            path = re.search(r'\(open "([^"]+)"', command).group(1)
+            Path(path).write_text(
+                "\n".join(self.census) + "\n", encoding="mbcs"
+            )
+            return
         if command.startswith("-plot"):
             pdf_path = Path(command.splitlines()[17].strip('"'))
             if pdf_path.stem in self.failed:
@@ -607,3 +624,52 @@ def test_the_filter_values_stay_plain_strings():
     values = AutocadPlotter._variant_array(["KADR-A1", "INSERT"])
 
     assert [type(value) for value in values.unpack()] == [str, str]
+
+
+# ── block census ───────────────────────────────────────────────────────
+def test_count_lines_counts_identical_names(tmp_path):
+    census = tmp_path / "census.txt"
+    census.write_bytes(b"TITLE\nTITLE\nREBAR\n\nTITLE\n")
+
+    assert count_lines(census) == {"TITLE": 3, "REBAR": 1}
+
+
+def test_count_lines_reads_the_ansi_codepage_autocad_writes(tmp_path):
+    # \xe9 is "é" in the ANSI codepage but not valid UTF-8, so decoding with
+    # the wrong codec would mangle the name and the later filter would miss.
+    census = tmp_path / "census.txt"
+    census.write_bytes(b"Caf\xe9\nCaf\xe9\n")
+
+    assert count_lines(census) == {"Café": 2}
+
+
+def test_block_instance_counts_asks_autocad_for_the_census(tmp_path):
+    """Counting over COM took minutes; the LISP answer is the fast path."""
+    plotter, doc = _plotter(tmp_path, {})
+    doc.census = ["TITLE", "TITLE", "REBAR"]
+
+    counts = plotter.block_instance_counts()
+
+    assert counts == {"TITLE": 2, "REBAR": 1}
+    # The LISP ran in the active document, and its scratch file is gone.
+    assert doc.activated == 1
+    assert doc.commands[0].startswith("(progn")
+    assert not list(Path(tempfile.gettempdir()).glob("civiltools_blocks_*.txt"))
+
+
+def test_block_instance_counts_returns_nothing_when_autocad_stays_silent(tmp_path):
+    plotter, doc = _plotter(tmp_path, {})
+    doc.census = None
+
+    counts = plotter.block_instance_counts(timeout=0.05, poll=0.005)
+
+    assert counts == {}
+
+
+def test_block_names_by_frequency_puts_the_most_inserted_first(tmp_path):
+    plotter, doc = _plotter(tmp_path, {})
+    doc.census = ["sanjag", "rebar", "sanjag", "KADR-A1", "sanjag", "rebar"]
+
+    names = plotter.block_names_by_frequency()
+
+    assert names == [("sanjag", 3), ("rebar", 2), ("KADR-A1", 1)]
