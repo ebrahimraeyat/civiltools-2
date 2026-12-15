@@ -275,6 +275,54 @@
     </widget>
    </item>
    <item>
+    <layout class="QHBoxLayout" name="pattern_layout">
+     <item>
+      <widget class="QLabel" name="pattern_label">
+       <property name="text">
+        <string>Sheet Number</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLineEdit" name="sheet_pattern">
+       <property name="text">
+        <string>$NUMBER</string>
+       </property>
+       <property name="toolTip">
+        <string>Text written into each title block. $NUMBER is the sheet number, $TOTALPAGE the number of sheets.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="pattern_tokens">
+       <property name="toolTip">
+        <string>Pick a placeholder, then press Insert to put it where the cursor is.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="insert_token_button">
+       <property name="text">
+        <string>Insert</string>
+       </property>
+       <property name="toolTip">
+        <string>Insert the chosen placeholder at the cursor</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="remove_token_button">
+       <property name="text">
+        <string>Remove</string>
+       </property>
+       <property name="toolTip">
+        <string>Remove the placeholder under the cursor</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
     <layout class="QHBoxLayout" name="buttons_layout">
      <item>
       <widget class="QCheckBox" name="remove_pdf_checkbox">

@@ -308,3 +308,111 @@ def test_the_order_radios_carry_no_text_only_a_tooltip(qtbot, monkeypatch):
         assert radio.text() == "", f"{name} still shows a label"
         assert radio.toolTip(), f"{name} has no tooltip"
         assert not radio.icon().isNull(), f"{name} has no icon"
+
+
+# ── the sheet-number pattern field ─────────────────────────────────────
+def test_the_pattern_defaults_to_a_bare_number(qtbot, monkeypatch):
+    _fake_plotter(monkeypatch, [])
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+
+    assert dlg.ui.sheet_pattern.text() == "$NUMBER"
+
+
+def test_the_token_combo_offers_both_placeholders(qtbot, monkeypatch):
+    _fake_plotter(monkeypatch, [])
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+
+    tokens = [dlg.ui.pattern_tokens.itemText(i) for i in range(dlg.ui.pattern_tokens.count())]
+    assert tokens == ["$NUMBER", "$TOTALPAGE"]
+
+
+def test_insert_puts_the_chosen_token_at_the_cursor(qtbot, monkeypatch):
+    _fake_plotter(monkeypatch, [])
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    dlg.ui.sheet_pattern.setText("S-/")
+    dlg.ui.sheet_pattern.setCursorPosition(2)
+    dlg.ui.pattern_tokens.setCurrentText("$NUMBER")
+
+    dlg._insert_pattern_token()
+
+    assert dlg.ui.sheet_pattern.text() == "S-$NUMBER/"
+    assert dlg.ui.sheet_pattern.cursorPosition() == 9
+
+
+def test_remove_takes_the_token_under_the_cursor_back_out(qtbot, monkeypatch):
+    _fake_plotter(monkeypatch, [])
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    dlg.ui.sheet_pattern.setText("S-$NUMBER/")
+    dlg.ui.sheet_pattern.setCursorPosition(9)
+
+    dlg._remove_pattern_token()
+
+    assert dlg.ui.sheet_pattern.text() == "S-/"
+
+
+def test_the_pattern_reaches_the_plotter(qtbot, monkeypatch):
+    """Typing a pattern must change what is written, not just the field."""
+    used = {}
+
+    class _Plotter:
+        drawing_name = "plan.dwg"
+        block_ids = [1]
+
+        def open_drawing_names(self):
+            return ["plan.dwg"]
+
+        def block_names_by_frequency(self):
+            return []
+
+        def number_blocks(self, **kwargs):
+            used.update(kwargs)
+            return 1
+
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.AutocadPlotter",
+        lambda *_a, **_k: _Plotter(),
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.BusyDialog",
+        _InstantBusy,
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.information",
+        lambda *_a, **_k: None,
+    )
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    dlg.ui.sheet_pattern.setText("S-$NUMBER/$TOTALPAGE")
+    dlg._auto_numbering()
+
+    assert used["pattern"] == "S-$NUMBER/$TOTALPAGE"
+
+
+class _InstantBusy:
+    """BusyDialog without the thread, for the test above."""
+
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def run(self, func):
+        return func()

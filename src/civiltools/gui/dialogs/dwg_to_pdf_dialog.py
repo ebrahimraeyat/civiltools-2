@@ -128,6 +128,7 @@ class DwgToPdfDialog(QDialog):
         self.resize(self.ui.size())
         set_dialog_icon(self, "dwg_to_pdf.svg")
         apply_icons(self.ui)
+        self.ui.pattern_tokens.addItems(autocad_plot.PATTERN_TOKENS)
 
         self._connect_autocad()
         self._fill_setup()
@@ -211,8 +212,26 @@ class DwgToPdfDialog(QDialog):
         self.ui.select_blocks_button.clicked.connect(self._select_blocks)
         self.ui.export_button.clicked.connect(self._export)
         self.ui.auto_numbering.clicked.connect(self._auto_numbering)
+        self.ui.insert_token_button.clicked.connect(self._insert_pattern_token)
+        self.ui.remove_token_button.clicked.connect(self._remove_pattern_token)
         self.ui.cancel_pushbutton.clicked.connect(self.reject)
         self.ui.drawing_names.currentIndexChanged.connect(self._change_drawing)
+
+    def _insert_pattern_token(self) -> None:
+        field = self.ui.sheet_pattern
+        text, cursor = autocad_plot.insert_token(
+            field.text(), field.cursorPosition(), self.ui.pattern_tokens.currentText()
+        )
+        field.setText(text)
+        field.setCursorPosition(cursor)
+
+    def _remove_pattern_token(self) -> None:
+        field = self.ui.sheet_pattern
+        text, cursor = autocad_plot.remove_token(
+            field.text(), field.cursorPosition()
+        )
+        field.setText(text)
+        field.setCursorPosition(cursor)
 
     # ── actions ─────────────────────────────────────────────────────────
     def _require_plotter(self) -> AutocadPlotter | None:
@@ -269,6 +288,7 @@ class DwgToPdfDialog(QDialog):
             return
         horizontal, vertical, prefer_dir = selected_order(self.ui)
         reverse_digits = reverse_digits_choice(self.ui)
+        pattern = self.ui.sheet_pattern.text().strip()
         try:
             with BusyDialog(
                 "Auto Numbering",
@@ -282,13 +302,16 @@ class DwgToPdfDialog(QDialog):
                         vertical=vertical,
                         prefer_dir=prefer_dir,
                         reverse_digits=reverse_digits,
+                        pattern=pattern,
                     )
                 )
         except Exception as exc:
             QMessageBox.critical(self, "Auto Numbering", str(exc))
             return
         width = len(str(count))
-        example = autocad_plot.sheet_label(1, count, bool(reverse_digits), width)
+        example = autocad_plot.render_sheet_label(
+            pattern, 1, count, bool(reverse_digits), width
+        )
         QMessageBox.information(
             self,
             "Auto Numbering",
