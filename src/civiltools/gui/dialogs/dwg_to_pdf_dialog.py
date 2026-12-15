@@ -174,6 +174,7 @@ class DwgToPdfDialog(QDialog):
         self.ui.paper_size_combobox.addItems(
             self._media_names(self.ui.printers.currentText())
         )
+        self._apply_paper_for_block()
 
     def _media_names(self, device: str) -> list[str]:
         if self._plotter is None:
@@ -184,12 +185,27 @@ class DwgToPdfDialog(QDialog):
             names = list(layout.GetCanonicalMediaNames())
         except Exception:
             return [autocad_plot.DEFAULT_PAPER]
-        if autocad_plot.DEFAULT_PAPER in names:
-            self.ui.paper_size_combobox.setCurrentText(autocad_plot.DEFAULT_PAPER)
+        default = autocad_plot.find_media(names, autocad_plot.DEFAULT_PAPER)
+        if default is not None:
+            self.ui.paper_size_combobox.setCurrentText(default)
         return names or [autocad_plot.DEFAULT_PAPER]
+
+    def _apply_paper_for_block(self) -> None:
+        """Select the paper closest to the size of the block being plotted."""
+        info = self._census.get(self.ui.block_names.currentText())
+        if info is None:
+            return
+        media = [
+            self.ui.paper_size_combobox.itemText(index)
+            for index in range(self.ui.paper_size_combobox.count())
+        ]
+        paper = autocad_plot.closest_paper(info.width, info.height, media)
+        if paper:
+            self.ui.paper_size_combobox.setCurrentText(paper)
 
     def _create_connections(self) -> None:
         self.ui.printers.currentIndexChanged.connect(self._fill_paper_sizes)
+        self.ui.block_names.currentIndexChanged.connect(self._apply_paper_for_block)
         self.ui.select_blocks_button.clicked.connect(self._select_blocks)
         self.ui.export_button.clicked.connect(self._export)
         self.ui.auto_numbering.clicked.connect(self._auto_numbering)

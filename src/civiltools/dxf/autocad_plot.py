@@ -27,7 +27,9 @@ Differences from the original, all of them failure modes it hid:
 
 from __future__ import annotations
 
+import math
 import os
+import re
 import tempfile
 import time
 from collections.abc import Callable, Iterable
@@ -305,6 +307,84 @@ def default_block_name(census: dict[str, BlockCensus]) -> str | None:
     if attributed:
         return max(attributed, key=lambda info: (info.area, info.count)).name
     return max(named, key=lambda info: (info.count, info.area)).name
+
+
+#: ``ISO_full_bleed_A3_(420.00_x_297.00_MM)`` -> 420.00, 297.00
+#: AutoCAD encodes the spaces of the displayed name as underscores, so the
+#: separator between the numbers is ``_x_`` and not `` x ``.
+_MEDIA_SIZE_RE = re.compile(
+    r"\(\s*([0-9.]+)[\s_x]+([0-9.]+)[\s_]*MM\s*\)", re.IGNORECASE
+)
+
+#: Drawing units per millimetre. INSUNITS cannot be trusted on its own — the
+#: drawing measured here is in centimetres but declares inches — so every
+#: plausible factor is tried and the one closest to 1:1 wins.
+_UNIT_FACTORS = (1.0, 10.0, 25.4, 1000.0)
+
+
+def media_key(name: str) -> str:
+    """A media name with its spaces and underscores treated as the same.
+
+    AutoCAD returns ``ISO_full_bleed_A3_(420.00_x_297.00_MM)`` where the
+    displayed name reads ``ISO full bleed A3 (420.00 x 297.00 MM)``, so
+    comparing the two as plain strings never matched.
+    """
+    return re.sub(r"[\s_]+", " ", name or "").strip().lower()
+
+
+def find_media(names: Iterable[str], wanted: str) -> str | None:
+    """The entry of *names* that means *wanted*, ignoring spaces/underscores."""
+    target = media_key(wanted)
+    for name in names:
+        if media_key(name) == target:
+            return name
+    return None
+
+
+def parse_media_size(name: str) -> tuple[float, float] | None:
+    """The ``(width, height)`` in millimetres encoded in a media name.
+
+    AutoCAD's canonical names carry the size: ``ISO_full_bleed_A3_(420.00_x_
+    297.00_MM)``. Names without a size (``PostScript Custom Page Size``) give
+    ``None``.
+    """
+    match = _MEDIA_SIZE_RE.search(name or "")
+    if match is None:
+        return None
+    return float(match.group(1)), float(match.group(2))
+
+
+def closest_paper(
+    width: float, height: float, media: Iterable[str]
+) -> str | None:
+    """The media name whose paper best matches a sheet of *width* x *height*.
+
+    *width* and *height* are drawing units, and which unit they are is not
+    reliable, so the unit factors in ``_UNIT_FACTORS`` are all tried. For each
+    the paper that ends up closest to 1:1 wins; on a tie the smaller paper
+    wins, so an A1 sheet does not select A0 merely because A0 also contains
+    it. Orientation needs no special handling: AutoCAD lists every paper in
+    both orientations, and each name carries its own.
+
+    Returns ``None`` when *width* or *height* is zero, or when no media name
+    carries a size.
+    """
+    if not width or not height:
+        return None
+    best: tuple[tuple[float, float], str] | None = None
+    for name in media:
+        size = parse_media_size(name)
+        if size is None:
+            continue
+        paper_w, paper_h = size
+        for factor in _UNIT_FACTORS:
+            scale = min(paper_w / (width * factor), paper_h / (height * factor))
+            if scale <= 0:
+                continue
+            key = (abs(math.log(scale)), paper_w * paper_h)
+            if best is None or key < best[0]:
+                best = (key, name)
+    return best[1] if best else None
 
 
 def wait_for_pdf(

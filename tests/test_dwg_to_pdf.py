@@ -163,10 +163,20 @@ def test_apply_icons_sets_an_icon_on_every_named_widget(qapp):
 
 
 # ── defaults ───────────────────────────────────────────────────────────
-def _fake_plotter(monkeypatch, blocks):
+def _fake_plotter(monkeypatch, blocks, media=None):
+    class _Layout:
+        ConfigName = ""
+
+        def GetCanonicalMediaNames(self):
+            return list(media or [])
+
+    class _Doc:
+        ActiveLayout = _Layout()
+
     class _Plotter:
         drawing_name = "plan.dwg"
         block_ids: list = []
+        doc = _Doc()
 
         def open_drawing_names(self):
             return ["plan.dwg"]
@@ -236,3 +246,41 @@ def test_the_block_list_is_empty_when_autocad_has_no_inserts(qtbot, monkeypatch)
 
     assert dlg.ui.block_names.count() == 0
     assert dlg.ui.block_names.currentText() == ""
+
+
+# ── paper size ─────────────────────────────────────────────────────────
+_MEDIA = [
+    "ISO_full_bleed_A4_(297.00_x_210.00_MM)",
+    "ISO_full_bleed_A3_(420.00_x_297.00_MM)",
+    "ISO_full_bleed_A2_(594.00_x_420.00_MM)",
+    "ISO_full_bleed_A1_(841.00_x_594.00_MM)",
+]
+
+
+def test_the_paper_follows_the_size_of_the_selected_block(qtbot, monkeypatch):
+    """KADR-A1 measures 84 x 59 in centimetres, so the sheet is an A1."""
+    _fake_plotter(monkeypatch, [_census("KADR-A1", 19, True, 84.0, 59.0)], media=_MEDIA)
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+
+    assert dlg.ui.paper_size_combobox.currentText() == "ISO_full_bleed_A1_(841.00_x_594.00_MM)"
+
+
+def test_choosing_another_block_resizes_the_paper(qtbot, monkeypatch):
+    _fake_plotter(
+        monkeypatch,
+        [
+            _census("KADR-A1", 19, True, 84.0, 59.0),
+            _census("SMALL", 3, True, 29.7, 21.0),
+        ],
+        media=_MEDIA,
+    )
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    dlg.ui.block_names.setCurrentText("SMALL")
+
+    assert dlg.ui.paper_size_combobox.currentText() == "ISO_full_bleed_A4_(297.00_x_210.00_MM)"

@@ -19,12 +19,16 @@ from civiltools.dxf.autocad_plot import (
     AutocadPlotter,
     BlockCensus,
     PlotError,
+    closest_paper,
     column_tolerance,
     default_block_name,
+    find_media,
     looks_rtl,
+    media_key,
     merge_pdfs,
     merged_pdf_name,
     numbered_pdf_paths,
+    parse_media_size,
     plot_command,
     plot_command_lines,
     read_census,
@@ -756,3 +760,78 @@ def test_anonymous_blocks_are_never_the_default():
 
 def test_no_blocks_means_no_default():
     assert default_block_name({}) is None
+
+
+# ── closest paper size ─────────────────────────────────────────────────
+_MEDIA = [
+    "ISO_full_bleed_A5_(210.00_x_148.00_MM)",
+    "ISO_full_bleed_A5_(148.00_x_210.00_MM)",
+    "ISO_full_bleed_A4_(297.00_x_210.00_MM)",
+    "ISO_full_bleed_A4_(210.00_x_297.00_MM)",
+    "ISO_full_bleed_A3_(420.00_x_297.00_MM)",
+    "ISO_full_bleed_A3_(297.00_x_420.00_MM)",
+    "ISO_full_bleed_A2_(594.00_x_420.00_MM)",
+    "ISO_full_bleed_A2_(420.00_x_594.00_MM)",
+    "ISO_full_bleed_A1_(841.00_x_594.00_MM)",
+    "ISO_full_bleed_A1_(594.00_x_841.00_MM)",
+    "ISO_full_bleed_A0_(841.00_x_1189.00_MM)",
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("ISO_full_bleed_A3_(420.00_x_297.00_MM)", (420.0, 297.0)),
+        ("ISO_full_bleed_A1_(594.00_x_841.00_MM)", (594.0, 841.0)),
+        ("PostScript Custom Page Size", None),
+        ("", None),
+    ],
+)
+def test_parse_media_size_reads_the_millimetres(name, expected):
+    assert parse_media_size(name) == expected
+
+
+def test_closest_paper_matches_a_centimetre_drawing_to_a1():
+    """KADR-A1 measures 84 x 59 in a drawing whose units are centimetres."""
+    assert closest_paper(84.0, 59.0, _MEDIA) == "ISO_full_bleed_A1_(841.00_x_594.00_MM)"
+
+
+def test_closest_paper_keeps_the_orientation_of_the_sheet():
+    assert closest_paper(59.0, 84.0, _MEDIA) == "ISO_full_bleed_A1_(594.00_x_841.00_MM)"
+
+
+def test_closest_paper_picks_the_smaller_paper_when_both_fit():
+    """A0 also contains an A1 sheet; choosing it would waste half the paper."""
+    assert closest_paper(84.0, 59.0, _MEDIA) != "ISO_full_bleed_A0_(841.00_x_1189.00_MM)"
+
+
+def test_closest_paper_reads_a_millimetre_drawing():
+    assert closest_paper(420.0, 297.0, _MEDIA) == "ISO_full_bleed_A3_(420.00_x_297.00_MM)"
+
+
+def test_closest_paper_reads_a_metre_drawing():
+    assert closest_paper(0.841, 0.594, _MEDIA) == "ISO_full_bleed_A1_(841.00_x_594.00_MM)"
+
+
+def test_closest_paper_needs_a_size():
+    assert closest_paper(0.0, 59.0, _MEDIA) is None
+
+
+def test_closest_paper_without_sized_media_returns_none():
+    assert closest_paper(84.0, 59.0, ["PostScript Custom Page Size"]) is None
+
+
+def test_media_key_treats_underscores_as_spaces():
+    """AutoCAD returns underscores where its dialog shows spaces."""
+    assert media_key("ISO_full_bleed_A3_(420.00_x_297.00_MM)") == media_key(
+        "ISO full bleed A3 (420.00 x 297.00 MM)"
+    )
+
+
+def test_find_media_matches_the_displayed_name():
+    names = ["ISO_full_bleed_A3_(420.00_x_297.00_MM)", "ISO_full_bleed_A1_(841.00_x_594.00_MM)"]
+
+    assert find_media(names, "ISO full bleed A1 (841.00 x 594.00 MM)") == (
+        "ISO_full_bleed_A1_(841.00_x_594.00_MM)"
+    )
+    assert find_media(names, "ISO full bleed A0 (841.00 x 1189.00 MM)") is None
