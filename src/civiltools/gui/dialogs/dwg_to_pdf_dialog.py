@@ -115,6 +115,9 @@ class DwgToPdfDialog(QDialog):
         self._plotter: AutocadPlotter | None = None
         self._connect_error = ""
         self._census: dict[str, autocad_plot.BlockCensus] = {}
+        #: Picked position for a new SHEET_NO definition, in block coordinates;
+        #: None keeps the original's default offset.
+        self._attribute_offset: tuple[float, float] | None = None
 
         loader = QUiLoader()
         ui_file = QFile(str(_UI_DIR / "import_export" / "export_dwg_to_pdf.ui"))
@@ -215,6 +218,7 @@ class DwgToPdfDialog(QDialog):
         self.ui.auto_numbering.clicked.connect(self._auto_numbering)
         self.ui.insert_token_button.clicked.connect(self._insert_pattern_token)
         self.ui.remove_token_button.clicked.connect(self._remove_pattern_token)
+        self.ui.pick_position_button.clicked.connect(self._pick_attribute_position)
         self.ui.cancel_pushbutton.clicked.connect(self.reject)
         self.ui.drawing_names.currentIndexChanged.connect(self._change_drawing)
 
@@ -234,6 +238,38 @@ class DwgToPdfDialog(QDialog):
         field.setText(text)
         field.setCursorPosition(cursor)
 
+    def _update_position_label(self) -> None:
+        if self._attribute_offset is None:
+            self.ui.position_label.setText("Position: default (5, 5)")
+            return
+        x, y = self._attribute_offset
+        self.ui.position_label.setText(f"Position: ({x:.2f}, {y:.2f}) from the block base")
+
+    def _pick_attribute_position(self) -> None:
+        """Let the user click where the sheet number should sit on a sheet."""
+        plotter = self._require_plotter()
+        if plotter is None:
+            return
+        if not plotter.block_ids:
+            QMessageBox.warning(
+                self,
+                "Attribute Position",
+                "Select the blocks first, then pick a point on one of the sheets.",
+            )
+            return
+        try:
+            offset = plotter.pick_attribute_offset()
+        except PlotError as exc:
+            QMessageBox.warning(self, "Attribute Position", str(exc))
+            return
+        except Exception as exc:  # COM failure while asking AutoCAD for the point
+            QMessageBox.critical(self, "Attribute Position", str(exc))
+            return
+        if offset is None:
+            return  # the pick was cancelled
+        self._attribute_offset = offset
+        self._update_position_label()
+
     # ── actions ─────────────────────────────────────────────────────────
     def _require_plotter(self) -> AutocadPlotter | None:
         if self._plotter is None:
@@ -252,6 +288,8 @@ class DwgToPdfDialog(QDialog):
             QMessageBox.critical(self, "Drawing", str(exc))
             return
         plotter.block_ids = []
+        self._attribute_offset = None
+        self._update_position_label()
         self._fill_block_names()
         self.ui.select_blocks_button.setText("Select Blocks")
         self.ui.export_button.setEnabled(False)
@@ -305,6 +343,7 @@ class DwgToPdfDialog(QDialog):
                             prefer_dir=prefer_dir,
                             reverse_digits=reverse_digits,
                             pattern=pattern,
+                            attribute_offset=self._attribute_offset,
                         )
 
                 count = dlg.run(run)

@@ -410,6 +410,93 @@ def test_the_pattern_reaches_the_plotter(qtbot, monkeypatch):
     assert used["pattern"] == "S-$NUMBER/$TOTALPAGE"
 
 
+def test_picking_the_position_sets_the_offset_numbering_uses(qtbot, monkeypatch):
+    """The picked point is stored as a block offset; the default stays 5, 5."""
+    created = []
+
+    def _make(*_a, **_k):
+        created.append(_ThreadBoundPlotter())
+        return created[-1]
+
+    warnings, errors = [], []
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.AutocadPlotter", _make
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.BusyDialog", _InstantBusy
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.information",
+        lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.warning",
+        lambda *args, **_k: warnings.append(args[2]),
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.critical",
+        lambda *args, **_k: errors.append(args[2]),
+    )
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    plotter = created[0]
+    assert "default" in dlg.ui.position_label.text()
+
+    dlg._auto_numbering()
+    assert plotter.worker.calls[-1][1]["attribute_offset"] is None
+
+    plotter.picked_offset = (12.5, -3.0)
+    dlg._pick_attribute_position()
+
+    assert errors == []
+    assert warnings == []
+    assert plotter.pick_calls == 1
+    assert dlg._attribute_offset == (12.5, -3.0)
+    assert "(12.50, -3.00)" in dlg.ui.position_label.text()
+
+    dlg._auto_numbering()
+    assert plotter.worker.calls[-1][1]["attribute_offset"] == (12.5, -3.0)
+
+
+def test_pick_position_warns_when_it_cannot_be_used(qtbot, monkeypatch):
+    from civiltools.dxf.autocad_plot import PlotError
+
+    created = []
+
+    def _make(*_a, **_k):
+        created.append(_ThreadBoundPlotter(block_ids=[]))
+        return created[-1]
+
+    warnings = []
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.AutocadPlotter", _make
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.warning",
+        lambda *args, **_k: warnings.append(args[2]),
+    )
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    plotter = created[0]
+
+    dlg._pick_attribute_position()
+    assert plotter.pick_calls == 0
+    assert len(warnings) == 1
+
+    plotter.block_ids = [1]
+    plotter.pick_error = PlotError(
+        "The picked point is not inside any of the selected blocks."
+    )
+    dlg._pick_attribute_position()
+
+    assert len(warnings) == 2
+    assert dlg._attribute_offset is None
+
+
 class _ThreadBoundPlotter:
     """Stands in for AutoCAD's COM objects: usable only on the thread that made it."""
 
@@ -419,12 +506,22 @@ class _ThreadBoundPlotter:
         self.block_ids = list(block_ids)
         self.owner = threading.current_thread()
         self.calls: list[tuple[str, dict]] = []
+        self.picked_offset: tuple[float, float] | None = None
+        self.pick_error: Exception | None = None
+        self.pick_calls = 0
 
     def open_drawing_names(self):
         return ["plan.dwg"]
 
     def block_names_by_frequency(self):
         return []
+
+    def pick_attribute_offset(self, prompt="Pick"):
+        self._check_thread()
+        self.pick_calls += 1
+        if self.pick_error is not None:
+            raise self.pick_error
+        return self.picked_offset
 
     @contextmanager
     def on_this_thread(self):

@@ -323,6 +323,27 @@
     </layout>
    </item>
    <item>
+    <layout class="QHBoxLayout" name="position_layout">
+     <item>
+      <widget class="QLabel" name="position_label">
+       <property name="text">
+        <string>Position: default (5, 5)</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pick_position_button">
+       <property name="text">
+        <string>Pick Position</string>
+       </property>
+       <property name="toolTip">
+        <string>Click a point on one of the selected sheets in AutoCAD to place the SHEET_NO attribute there. The default is 5, 5 from the block base point.</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
     <layout class="QHBoxLayout" name="buttons_layout">
      <item>
       <widget class="QCheckBox" name="remove_pdf_checkbox">

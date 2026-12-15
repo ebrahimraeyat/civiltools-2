@@ -53,6 +53,10 @@ CENSUS_TIMEOUT = 20.0
 #: Seconds to wait for ``_-ATTSYNC`` to reach the block inserts.
 ATTRIBUTE_SYNC_TIMEOUT = 10.0
 
+#: Where the SHEET_NO attribute definition is placed in the block, measured
+#: from the block base point (the original's offset).
+DEFAULT_ATTRIBUTE_OFFSET = (5.0, 5.0)
+
 #: LISP that writes one line per block reference:
 #: ``name|has-attributes|width|height``.
 #: ``ssget "_X"`` searches every space, so layout title blocks are included.
@@ -977,6 +981,81 @@ class AutocadPlotter:
         return output
 
     # ── sheet numbering ─────────────────────────────────────────────────
+    def block_containing(self, point: tuple[float, float]) -> Any | None:
+        """The selected block whose bounding box contains *point*.
+
+        When boxes overlap the smallest wins — a sheet inside a larger frame
+        is the sheet the user meant. ``None`` means no selected block holds it.
+        """
+        x, y = float(point[0]), float(point[1])
+        hits = [
+            (block_id, box)
+            for block_id, box in self.bounding_boxes().items()
+            if box[0] <= x <= box[2] and box[1] <= y <= box[3]
+        ]
+        if not hits:
+            return None
+        block_id, _ = min(
+            hits,
+            key=lambda item: (item[1][2] - item[1][0]) * (item[1][3] - item[1][1]),
+        )
+        return block_id
+
+    def attribute_offset_at(self, point: tuple[float, float]) -> tuple[float, float] | None:
+        """*point* in the coordinates of the block that contains it.
+
+        The attribute definition lives in the block definition, where a point
+        is measured from the block base point: subtract the insert's base
+        point, undo its rotation and divide out its scale. ``None`` when no
+        selected block contains the point.
+        """
+        block_id = self.block_containing(point)
+        if block_id is None:
+            return None
+        block = self.doc.ObjectIdToObject(block_id)
+        origin = block.InsertionPoint
+        rotation = float(getattr(block, "Rotation", 0.0) or 0.0)
+        x_scale = float(getattr(block, "XScaleFactor", 1.0) or 1.0)
+        y_scale = float(getattr(block, "YScaleFactor", 1.0) or 1.0)
+        dx = float(point[0]) - float(origin[0])
+        dy = float(point[1]) - float(origin[1])
+        cos_r, sin_r = math.cos(rotation), math.sin(rotation)
+        return (
+            (dx * cos_r + dy * sin_r) / x_scale,
+            (-dx * sin_r + dy * cos_r) / y_scale,
+        )
+
+    def pick_attribute_offset(
+        self, prompt: str = "\nPick the sheet-number position: "
+    ) -> tuple[float, float] | None:
+        """Let the user click a point in AutoCAD; return it in block coordinates.
+
+        The point is asked for in the drawing itself, so the user clicks where
+        the number should appear on one of the selected sheets. Returns
+        ``None`` if the pick is cancelled and raises :class:`PlotError` when
+        the point falls outside every selected block.
+        """
+        self.doc.Activate()
+        try:
+            import ctypes
+
+            ctypes.windll.user32.SetForegroundWindow(self.acad.HWND)
+        except Exception:
+            pass
+        try:
+            self.doc.Utility.Prompt(prompt)
+            point = self.doc.Utility.GetPoint()
+        except Exception:
+            return None  # Enter or Esc cancels the pick
+        if point is None:
+            return None
+        offset = self.attribute_offset_at((float(point[0]), float(point[1])))
+        if offset is None:
+            raise PlotError(
+                "The picked point is not inside any of the selected blocks."
+            )
+        return offset
+
     def number_blocks(
         self,
         *,
@@ -986,6 +1065,7 @@ class AutocadPlotter:
         attribute_tag: str = "SHEET_NO",
         reverse_digits: bool | None = None,
         pattern: str = DEFAULT_PATTERN,
+        attribute_offset: tuple[float, float] | None = None,
     ) -> int:
         """Number every block 1..n in plot order, clearing the old numbers first.
 
@@ -996,15 +1076,22 @@ class AutocadPlotter:
         otherwise read as ``21``. ``None`` detects that per block from the
         attribute's text style.
 
+        *attribute_offset* places a newly created attribute definition, in the
+        block's own coordinates; ``None`` keeps :data:`DEFAULT_ATTRIBUTE_OFFSET`.
+        An attribute the block already has keeps its place.
+
         Every selected block is cleared before numbering, so running the
         command twice cannot leave a stale number behind.
 
         A title block that has no *attribute_tag* gets one: the attribute
-        definition is added to the block definition and ``_-ATTSYNC`` pushes it
+        definition is added to the block definition and ``ATTSYNC`` pushes it
         to the inserts, as the original did. The definition is touched once per
         block name and the value is written per insert, so sheets sharing a
         title block do not all end up with the same number.
         """
+        offset = (
+            DEFAULT_ATTRIBUTE_OFFSET if attribute_offset is None else attribute_offset
+        )
         order = sort_blocks_by_position(
             self.bounding_boxes(), horizontal, vertical, prefer_dir
         )
@@ -1013,7 +1100,7 @@ class AutocadPlotter:
             block = self.doc.ObjectIdToObject(block_id)
             attribute = self._find_attribute(block, attribute_tag)
             if attribute is None:
-                attribute = self._add_attribute(block, attribute_tag)
+                attribute = self._add_attribute(block, attribute_tag, offset)
             if attribute is None:
                 raise PlotError(
                     f"Block {block.Name!r} has no {attribute_tag!r} attribute and "
@@ -1029,11 +1116,16 @@ class AutocadPlotter:
             attribute.Update()
         return len(order)
 
-    def _add_attribute(self, block: Any, attribute_tag: str) -> Any:
+    def _add_attribute(
+        self,
+        block: Any,
+        attribute_tag: str,
+        offset: tuple[float, float] = DEFAULT_ATTRIBUTE_OFFSET,
+    ) -> Any:
         """Give *block* an *attribute_tag* attribute, then return it.
 
         The definition is edited once per block name: adding it per insert
-        would add a definition for every sheet, and ``_-ATTSYNC`` resets the
+        would add a definition for every sheet, and ``ATTSYNC`` resets the
         values of every insert of that block.
         """
         name = block.Name
@@ -1043,8 +1135,7 @@ class AutocadPlotter:
                 self._attribute_height(),
                 0,  # acAttributeModeNormal: visible and editable
                 f"{attribute_tag}:",
-                # the original's offset from the base point
-                _double_array((5.0, 5.0, 0.0)),
+                _double_array((float(offset[0]), float(offset[1]), 0.0)),
                 attribute_tag,
                 "",
             )

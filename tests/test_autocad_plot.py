@@ -6,6 +6,7 @@ everything that decides order, command text or file handling is real.
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -265,11 +266,24 @@ def test_wait_for_pdf_ignores_a_truncated_pdf(tmp_path):
 
 # ── the AutoCAD run, against a fake document ───────────────────────────
 class _Block:
-    def __init__(self, box, name="TITLE", attributes=None):
+    def __init__(
+        self,
+        box,
+        name="TITLE",
+        attributes=None,
+        insertion=None,
+        rotation=0.0,
+        x_scale=1.0,
+        y_scale=1.0,
+    ):
         self._box = box
         self.Name = name
         self.HasAttributes = attributes is not None
         self._attributes = attributes or []
+        self.InsertionPoint = insertion or (box[0], box[1], 0.0)
+        self.Rotation = rotation
+        self.XScaleFactor = x_scale
+        self.YScaleFactor = y_scale
 
     def GetBoundingBox(self):
         return (self._box[:2], self._box[2:])
@@ -742,6 +756,122 @@ def test_the_attribute_sync_passes_the_block_name_as_one_lisp_argument(tmp_path)
     assert len(sync) == 1
     assert '(command "_.ATTSYNC" "_N" "TITLE A")' in sync[0]
     assert blocks["b1"]._attributes[-1].TextString == "1"
+
+
+# ── where the new attribute goes ───────────────────────────────────────
+def test_a_picked_point_is_measured_from_the_block_base_point(tmp_path):
+    blocks = {
+        "b1": _Block((100.0, 200.0, 181.0, 255.0), insertion=(100.0, 200.0, 0.0))
+    }
+    plotter, _doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1"]
+
+    assert plotter.attribute_offset_at((112.5, 230.0)) == (12.5, 30.0)
+
+
+def test_the_picked_point_undoes_the_block_rotation_and_scale(tmp_path):
+    blocks = {
+        "b1": _Block(
+            (0.0, 0.0, 100.0, 100.0),
+            insertion=(10.0, 20.0, 0.0),
+            rotation=math.pi / 2,
+            x_scale=2.0,
+            y_scale=2.0,
+        )
+    }
+    plotter, _doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1"]
+
+    # Block base at (10, 20), turned a quarter turn; WCS (10, 30) is the
+    # local point (5, 0): (0, 10) unrotated, then divided by the scale.
+    assert plotter.attribute_offset_at((10.0, 30.0)) == pytest.approx((5.0, 0.0))
+
+
+def test_overlapping_boxes_pick_the_smallest_block(tmp_path):
+    blocks = {
+        "frame": _Block((0.0, 0.0, 1000.0, 800.0)),
+        "sheet": _Block((100.0, 100.0, 200.0, 200.0)),
+    }
+    plotter, _doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["frame", "sheet"]
+
+    assert plotter.block_containing((150.0, 150.0)) == "sheet"
+
+
+def test_a_point_outside_every_selected_block_has_no_offset(tmp_path):
+    blocks = {"b1": _Block((0.0, 0.0, 10.0, 10.0))}
+    plotter, _doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1"]
+
+    assert plotter.block_containing((50.0, 50.0)) is None
+    assert plotter.attribute_offset_at((50.0, 50.0)) is None
+
+
+def test_pick_attribute_offset_asks_autocad_for_a_point(tmp_path):
+    blocks = {
+        "b1": _Block((100.0, 200.0, 181.0, 255.0), insertion=(100.0, 200.0, 0.0))
+    }
+    plotter, doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1"]
+    asked = {}
+
+    class _Utility:
+        def Prompt(self, prompt):
+            asked["prompt"] = prompt
+
+        def GetPoint(self):
+            return (110.0, 230.0, 0.0)
+
+    doc.Utility = _Utility()
+
+    assert plotter.pick_attribute_offset() == pytest.approx((10.0, 30.0))
+    assert "Pick" in asked["prompt"]
+
+
+def test_pick_attribute_offset_returns_none_when_cancelled(tmp_path):
+    blocks = {"b1": _Block((0.0, 0.0, 10.0, 10.0))}
+    plotter, doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1"]
+
+    class _Utility:
+        def Prompt(self, prompt):
+            pass
+
+        def GetPoint(self):
+            raise RuntimeError("The user pressed Esc")
+
+    doc.Utility = _Utility()
+
+    assert plotter.pick_attribute_offset() is None
+
+
+def test_pick_attribute_offset_rejects_a_point_outside_the_sheets(tmp_path):
+    blocks = {"b1": _Block((0.0, 0.0, 10.0, 10.0))}
+    plotter, doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1"]
+
+    class _Utility:
+        def Prompt(self, prompt):
+            pass
+
+        def GetPoint(self):
+            return (500.0, 500.0, 0.0)
+
+    doc.Utility = _Utility()
+
+    with pytest.raises(PlotError, match="not inside"):
+        plotter.pick_attribute_offset()
+
+
+def test_number_blocks_places_a_new_attribute_at_the_given_offset(tmp_path):
+    blocks = {"b1": _Block((0.0, 0.0, 1.0, 1.0))}
+    plotter, doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1"]
+
+    plotter.number_blocks(attribute_offset=(12.5, -4.0))
+
+    point = doc.definition_additions[0]["point"]
+    assert point.value == (12.5, -4.0, 0.0)
 
 
 # ── plot method fallback ───────────────────────────────────────────────
