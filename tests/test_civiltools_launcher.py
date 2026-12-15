@@ -142,3 +142,76 @@ class TestLayout:
             bootstrap.sys.path[:] = saved_path
             sys.modules.pop("civiltools.__main__", None)
             sys.modules.update(saved_modules)
+
+
+def _make_seed(seed: Path, versions: dict[str, str]) -> Path:
+    seed.mkdir(parents=True, exist_ok=True)
+    (seed / "current.json").write_text(
+        json.dumps({"runtime": "1.0.0", **versions}), encoding="utf-8"
+    )
+    for package, version in versions.items():
+        pkg_dir = seed / package / version / package
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "__init__.py").write_text(
+            f'__version__ = "{version}"\n', encoding="utf-8"
+        )
+    return seed
+
+
+class TestSeeding:
+    def test_fresh_install_is_seeded_from_bundled_packages(self, tmp_path, monkeypatch):
+        seed = _make_seed(
+            tmp_path / "seed_pkgs", {"civiltools": "1.0.0", "etabs_api": "1.2"}
+        )
+        data_dir = tmp_path / "data"
+        monkeypatch.setenv(bootstrap.ENV_SEED_DIR, str(seed))
+        assert bootstrap.ensure_seeded(data_dir) is True
+        assert bootstrap.read_current(data_dir) == {
+            "civiltools": "1.0.0",
+            "etabs_api": "1.2",
+        }
+        assert (
+            data_dir / "pkgs" / "civiltools" / "1.0.0" / "civiltools" / "__init__.py"
+        ).is_file()
+        assert bootstrap.ensure_seeded(data_dir) is False
+
+    def test_seeded_packages_are_importable(self, tmp_path, monkeypatch):
+        seed = _make_seed(
+            tmp_path / "seed_pkgs", {"civiltools": "1.0.0", "etabs_api": "1.2"}
+        )
+        data_dir = tmp_path / "data"
+        monkeypatch.setenv(bootstrap.ENV_SEED_DIR, str(seed))
+        saved = list(bootstrap.sys.path)
+        try:
+            paths = bootstrap.configure_sys_path(data_dir)
+            assert paths["civiltools"] == data_dir / "pkgs" / "civiltools" / "1.0.0"
+            assert bootstrap.sys.path[0] == str(paths["civiltools"])
+        finally:
+            bootstrap.sys.path[:] = saved
+
+    def test_existing_current_pointer_is_not_overwritten(self, tmp_path):
+        seed = _make_seed(
+            tmp_path / "seed_pkgs", {"civiltools": "1.0.0", "etabs_api": "1.2"}
+        )
+        data_dir = tmp_path / "data"
+        write = data_dir / "pkgs"
+        write.mkdir(parents=True)
+        (write / "current.json").write_text(
+            json.dumps({"civiltools": "0.9.0", "etabs_api": "1.1"}), encoding="utf-8"
+        )
+        assert bootstrap.ensure_seeded(data_dir, seed_root=seed) is False
+        assert bootstrap.read_current(data_dir) == {
+            "civiltools": "0.9.0",
+            "etabs_api": "1.1",
+        }
+        assert not (data_dir / "pkgs" / "civiltools" / "1.0.0").exists()
+
+    def test_missing_seed_or_incomplete_package(self, tmp_path):
+        assert bootstrap.ensure_seeded(tmp_path / "data", tmp_path / "nope") is False
+        seed = tmp_path / "broken"
+        seed.mkdir()
+        (seed / "current.json").write_text(
+            json.dumps({"civiltools": "1.0.0"}), encoding="utf-8"
+        )
+        with pytest.raises(bootstrap.LauncherError, match="incomplete"):
+            bootstrap.ensure_seeded(tmp_path / "data", seed_root=seed)
