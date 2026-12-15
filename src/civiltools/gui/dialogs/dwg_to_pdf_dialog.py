@@ -36,8 +36,9 @@ ORDER_CHOICES = {
     "left_down_vertical": ("left", "down", "vertical"),
     "right_down_vertical": ("right", "down", "vertical"),
     "left_up_horizontal": ("left", "up", "horizontal"),
-    "right_down_horizontal": ("right", "down", "horizontal"),
+    "right_up_horizontal": ("right", "up", "horizontal"),
     "left_down_horizontal": ("left", "down", "horizontal"),
+    "right_down_horizontal": ("right", "down", "horizontal"),
 }
 
 #: radio widget name -> icon file, as the original .ui declared them.
@@ -47,8 +48,9 @@ ORDER_ICONS = {
     "left_down_vertical": "left-down_vertical.svg",
     "right_down_vertical": "right-bottom_vertical.svg",
     "left_up_horizontal": "left-up_horizental.svg",
-    "right_down_horizontal": "right-down_horizental.svg",
+    "right_up_horizontal": "right-up_horizental.svg",
     "left_down_horizontal": "left-down_horizental.svg",
+    "right_down_horizontal": "right-down_horizental.svg",
 }
 
 #: button widget name -> icon file, as the original .ui declared them.

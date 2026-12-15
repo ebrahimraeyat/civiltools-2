@@ -63,6 +63,11 @@ def test_horizontal_preference_groups_rows_and_walks_left():
     assert order == ["right_bottom", "left_bottom", "right_top", "left_top"]
 
 
+def test_horizontal_preference_walks_left_to_right_when_horizontal_is_right():
+    order = sort_blocks_by_position(BOXES, "right", "up", "horizontal")
+    assert order == ["left_bottom", "right_bottom", "left_top", "right_top"]
+
+
 def test_vertical_down_walks_each_column_from_the_top():
     order = sort_blocks_by_position(BOXES, "left", "down", "vertical")
     assert order == ["right_top", "right_bottom", "left_top", "left_bottom"]

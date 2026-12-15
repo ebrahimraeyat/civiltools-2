@@ -103,8 +103,14 @@
      <layout class="QGridLayout" name="gridLayout">
       <item row="0" column="0">
        <widget class="QRadioButton" name="left_up_vertical">
-        <property name="text">
+        <property name="toolTip">
          <string>Left / Up (columns)</string>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>24</width>
+          <height>24</height>
+         </size>
         </property>
         <property name="checked">
          <bool>true</bool>
@@ -113,43 +119,92 @@
       </item>
       <item row="0" column="1">
        <widget class="QRadioButton" name="right_up_vertical">
-        <property name="text">
+        <property name="toolTip">
          <string>Right / Up (columns)</string>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>24</width>
+          <height>24</height>
+         </size>
         </property>
        </widget>
       </item>
       <item row="1" column="0">
        <widget class="QRadioButton" name="left_down_vertical">
-        <property name="text">
+        <property name="toolTip">
          <string>Left / Down (columns)</string>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>24</width>
+          <height>24</height>
+         </size>
         </property>
        </widget>
       </item>
       <item row="1" column="1">
        <widget class="QRadioButton" name="right_down_vertical">
-        <property name="text">
+        <property name="toolTip">
          <string>Right / Down (columns)</string>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>24</width>
+          <height>24</height>
+         </size>
         </property>
        </widget>
       </item>
       <item row="2" column="0">
        <widget class="QRadioButton" name="left_up_horizontal">
-        <property name="text">
+        <property name="toolTip">
          <string>Left / Up (rows)</string>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>24</width>
+          <height>24</height>
+         </size>
         </property>
        </widget>
       </item>
       <item row="2" column="1">
-       <widget class="QRadioButton" name="right_down_horizontal">
-        <property name="text">
-         <string>Right / Down (rows)</string>
+       <widget class="QRadioButton" name="right_up_horizontal">
+        <property name="toolTip">
+         <string>Right / Up (rows)</string>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>24</width>
+          <height>24</height>
+         </size>
         </property>
        </widget>
       </item>
       <item row="3" column="0">
        <widget class="QRadioButton" name="left_down_horizontal">
-        <property name="text">
+        <property name="toolTip">
          <string>Left / Down (rows)</string>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>24</width>
+          <height>24</height>
+         </size>
+        </property>
+       </widget>
+      </item>
+      <item row="3" column="1">
+       <widget class="QRadioButton" name="right_down_horizontal">
+        <property name="toolTip">
+         <string>Right / Down (rows)</string>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>24</width>
+          <height>24</height>
+         </size>
         </property>
        </widget>
       </item>

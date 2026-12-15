@@ -284,3 +284,27 @@ def test_choosing_another_block_resizes_the_paper(qtbot, monkeypatch):
     dlg.ui.block_names.setCurrentText("SMALL")
 
     assert dlg.ui.paper_size_combobox.currentText() == "ISO_full_bleed_A4_(297.00_x_210.00_MM)"
+
+
+# ── sheet order radios ─────────────────────────────────────────────────
+def test_all_eight_sheet_orders_are_offered():
+    """The original offered eight; the port had dropped right/up (rows)."""
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import ORDER_CHOICES
+
+    assert len(ORDER_CHOICES) == 8
+    assert ("right", "up", "horizontal") in ORDER_CHOICES.values()
+
+
+def test_the_order_radios_carry_no_text_only_a_tooltip(qtbot, monkeypatch):
+    """The original showed the arrows alone; the words belong in the tooltip."""
+    _fake_plotter(monkeypatch, [])
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import ORDER_CHOICES, DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+
+    for name in ORDER_CHOICES:
+        radio = getattr(dlg.ui, name)
+        assert radio.text() == "", f"{name} still shows a label"
+        assert radio.toolTip(), f"{name} has no tooltip"
+        assert not radio.icon().isNull(), f"{name} has no icon"
