@@ -277,7 +277,17 @@ _RTL_MARKERS = (
     "lotus",
     "yekan",
     "traffic",
+    "trafic",
     "simplified arabic",
+    # Persian SHX fonts: they carry Persian glyphs for ASCII codes and are
+    # used with a Backwards text style so the string reads right to left.
+    "naskh",
+    "tahrir",
+    "ziba",
+    "zibba",
+    "sade",
+    "thulth",
+    "chapi",
 )
 
 
@@ -1213,9 +1223,19 @@ class AutocadPlotter:
         return None
 
     def _is_rtl(self, attribute) -> bool:
-        """Whether the attribute's text style uses a right-to-left font."""
+        """Whether the attribute's text style draws its string right to left.
+
+        A style with the Backwards generation flag set (``acTextFlagBackward``,
+        bit 2) makes AutoCAD draw the whole string in reverse character order;
+        that is how Persian SHX fonts such as ``naskhd.shx`` are normally used.
+        A right-to-left font without the flag (TrueType Persian fonts) is
+        recognised by its file name.
+        """
         try:
             style = self.doc.TextStyles.Item(attribute.StyleName)
+            flags = int(getattr(style, "GenerationFlags", 0) or 0)
+            if flags & 2:
+                return True
             font = str(style.FontFile or "")
         except Exception:
             return False

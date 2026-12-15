@@ -159,8 +159,14 @@ def test_rtl_labels_are_reversed(number, total, expected):
     [
         ("b nazanin.ttf", True),
         ("IRANSans.ttf", True),
+        ("naskhd.shx", True),
+        ("NASKHD.SHX", True),
+        ("zibas.shx", True),
+        ("tahrir2.shx", True),
+        ("sade6.shx", True),
         ("arial.ttf", False),
         ("simplex.shx", False),
+        ("romans.shx", False),
         ("", False),
     ],
 )
@@ -367,16 +373,18 @@ class _Layout:
 
 
 class _TextStyles:
-    def __init__(self, fonts):
+    def __init__(self, fonts, flags=None):
         self._fonts = fonts
+        self._flags = flags or {}
 
     def Item(self, name):
-        return _TextStyle(self._fonts.get(name, ""))
+        return _TextStyle(self._fonts.get(name, ""), self._flags.get(name, 0))
 
 
 class _TextStyle:
-    def __init__(self, font):
+    def __init__(self, font, flags=0):
         self.FontFile = font
+        self.GenerationFlags = flags
 
 
 class _Doc:
@@ -647,6 +655,50 @@ def test_number_blocks_reverses_two_digits_for_an_rtl_text_style(tmp_path):
     plotter.number_blocks()
 
     # Sheet 12 of 12 would render as "21" in the RTL font, so it is written "21".
+    assert attributes[11].TextString == "21"
+    assert attributes[0].TextString == "10"
+
+
+def test_number_blocks_reverses_digits_for_the_persian_shx_title_style(tmp_path):
+    """The real title block uses style sharifnaskhd with font naskhd.shx."""
+    attributes = []
+    blocks = {}
+    for index in range(12):
+        attribute = _Attribute("SHEET_NO")
+        attribute.StyleName = "sharifnaskhd"
+        attributes.append(attribute)
+        blocks[f"b{index}"] = _Block(
+            (0.0, float(index) * 100, 10.0, float(index) * 100 + 10),
+            attributes=[attribute],
+        )
+    plotter, doc = _plotter(tmp_path, blocks)
+    doc.TextStyles = _TextStyles({"sharifnaskhd": "naskhd.shx"})
+    plotter.block_ids = list(blocks)
+
+    plotter.number_blocks()
+
+    assert attributes[11].TextString == "21"
+    assert attributes[0].TextString == "10"
+
+
+def test_number_blocks_reverses_digits_for_a_backwards_text_style(tmp_path):
+    """acTextFlagBackward (2) makes AutoCAD draw the string reversed."""
+    attributes = []
+    blocks = {}
+    for index in range(12):
+        attribute = _Attribute("SHEET_NO")
+        attribute.StyleName = "Backwards"
+        attributes.append(attribute)
+        blocks[f"b{index}"] = _Block(
+            (0.0, float(index) * 100, 10.0, float(index) * 100 + 10),
+            attributes=[attribute],
+        )
+    plotter, doc = _plotter(tmp_path, blocks)
+    doc.TextStyles = _TextStyles({"Backwards": "simplex.shx"}, flags={"Backwards": 2})
+    plotter.block_ids = list(blocks)
+
+    plotter.number_blocks()
+
     assert attributes[11].TextString == "21"
     assert attributes[0].TextString == "10"
 
