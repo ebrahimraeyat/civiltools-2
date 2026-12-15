@@ -149,6 +149,88 @@ def sheet_label(
     return text[::-1] if reverse else text
 
 
+#: Placeholder the sheet pattern uses for the sheet's own number.
+NUMBER_TOKEN = "$NUMBER"
+#: Placeholder the sheet pattern uses for the number of sheets.
+TOTAL_TOKEN = "$TOTALPAGE"
+PATTERN_TOKENS = (NUMBER_TOKEN, TOTAL_TOKEN)
+#: What a bare number used to write; keeps the old behaviour when untouched.
+DEFAULT_PATTERN = NUMBER_TOKEN
+
+
+def render_sheet_label(
+    pattern: str,
+    number: int,
+    total: int,
+    reverse: bool = False,
+    width: int | None = None,
+) -> str:
+    """The text written into ``SHEET_NO`` for sheet *number* of *total*.
+
+    The pattern carries the words and punctuation of the title block — for a
+    sheet reading ``S-3/35`` it is ``S-$NUMBER/$TOTALPAGE``. Only the values
+    substituted for the tokens are reversed for right-to-left text styles; the
+    pattern itself stays as the user typed it.
+
+    An empty pattern numbers the sheets exactly as before.
+    """
+    if not pattern:
+        pattern = DEFAULT_PATTERN
+    if width is None:
+        width = len(str(total))
+    return pattern.replace(
+        TOTAL_TOKEN, sheet_label(total, total, reverse, width)
+    ).replace(NUMBER_TOKEN, sheet_label(number, total, reverse, width))
+
+
+def insert_token(
+    text: str, cursor: int, token: str
+) -> tuple[str, int]:
+    """Put *token* where the cursor is; return the new text and cursor.
+
+    The cursor is left after the inserted token so typing continues there,
+    which is what the Insert button next to the pattern field does.
+    """
+    cursor = max(0, min(cursor, len(text)))
+    return text[:cursor] + token + text[cursor:], cursor + len(token)
+
+
+def token_span(
+    text: str, cursor: int, tokens: Iterable[str] = PATTERN_TOKENS
+) -> tuple[int, int] | None:
+    """Where the token under the cursor starts and ends, or ``None``.
+
+    A cursor just past a token still counts as being on it, so Remove works
+    right after Insert without the user having to move the caret back.
+    """
+    best: tuple[int, int] | None = None
+    for token in tokens:
+        start = text.find(token)
+        while start != -1:
+            end = start + len(token)
+            if start <= cursor <= end:
+                # The token the cursor is furthest into wins when two overlap.
+                if best is None or start > best[0]:
+                    best = (start, end)
+            start = text.find(token, start + 1)
+    return best
+
+
+def remove_token(
+    text: str, cursor: int, tokens: Iterable[str] = PATTERN_TOKENS
+) -> tuple[str, int]:
+    """Delete the token under the cursor; return the new text and cursor.
+
+    With no token there, the text is returned unchanged so the button is safe
+    to press anywhere in the pattern.
+    """
+    span = token_span(text, cursor, tokens)
+    if span is None:
+        return text, cursor
+    start, end = span
+    return text[:start] + text[end:], start
+
+
 #: Font-name markers that mean the glyphs run right to left.
 _RTL_MARKERS = (
     "arabic",
@@ -791,12 +873,16 @@ class AutocadPlotter:
         prefer_dir: str = "vertical",
         attribute_tag: str = "SHEET_NO",
         reverse_digits: bool | None = None,
+        pattern: str = DEFAULT_PATTERN,
     ) -> int:
         """Number every block 1..n in plot order, clearing the old numbers first.
 
-        *reverse_digits* writes the digits backwards for text styles whose font
-        renders right-to-left, where ``12`` would otherwise read as ``21``.
-        ``None`` detects that per block from the attribute's text style.
+        *pattern* is the text written into each block, with ``$NUMBER`` and
+        ``$TOTALPAGE`` standing for the sheet's number and the sheet count; see
+        ``render_sheet_label``. *reverse_digits* writes the digits backwards for
+        text styles whose font renders right-to-left, where ``12`` would
+        otherwise read as ``21``. ``None`` detects that per block from the
+        attribute's text style.
 
         Every selected block is cleared before numbering, so running the
         command twice cannot leave a stale number behind.
@@ -820,7 +906,9 @@ class AutocadPlotter:
             reverse = (
                 self._is_rtl(attribute) if reverse_digits is None else reverse_digits
             )
-            attribute.TextString = sheet_label(index, len(order), reverse, width)
+            attribute.TextString = render_sheet_label(
+                pattern, index, len(order), reverse, width
+            )
             attribute.Update()
         return len(order)
 

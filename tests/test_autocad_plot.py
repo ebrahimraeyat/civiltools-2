@@ -23,6 +23,7 @@ from civiltools.dxf.autocad_plot import (
     column_tolerance,
     default_block_name,
     find_media,
+    insert_token,
     looks_rtl,
     media_key,
     merge_pdfs,
@@ -32,8 +33,11 @@ from civiltools.dxf.autocad_plot import (
     plot_command,
     plot_command_lines,
     read_census,
+    remove_token,
+    render_sheet_label,
     sheet_label,
     sort_blocks_by_position,
+    token_span,
     wait_for_pdf,
 )
 
@@ -840,3 +844,84 @@ def test_find_media_matches_the_displayed_name():
         "ISO_full_bleed_A1_(841.00_x_594.00_MM)"
     )
     assert find_media(names, "ISO full bleed A0 (841.00 x 1189.00 MM)") is None
+
+
+# ── sheet pattern ──────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    ("pattern", "number", "total", "expected"),
+    [
+        ("$NUMBER", 8, 40, "08"),
+        ("S-$NUMBER/$TOTALPAGE", 3, 35, "S-03/35"),
+        ("$TOTALPAGE", 3, 35, "35"),
+        ("SHEET $NUMBER", 7, 9, "SHEET 7"),
+        # A pattern without a token is written as typed on every sheet.
+        ("TYP", 1, 3, "TYP"),
+    ],
+)
+def test_render_sheet_label_fills_the_pattern(pattern, number, total, expected):
+    assert render_sheet_label(pattern, number, total) == expected
+
+
+def test_an_empty_pattern_numbers_the_sheets_as_before():
+    assert render_sheet_label("", 8, 40) == sheet_label(8, 40)
+
+
+def test_the_pattern_keeps_its_punctuation_when_digits_are_reversed():
+    """Only the values reverse; the title block's own text does not."""
+    assert render_sheet_label("S-$NUMBER/$TOTALPAGE", 12, 35, reverse=True) == "S-21/53"
+
+
+def test_both_tokens_get_the_same_digit_count():
+    assert render_sheet_label("$NUMBER/$TOTALPAGE", 8, 120) == "008/120"
+
+
+def test_insert_token_puts_the_token_at_the_cursor():
+    text, cursor = insert_token("S-/", 2, "$NUMBER")
+
+    assert text == "S-$NUMBER/"
+    assert cursor == len("S-$NUMBER")
+
+
+def test_insert_token_clamps_a_cursor_past_the_end():
+    assert insert_token("S-", 99, "$NUMBER")[0] == "S-$NUMBER"
+
+
+def test_token_span_finds_the_token_under_the_cursor():
+    text = "S-$NUMBER/$TOTALPAGE"
+
+    assert token_span(text, 4) == (2, 9)
+    assert token_span(text, 11) == (10, 20)
+
+
+def test_token_span_accepts_a_cursor_just_past_the_token():
+    """Right after Insert the caret sits at the end of what was inserted."""
+    assert token_span("S-$NUMBER/", 9) == (2, 9)
+
+
+def test_token_span_is_none_away_from_any_token():
+    assert token_span("S-/", 2) is None
+
+
+def test_remove_token_deletes_the_one_under_the_cursor():
+    text, cursor = remove_token("S-$NUMBER/$TOTALPAGE", 4)
+
+    assert text == "S-/$TOTALPAGE"
+    assert cursor == 2
+
+
+def test_remove_token_leaves_the_text_alone_away_from_a_token():
+    assert remove_token("S-/", 2) == ("S-/", 2)
+
+
+def test_number_blocks_writes_the_pattern(tmp_path):
+    blocks = {
+        "b1": _Block((0.0, 0.0, 10.0, 10.0), attributes=[_Attribute("SHEET_NO")]),
+        "b2": _Block((0.0, 100.0, 10.0, 110.0), attributes=[_Attribute("SHEET_NO")]),
+    }
+    plotter, doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1", "b2"]
+
+    plotter.number_blocks(pattern="S-$NUMBER/$TOTALPAGE")
+
+    assert blocks["b1"]._attributes[0].TextString == "S-1/2"
+    assert blocks["b2"]._attributes[0].TextString == "S-2/2"
