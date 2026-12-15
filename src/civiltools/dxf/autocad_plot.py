@@ -32,6 +32,7 @@ import os
 import re
 import tempfile
 import time
+import uuid
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -54,6 +55,8 @@ ATTRIBUTE_SYNC_TIMEOUT = 10.0
 #: LISP that writes one line per block reference:
 #: ``name|has-attributes|width|height``.
 #: ``ssget "_X"`` searches every space, so layout title blocks are included.
+#: The marker file is written after the data file is closed, so the reader
+#: never sees half a census.
 _CENSUS_LISP = (
     "(progn (vl-load-com)"
     ' (setq ss (ssget "_X" (list (cons 0 "INSERT")))'
@@ -66,8 +69,21 @@ _CENSUS_LISP = (
     '  (vl-princ-to-string (float (abs (- (car b) (car a))))) "|"'
     '  (vl-princ-to-string (float (abs (- (cadr b) (cadr a)))))) f)'
     " (setq i (1+ i)))"
-    " (close f) (princ))"
+    ' (close f) (close (open "{marker}" "w")) (princ))'
 )
+
+
+def _unlink_quietly(path: Path) -> None:
+    """Delete *path*, tolerating a handle AutoCAD has not released yet.
+
+    AutoCAD can still hold the census file after ``(close f)``; a stale file in
+    the temp folder is harmless, while raising here would break numbering for
+    a reason the user cannot act on.
+    """
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class PlotError(RuntimeError):
@@ -653,22 +669,31 @@ class AutocadPlotter:
         if self.doc is None:
             raise PlotError("No AutoCAD drawing is open.")
         self.doc.Activate()  # SendCommand only reaches the active document
-        target = Path(tempfile.gettempdir()) / f"civiltools_blocks_{os.getpid()}.txt"
-        target.unlink(missing_ok=True)
+        # A fresh name per call: AutoCAD can still hold the file from an earlier
+        # run, and reusing the name made deleting it fail with WinError 32.
+        stem = f"civiltools_blocks_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        folder = Path(tempfile.gettempdir())
+        target = folder / f"{stem}.txt"
+        marker = folder / f"{stem}.done"
         # LISP reads a backslash inside a string as an escape, so hand it a
         # forward-slash path.
-        lisp = _CENSUS_LISP.format(path=str(target).replace("\\", "/"))
+        lisp = _CENSUS_LISP.format(
+            path=str(target).replace("\\", "/"),
+            marker=str(marker).replace("\\", "/"),
+        )
         self.doc.SendCommand(lisp + "\n")
 
         deadline = clock() + timeout
-        while clock() < deadline and not target.exists():
+        while clock() < deadline and not marker.exists():
             sleep(poll)
-        if not target.exists():
+        if not marker.exists():
+            _unlink_quietly(target)
             return {}
         try:
             return read_census(target)
         finally:
-            target.unlink(missing_ok=True)
+            _unlink_quietly(target)
+            _unlink_quietly(marker)
 
     def block_names_by_frequency(self) -> list[BlockCensus]:
         """The census, most-inserted first."""

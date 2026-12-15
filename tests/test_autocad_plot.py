@@ -7,7 +7,6 @@ everything that decides order, command text or file handling is real.
 from __future__ import annotations
 
 import re
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -377,6 +376,8 @@ class _Doc:
         self.definition_additions: list[dict] = []
         #: Block names the LISP census should write back, one per line.
         self.census: list[str] | None = None
+        #: Pretend AutoCAD died before finishing the census.
+        self.omit_marker = False
         self.activated = 0
 
     def Activate(self):
@@ -412,10 +413,11 @@ class _Doc:
         if command.startswith("(progn"):
             if self.census is None:
                 return  # AutoCAD never answered
-            path = re.search(r'\(open "([^"]+)"', command).group(1)
-            Path(path).write_text(
-                "\n".join(self.census) + "\n", encoding="mbcs"
-            )
+            path = re.search(r'\(open "([^"]+)" "w"\) i 0', command).group(1)
+            marker = re.search(r'\(open "([^"]+)" "w"\)\) \(princ', command).group(1)
+            Path(path).write_text("\n".join(self.census) + "\n", encoding="mbcs")
+            if not self.omit_marker:
+                Path(marker).write_text("", encoding="mbcs")
             return
         if command.startswith("-plot"):
             pdf_path = Path(command.splitlines()[17].strip('"'))
@@ -768,10 +770,12 @@ def test_block_census_asks_autocad_for_the_census(tmp_path):
 
     assert census["TITLE"].count == 2
     assert census["REBAR"].count == 1
-    # The LISP ran in the active document, and its scratch file is gone.
+    # The LISP ran in the active document, and its scratch files are gone.
     assert doc.activated == 1
     assert doc.commands[0].startswith("(progn")
-    assert not list(Path(tempfile.gettempdir()).glob("civiltools_blocks_*.txt"))
+    paths = re.findall(r'\(open "([^"]+)" "w"\)', doc.commands[0])
+    assert paths, "the census wrote nothing"
+    assert not [path for path in paths if Path(path).exists()]
 
 
 def test_block_census_returns_nothing_when_autocad_stays_silent(tmp_path):
@@ -1000,3 +1004,44 @@ def test_number_blocks_writes_the_pattern(tmp_path):
 
     assert blocks["b1"]._attributes[0].TextString == "S-1/2"
     assert blocks["b2"]._attributes[0].TextString == "S-2/2"
+
+
+# ── census temp files ──────────────────────────────────────────────────
+def test_block_census_uses_a_fresh_file_each_time(tmp_path):
+    """Reusing the name crashed with WinError 32 when AutoCAD still held it."""
+    plotter, doc = _plotter(tmp_path, {})
+    doc.census = ["T|0|1.0|1.0"]
+
+    first = re.search(
+        r'\(open "([^"]+)" "w"\) i 0', plotter.block_census() and doc.commands[0]
+    ).group(1)
+    plotter.block_census()
+    second = re.search(
+        r'\(open "([^"]+)" "w"\) i 0', doc.commands[1]
+    ).group(1)
+
+    assert first != second
+
+
+def test_block_census_waits_for_the_marker_not_just_the_file(tmp_path):
+    """The data file appears before AutoCAD has finished writing it."""
+    plotter, doc = _plotter(tmp_path, {})
+    doc.census = ["T|0|1.0|1.0"]
+    doc.omit_marker = True
+
+    assert plotter.block_census(timeout=0.05, poll=0.005) == {}
+
+
+def test_block_census_survives_a_file_autocad_still_holds(tmp_path, monkeypatch):
+    """A locked temp file must not fail the dialog; the number is still read."""
+    from civiltools.dxf import autocad_plot as module
+
+    def _locked(_path):
+        raise PermissionError(32, "The process cannot access the file")
+
+    plotter, doc = _plotter(tmp_path, {})
+    doc.census = ["T|0|1.0|1.0"]
+    monkeypatch.setattr(module, "_unlink_quietly", lambda path: None)
+    monkeypatch.setattr(Path, "unlink", _locked, raising=False)
+
+    assert plotter.block_census()["T"].count == 1
