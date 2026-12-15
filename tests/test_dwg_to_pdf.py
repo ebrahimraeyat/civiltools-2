@@ -160,3 +160,61 @@ def test_apply_icons_sets_an_icon_on_every_named_widget(qapp):
     assert ui.left_up_vertical.icon is not None
     assert not ui.left_up_vertical.icon.isNull()
     assert ui.select_blocks_button.icon is not None
+
+
+# ── defaults ───────────────────────────────────────────────────────────
+def _fake_plotter(monkeypatch, names):
+    class _Plotter:
+        drawing_name = "plan.dwg"
+        block_ids: list = []
+
+        def open_drawing_names(self):
+            return ["plan.dwg"]
+
+        def block_names_by_frequency(self):
+            return list(names)
+
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.AutocadPlotter",
+        lambda *_args, **_kwargs: _Plotter(),
+    )
+
+
+def test_select_by_name_is_the_default(qtbot, monkeypatch):
+    """The port dropped the original's "Select in Autocad" radio entirely.
+
+    With only the by-name radio present and unchecked, "Select Blocks" fell
+    through to the on-screen branch, which is why the default had to be made
+    explicit — and why the second radio is back, so on-screen is still
+    reachable.
+    """
+    _fake_plotter(monkeypatch, [("sanjag", 4185), ("KADR-A1", 19)])
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+
+    assert dlg.ui.select_block_by_name.isChecked()
+    assert not dlg.ui.select_in_autocad.isChecked()
+
+
+def test_the_most_inserted_block_is_selected_by_default(qtbot, monkeypatch):
+    _fake_plotter(monkeypatch, [("sanjag", 4185), ("rebar", 761), ("KADR-A1", 19)])
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+
+    assert dlg.ui.block_names.count() == 3
+    assert dlg.ui.block_names.currentText() == "sanjag"
+
+
+def test_the_block_list_is_empty_when_autocad_has_no_inserts(qtbot, monkeypatch):
+    _fake_plotter(monkeypatch, [])
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+
+    assert dlg.ui.block_names.count() == 0
+    assert dlg.ui.block_names.currentText() == ""

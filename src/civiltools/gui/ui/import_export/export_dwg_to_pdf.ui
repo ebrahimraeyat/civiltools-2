@@ -176,12 +176,22 @@
           <property name="text">
            <string>By name</string>
           </property>
+          <property name="checked">
+           <bool>true</bool>
+          </property>
          </widget>
         </item>
         <item>
          <widget class="QComboBox" name="block_names"/>
         </item>
        </layout>
+      </item>
+      <item>
+       <widget class="QRadioButton" name="select_in_autocad">
+        <property name="text">
+         <string>Select in Autocad</string>
+        </property>
+       </widget>
       </item>
       <item>
        <widget class="QPushButton" name="select_blocks_button">
