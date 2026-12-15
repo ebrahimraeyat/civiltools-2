@@ -33,11 +33,36 @@ def _safe_run(cmd: list[str]) -> str:
         return ""
 
 
+def _wmic_value(output: str) -> str:
+    """First non-empty value from ``wmic ... /value`` output."""
+    for line in output.splitlines():
+        if "=" in line:
+            val = line.split("=", 1)[1].strip()
+            if val:
+                return val
+    return ""
+
+
+def _powershell(command: str) -> str:
+    """Run a one-line PowerShell query; empty string on any failure."""
+    return _safe_run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", command]
+    ).strip()
+
+
 def _get_cpu_id() -> str:
     """Get CPU model string."""
     if platform.system() == "Windows":
-        return _safe_run(
-            ["wmic", "cpu", "get", "ProcessorId", "/value"]
+        value = _wmic_value(
+            _safe_run(["wmic", "cpu", "get", "ProcessorId", "/value"])
+        )
+        if value:
+            return value
+        # wmic is removed from recent Windows 11 builds; CIM is the
+        # supported replacement and returns the same ProcessorId.
+        return _powershell(
+            "(Get-CimInstance Win32_Processor | "
+            "Select-Object -First 1 -ExpandProperty ProcessorId)"
         )
     return platform.processor()
 
@@ -45,15 +70,15 @@ def _get_cpu_id() -> str:
 def _get_disk_serial() -> str:
     """Get system drive serial number (Windows)."""
     if platform.system() == "Windows":
-        out = _safe_run(
-            ["wmic", "diskdrive", "get", "SerialNumber", "/value"]
+        value = _wmic_value(
+            _safe_run(["wmic", "diskdrive", "get", "SerialNumber", "/value"])
         )
-        # Parse first non-empty serial
-        for line in out.splitlines():
-            if "=" in line:
-                val = line.split("=", 1)[1].strip()
-                if val:
-                    return val
+        if value:
+            return value
+        return _powershell(
+            "(Get-CimInstance Win32_DiskDrive | "
+            "Select-Object -First 1 -ExpandProperty SerialNumber)"
+        )
     return ""
 
 

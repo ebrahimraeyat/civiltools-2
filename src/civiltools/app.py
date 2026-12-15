@@ -18,13 +18,16 @@ if TYPE_CHECKING:
     from civiltools.licensing.license_manager import LicenseInfo
 
 
-def run_app(license_info: LicenseInfo | None = None):
+def run_app(license_info: LicenseInfo | None = None, manager=None):
     """Create the Qt application and show the main window.
 
     Parameters
     ----------
     license_info : LicenseInfo, optional
         License status passed from __main__.py.
+    manager : LicenseManager, optional
+        The manager that read the license, so the Help menu can re-check or
+        activate without rebuilding the state.
     """
     app = QApplication.instance() or QApplication(sys.argv)
 
@@ -34,7 +37,7 @@ def run_app(license_info: LicenseInfo | None = None):
 
     from civiltools.gui.main_window import MainWindow
 
-    win = MainWindow(license_info=license_info, settings=settings)
+    win = MainWindow(license_info=license_info, settings=settings, manager=manager)
     win.show()
 
     sys.exit(app.exec())

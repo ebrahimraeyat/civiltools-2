@@ -1,51 +1,48 @@
-"""
-License manager — trial period + hardware-locked serial keys.
+"""License manager — trial period + server-signed Ed25519 licenses.
 
 Workflow:
-    1. First launch → record install date → start 30-day trial
-    2. During trial → show "X days remaining" in title bar
-    3. After trial expires → show registration dialog
-    4. User enters serial key → verify against machine_id
-    5. If valid → save to license file → unlock permanently
-    6. If invalid → allow retry or quit
+    1. First launch → write the install time → start a 14-day trial
+    2. During trial → title bar shows the remaining days
+    3. After trial expires → registration dialog (buy / activate / quit)
+    4. User buys on the website or receives a signed license token from
+       admin → the token is verified offline with the embedded public key
+    5. A valid token for this machine unlocks the app permanently
+       (``expires_at`` may still bound a company/subscription license;
+       ``updates_until`` bounds which releases may be installed)
 
-Serial key format:  CT-XXXXX-XXXXX-XXXXX-XXXXX
-    (CT prefix + 4 groups of 5 alphanumeric chars)
+The license token is a signed JSON object (see
+:mod:`civiltools.licensing.token`). It is stored in ``license.json`` in the
+user data directory (AppData). No secret is shipped in the client: the
+server holds the private key, the app only verifies.
 
-Key generation (your admin tool):
-    HMAC-SHA256(secret + machine_id) → encode as serial blocks
-
-License file is stored in the user data directory (AppData).
+Personal licenses are bound to the machine id (``device_id``) and work
+offline. Company licenses use the same token for the license details and
+the server's seat endpoints for concurrent usage control.
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import time
-from datetime import datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from civiltools.config import data_dir
 from civiltools.licensing.machine_id import get_machine_id
+from civiltools.licensing.token import (
+    TokenError,
+    load_public_key,
+    parse_datetime,
+    updates_allowed,
+    verify_payload,
+)
 
-
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-TRIAL_DAYS = 30
+TRIAL_DAYS = 14
 LICENSE_FILENAME = "license.json"
-# WARNING: Change this secret before distributing to users.
-# In a Nuitka build this string is compiled to C and hard to extract.
-_SECRET = b"cT_2024_s3cr3t_k3y_ch4ng3_m3!"
+TRIAL_FILENAME = "trial.json"
 
-
-# ---------------------------------------------------------------------------
-# Data
-# ---------------------------------------------------------------------------
 
 class LicenseInfo(NamedTuple):
     """Parsed license state."""
@@ -54,138 +51,205 @@ class LicenseInfo(NamedTuple):
     is_trial: bool
     days_remaining: int
     machine_id: str
-    serial: str  # empty if trial
+    serial: str = ""  # license id (empty during trial)
+    kind: str = "personal"  # personal | company
+    licensee: str = ""
+    plan: str = ""
+    updates_until: datetime | None = None
+    seats: int = 1
+    reason: str = ""  # "" | trial_expired | expired | invalid
 
 
-# ---------------------------------------------------------------------------
-# Key generation / verification
-# ---------------------------------------------------------------------------
-
-def generate_serial(machine_id: str, secret: bytes = _SECRET) -> str:
-    """Generate a valid serial key for a given machine_id.
-
-    This function is your **admin tool**.  Keep it out of end-user builds
-    or at least don't expose the secret in plain source (Nuitka helps).
-    """
-    raw = hmac.new(secret, machine_id.encode(), hashlib.sha256).hexdigest().upper()
-    blocks = [raw[i: i + 5] for i in range(0, 20, 5)]
-    return "CT-" + "-".join(blocks)
-
-
-def verify_serial(serial: str, machine_id: str, secret: bytes = _SECRET) -> bool:
-    """Check whether *serial* is valid for *machine_id*."""
-    expected = generate_serial(machine_id, secret)
-    return hmac.compare_digest(serial.strip().upper(), expected.upper())
-
-
-# ---------------------------------------------------------------------------
-# License file I/O
-# ---------------------------------------------------------------------------
-
-def _license_path(override_dir: Path | None = None) -> Path:
-    d = override_dir or data_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    return d / LICENSE_FILENAME
-
-
-def _read_license(override_dir: Path | None = None) -> dict:
-    path = _license_path(override_dir)
+def _read_json(path: Path) -> dict[str, Any]:
     if path.exists():
         try:
-            return json.loads(path.read_text("utf-8"))
+            data = json.loads(path.read_text("utf-8"))
         except (json.JSONDecodeError, OSError):
-            pass
+            return {}
+        if isinstance(data, dict):
+            return data
     return {}
 
 
-def _write_license(data: dict, override_dir: Path | None = None):
-    path = _license_path(override_dir)
-    path.write_text(json.dumps(data, indent=2), "utf-8")
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
 
-
-# ---------------------------------------------------------------------------
-# LicenseManager
-# ---------------------------------------------------------------------------
 
 class LicenseManager:
-    """Manages trial and serial key licensing."""
+    """Manages trial and signed-token licensing."""
 
-    def __init__(self, data_dir: Path | None = None):
+    def __init__(
+        self,
+        data_dir: Path | None = None,
+        public_key: Any = None,
+        machine_id: str | None = None,
+        now: Callable[[], datetime] | None = None,
+    ):
         self._data_dir = data_dir
-        self._data = _read_license(data_dir)
-        self._machine_id = get_machine_id()
+        self._public_key = load_public_key(public_key)
+        self._machine_id = machine_id or get_machine_id()
+        self._now = now or (lambda: datetime.now(UTC))
+        self._data: dict[str, Any] = {}
 
     @property
     def machine_id(self) -> str:
         return self._machine_id
 
-    # ── State queries ─────────────────────────────────────────────────
+    # ── paths ─────────────────────────────────────────────────────────
+    def _base_dir(self) -> Path:
+        d = self._data_dir or data_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        return d
 
+    def _license_path(self) -> Path:
+        return self._base_dir() / LICENSE_FILENAME
+
+    def _trial_path(self) -> Path:
+        return self._base_dir() / TRIAL_FILENAME
+
+    # ── token verification ────────────────────────────────────────────
+    def _read_license(self) -> dict[str, Any]:
+        self._data = _read_json(self._license_path())
+        return self._data
+
+    def _verified_payload(self) -> dict[str, Any] | None:
+        """The stored token's payload, or ``None`` when missing/invalid."""
+        if not self._data:
+            self._data = _read_json(self._license_path())
+        if not self._data:
+            return None
+        try:
+            payload = verify_payload(self._data, self._public_key)
+        except TokenError:
+            return None
+        if str(payload.get("device_id", "")) != self._machine_id:
+            return None
+        return payload
+
+    # ── state queries ─────────────────────────────────────────────────
     def get_info(self) -> LicenseInfo:
-        """Return current license state."""
-        # Check for a valid serial
-        serial = self._data.get("serial", "")
-        if serial and verify_serial(serial, self._machine_id):
+        """Return the current license state."""
+        now = self._now()
+        payload = self._verified_payload()
+        if payload is not None:
+            expires = parse_datetime(payload.get("expires_at"))
+            updates_until = parse_datetime(payload.get("updates_until"))
+            common = {
+                "machine_id": self._machine_id,
+                "serial": str(payload.get("license_id", "")),
+                "kind": str(payload.get("kind", "personal")),
+                "licensee": str(payload.get("licensee", "")),
+                "plan": str(payload.get("plan", "")),
+                "updates_until": updates_until,
+                "seats": int(payload.get("seats") or 1),
+            }
+            if expires is not None and expires <= now:
+                return LicenseInfo(
+                    is_licensed=False,
+                    is_trial=False,
+                    days_remaining=0,
+                    reason="expired",
+                    **common,
+                )
+            remaining = 999 if expires is None else max((expires - now).days, 0)
             return LicenseInfo(
                 is_licensed=True,
                 is_trial=False,
-                days_remaining=999,
-                machine_id=self._machine_id,
-                serial=serial,
+                days_remaining=remaining,
+                **common,
             )
+        if self._data:
+            # A license file exists but is damaged, tampered with, or was
+            # issued for another machine. Do not fall back to a fresh trial:
+            # that would reward corrupting the file. The dialog offers
+            # re-activation.
+            return LicenseInfo(
+                is_licensed=False,
+                is_trial=False,
+                days_remaining=0,
+                machine_id=self._machine_id,
+                reason="invalid",
+            )
+        return self._trial_info(now)
 
-        # Check trial
-        install_ts = self._data.get("install_ts")
-        if install_ts is None:
-            # First launch — start trial now
-            install_ts = time.time()
-            self._data["install_ts"] = install_ts
-            self._data["machine_id"] = self._machine_id
-            _write_license(self._data, self._data_dir)
-
-        install_date = datetime.fromtimestamp(install_ts)
+    def _trial_info(self, now: datetime) -> LicenseInfo:
+        path = self._trial_path()
+        state = _read_json(path)
+        install_ts = state.get("install_ts")
+        stored_machine = state.get("machine_id")
+        if not isinstance(install_ts, (int, float)) or (
+            stored_machine and stored_machine != self._machine_id
+        ):
+            if stored_machine and stored_machine != self._machine_id:
+                # Trial belonged to another machine: treat as expired instead
+                # of granting a fresh trial by copying the profile.
+                install_ts = 0.0
+            else:
+                install_ts = time.time()
+                _write_json(
+                    path,
+                    {"install_ts": install_ts, "machine_id": self._machine_id},
+                )
+        install_date = datetime.fromtimestamp(float(install_ts), tz=UTC)
         expiry = install_date + timedelta(days=TRIAL_DAYS)
-        remaining = (expiry - datetime.now()).days
-
+        remaining = (expiry - now).total_seconds() / 86400
+        active = remaining > 0
         return LicenseInfo(
-            is_licensed=remaining > 0,
+            is_licensed=active,
             is_trial=True,
-            days_remaining=max(remaining, 0),
+            days_remaining=int(remaining) if active else 0,
             machine_id=self._machine_id,
-            serial="",
+            reason="" if active else "trial_expired",
         )
 
-    # ── Actions ───────────────────────────────────────────────────────
-
-    def activate(self, serial: str) -> bool:
-        """Try to activate with a serial key.  Returns True on success."""
-        if verify_serial(serial, self._machine_id):
-            self._data["serial"] = serial.strip().upper()
-            self._data["activated_ts"] = time.time()
-            self._data["machine_id"] = self._machine_id
-            _write_license(self._data, self._data_dir)
+    def updates_allowed(
+        self,
+        released_at: datetime | str | None = None,
+        info: LicenseInfo | None = None,
+    ) -> bool:
+        """Whether this license may install a release published at *released_at*."""
+        info = info or self.get_info()
+        if not info.is_licensed:
+            return False
+        if info.is_trial:
             return True
-        return False
+        payload = self._verified_payload()
+        if payload is None:
+            return False
+        return updates_allowed(payload, released_at, now=self._now())
+
+    # ── actions ───────────────────────────────────────────────────────
+    def activate(self, token: str | dict[str, Any]) -> bool:
+        """Verify a signed license token for this machine and save it."""
+        if isinstance(token, str):
+            try:
+                token = json.loads(token)
+            except json.JSONDecodeError:
+                return False
+        if not isinstance(token, dict):
+            return False
+        try:
+            payload = verify_payload(token, self._public_key)
+        except TokenError:
+            return False
+        if str(payload.get("device_id", "")) != self._machine_id:
+            return False
+        expires = parse_datetime(payload.get("expires_at"))
+        if expires is not None and expires <= self._now():
+            return False
+        _write_json(self._license_path(), token)
+        self._data = dict(token)
+        return True
 
     def check_or_prompt(self) -> bool:
-        """Check license and show GUI prompt if needed.
+        """Check the license and show the activation dialog if needed.
 
         Returns True if the app should start, False to exit.
         """
-        return True
         info = self.get_info()
-
-        if info.is_licensed and not info.is_trial:
-            return True  # fully licensed
-
-        if info.is_licensed and info.is_trial:
-            return True  # trial still valid — main window will show days left
-
-        # Trial expired and no valid serial → prompt
-        return self._show_activation_dialog()
-
-    def _show_activation_dialog(self) -> bool:
-        """Show the activation dialog.  Returns True if user activates."""
+        if info.is_licensed:
+            return True
         from civiltools.licensing.dialogs import show_activation_dialog
 
         return show_activation_dialog(self)

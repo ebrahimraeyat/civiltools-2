@@ -8,13 +8,15 @@ def main():
     from civiltools.licensing.license_manager import LicenseManager
 
     mgr = LicenseManager()
-    if not mgr.check_or_prompt():
+    info = mgr.get_info()
+    if not info.is_licensed and not mgr.check_or_prompt():
         sys.exit(1)
+        info = mgr.get_info()
 
     # Now launch the GUI
     from civiltools.app import run_app
 
-    sys.exit(run_app())
+    sys.exit(run_app(license_info=info, manager=mgr))
 
 
 if __name__ == "__main__":

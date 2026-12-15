@@ -15,6 +15,7 @@ authors = [
 
 dependencies = [
     "comtypes>=1.4.9",
+    "cryptography>=43.0",
     "etabs-api @ git+https://github.com/ebrahimraeyat/etabs_api2.git",
     "pyside6>=6.10.1",
     "fpdf2>=2.8.0",

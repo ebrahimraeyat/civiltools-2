@@ -189,20 +189,14 @@ _LEGEND_MAP: dict[str, list[tuple[str, str]]] = {
 class MainWindow(QMainWindow):
     """civilTools main window — table-centric, like FreeCAD MDI area."""
 
-    def __init__(self, license_info=None, settings: Settings | None = None):
+    def __init__(self, license_info=None, settings: Settings | None = None, manager=None):
         super().__init__()
         self._settings = settings or Settings()
         self._license_info = license_info
+        self._license_manager = manager
         self._conn = EtabsConnection()
 
-        # Window title
-        title = f"{__app_name__} {__version__}"
-        if license_info:
-            if license_info.is_licensed:
-                title += " — Licensed"
-            elif license_info.is_trial:
-                title += f" — Trial ({license_info.days_remaining}d remaining)"
-        self.setWindowTitle(title)
+        self._refresh_title()
         self.setWindowIcon(icon(APP_ICON))
         self.resize(1200, 800)
 
@@ -689,6 +683,9 @@ class MainWindow(QMainWindow):
             act_help.setShortcut(QKeySequence.StandardKey.HelpContents)
             act_help.triggered.connect(lambda: self._show_help())
         help_menu.addSeparator()
+        act_license = help_menu.addAction("&License / Activation…")
+        act_license.triggered.connect(self._show_license_dialog)
+        help_menu.addSeparator()
         act_about = help_menu.addAction(icon(HELP_ICON), "&About")
         act_about.triggered.connect(self._show_about)
 
@@ -784,6 +781,31 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             self._theme_switch.setChecked(self._settings.get("dark_theme", False))
             self._apply_theme(self._settings.get("dark_theme", False))
+
+    def _refresh_title(self) -> None:
+        """Show the license state in the window title."""
+        title = f"{__app_name__} {__version__}"
+        info = self._license_info
+        if info:
+            if info.is_licensed and info.is_trial:
+                title += f" — Trial ({info.days_remaining}d remaining)"
+            elif info.is_licensed:
+                if info.kind == "company":
+                    title += f" — Company ({info.seats} seats)"
+                else:
+                    title += " — Licensed"
+        self.setWindowTitle(title)
+
+    def _show_license_dialog(self) -> None:
+        from civiltools.licensing.dialogs import ActivationDialog
+        from civiltools.licensing.license_manager import LicenseManager
+
+        manager = self._license_manager or LicenseManager()
+        dialog = ActivationDialog(manager, parent=self)
+        dialog.exec()
+        self._license_manager = manager
+        self._license_info = manager.get_info()
+        self._refresh_title()
 
     def _show_about(self):
         n_cmds = len(REGISTRY)
