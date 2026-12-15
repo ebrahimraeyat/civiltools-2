@@ -194,9 +194,16 @@ class MainWindow(QMainWindow):
         self._settings = settings or Settings()
         self._license_info = license_info
         self._license_manager = manager
+        self._company_keeper = None
         self._conn = EtabsConnection()
 
         self._refresh_title()
+        if (
+            license_info
+            and getattr(license_info, "kind", "") == "company"
+            and manager is not None
+        ):
+            QTimer.singleShot(500, self._ensure_company_keeper)
         self.setWindowIcon(icon(APP_ICON))
         self.resize(1200, 800)
 
@@ -806,6 +813,23 @@ class MainWindow(QMainWindow):
         self._license_manager = manager
         self._license_info = manager.get_info()
         self._refresh_title()
+        if self._license_info.kind == "company":
+            self._ensure_company_keeper()
+
+    def _ensure_company_keeper(self) -> None:
+        """Keep the concurrent seat alive while the app runs."""
+        if (
+            self._company_keeper is not None
+            or self._license_manager is None
+            or not self._license_info
+            or self._license_info.kind != "company"
+        ):
+            return
+        from civiltools.licensing.company_session import CompanySessionKeeper
+
+        keeper = CompanySessionKeeper(self._license_manager, parent=self)
+        self._company_keeper = keeper
+        keeper.start()
 
     def _show_about(self):
         n_cmds = len(REGISTRY)
@@ -841,4 +865,6 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):  # noqa: N802
         self._poll_timer.stop()
+        if self._company_keeper is not None:
+            self._company_keeper.stop()
         super().closeEvent(event)

@@ -96,6 +96,10 @@ class LicenseManager:
     def machine_id(self) -> str:
         return self._machine_id
 
+    @property
+    def data_dir(self) -> Path:
+        return self._base_dir()
+
     # ── paths ─────────────────────────────────────────────────────────
     def _base_dir(self) -> Path:
         d = self._data_dir or data_dir()
