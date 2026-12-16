@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from civiltools.building import listofer_summary
 from civiltools.building.listofer_checks import StirrupRow, UBarRow
 
@@ -13,6 +15,10 @@ pos_table_values = listofer_summary.pos_table_values
 pos_items_from_u_rows = listofer_summary.pos_items_from_u_rows
 pos_items_from_stirrup_rows = listofer_summary.pos_items_from_stirrup_rows
 pos_items_from_rebar_data = listofer_summary.pos_items_from_rebar_data
+pos_summary_headers = listofer_summary.pos_summary_headers
+pos_summary_row_values = listofer_summary.pos_summary_row_values
+pos_summary_totals = listofer_summary.pos_summary_totals
+unit_weight_kg_per_m = listofer_summary.unit_weight_kg_per_m
 
 
 def _item(**kwargs) -> PosItem:
@@ -51,8 +57,8 @@ def test_different_positions_stay_separate_and_sort_numerically():
 
 def test_disagreeing_bars_in_one_pos_are_not_merged():
     items = [
-        _item(pos="1", count=10, length_cm=340.0),
-        _item(pos="1", count=5, length_cm=220.0),
+        _item(pos="1", count=10, length_cm=340.0, block_id=1, block_xy=(1.0, 2.0)),
+        _item(pos="1", count=5, length_cm=220.0, block_id=2, block_xy=(3.0, 4.0)),
     ]
     rows = summarize_pos_items(items)
     assert len(rows) == 2
@@ -60,6 +66,9 @@ def test_disagreeing_bars_in_one_pos_are_not_merged():
     assert sorted(row.length_cm for row in rows) == [220.0, 340.0]
     assert all("disagree" in row.conflict for row in rows)
     assert all(row.count in (5, 10) for row in rows)
+    # both conflicting annotations are kept so they can be circled in the drawing
+    assert all(len(row.conflict_members) == 2 for row in rows)
+    assert {m.block_id for row in rows for m in row.conflict_members} == {1, 2}
 
 
 def test_items_without_pos_fall_back_to_specification_grouping():
@@ -96,6 +105,51 @@ def test_table_values_show_bar_and_length():
     ]
 
 
+def _image_rows():
+    """The sample listofer table: Pos, Spec., Shape, Len., No., T12, T20."""
+    return summarize_pos_items([
+        PosItem(pos="1", count=1380, diameter=12, length_cm=70.0, shape="TU50,10"),
+        PosItem(pos="2", count=434, diameter=12, length_cm=220.0, shape="TO50,50"),
+        PosItem(pos="3", count=24, diameter=20, length_cm=280.0, shape="TL30"),
+        PosItem(pos="4", count=48, diameter=20, length_cm=400.0, shape="TI"),
+        PosItem(pos="5", count=48, diameter=20, length_cm=600.0, shape="TI"),
+        PosItem(pos="6", count=24, diameter=20, length_cm=335.0, shape="TL30"),
+    ])
+
+
+def test_listofer_format_headers_and_row_values():
+    rows = _image_rows()
+    assert pos_summary_headers([12, 20]) == [
+        "Pos", "Spec.", "Description", "Shape", "Len.", "No.", "Bend",
+        "T12", "T20",
+    ]
+    values = pos_summary_row_values(rows, [12, 20])
+    assert values[0] == [
+        "1", "T12", "1380T12 L=70", "TU50,10", "0.70", "1380", "50/10",
+        "966.00", "",
+    ]
+    assert values[1][4] == "2.20"
+    assert values[1][7:] == ["954.80", ""]
+    assert values[2][1] == "T20"
+    assert values[2][2] == "24T20 L=280"
+    assert values[3][6] == "0"       # TI has no bend
+    assert values[3][8] == "192.00"
+
+
+def test_listofer_format_totals_match_the_sample_table():
+    totals = pos_summary_totals(_image_rows())
+    assert totals.diameters == [12, 20]
+    assert totals.length_m[12] == pytest.approx(1920.8)
+    assert totals.length_m[20] == pytest.approx(627.6)
+    weight12 = 1920.8 * unit_weight_kg_per_m(12)
+    weight20 = 627.6 * unit_weight_kg_per_m(20)
+    assert totals.weight_kg[12] == pytest.approx(weight12, abs=0.01)
+    assert totals.weight_kg[20] == pytest.approx(weight20, abs=0.01)
+    assert totals.grand_weight_kg == pytest.approx(weight12 + weight20, abs=0.02)
+    assert totals.percent[12] == pytest.approx(52.4, abs=0.1)
+    assert totals.percent[20] == pytest.approx(47.6, abs=0.1)
+
+
 def test_u_rows_convert_and_skip_rows_without_a_block():
     rows = [
         UBarRow(pos="2", count=24, stated_count=24, diameter=20,
@@ -127,13 +181,14 @@ def test_stirrup_rows_convert_with_legs_in_the_shape_text():
 
 def test_rebar_data_convert_to_pos_items():
     rd = SimpleNamespace(pos="2", count=16, diameter=20, length=400.0,
-                         des1="16T20@20", des3="TL40", block_id=31)
+                         des1="16T20@20", des3="TL40", block_id=31,
+                         block_xy=(1.5, 2.5))
     items = pos_items_from_rebar_data([rd])
     assert len(items) == 1
     item = items[0]
     assert (item.pos, item.count, item.diameter, item.spacing_cm,
-            item.length_cm, item.shape, item.block_id) == (
-        "2", 16, 20, 20.0, 400.0, "TL40", 31)
+            item.length_cm, item.shape, item.block_id, item.block_xy) == (
+        "2", 16, 20, 20.0, 400.0, "TL40", 31, (1.5, 2.5))
 
 
 def test_rebar_data_uses_repeated_designation_when_count_is_missing():

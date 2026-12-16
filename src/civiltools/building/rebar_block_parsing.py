@@ -49,6 +49,16 @@ def fmt_num(v: float) -> str:
     return str(int(round(v))) if abs(v - round(v)) < 1e-9 else f"{v:g}"
 
 
+#: Steel density used for the unit weight of a bar (kg/m³).
+STEEL_DENSITY = 7850.0
+
+
+def unit_weight_kg_per_m(diameter_mm: float) -> float:
+    """Unit weight of a rebar (kg/m): ρ × π/4 × d² (rounded to 3 decimals)."""
+    d_m = float(diameter_mm) / 1000.0
+    return round(STEEL_DENSITY * math.pi / 4.0 * d_m ** 2, 3)
+
+
 @dataclass(frozen=True)
 class BarDesignation:
     """``DES1`` read as count / diameter / spacing / repeat.

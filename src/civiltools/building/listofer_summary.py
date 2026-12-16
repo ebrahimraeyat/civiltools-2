@@ -17,12 +17,22 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from civiltools.building.listofer_checks import fmt, parse_bar_designation
+from civiltools.building.rebar_block_parsing import (
+    parse_shape,
+    shape_bends,
+    unit_weight_kg_per_m,
+)
 
-#: Header row of the POS summary table drawn in AutoCAD.
+#: Header row of the legacy compact POS table (kept for compatibility).
 POS_TABLE_HEADERS = ["POS", "Shape", "Bar", "L (cm)", "Cnt"]
+#: Fixed headers of the POS table drawn in the listofer format; one
+#: total-length column per used diameter follows them.
+POS_SUMMARY_HEADERS = [
+    "Pos", "Spec.", "Description", "Shape", "Len.", "No.", "Bend",
+]
 
 
 @dataclass
@@ -51,6 +61,7 @@ class PosSummaryRow:
     shape: str = ""
     merged: int = 1                 # annotations added together in this row
     conflict: str = ""              # non-empty when the POS members disagreed
+    conflict_members: list[PosItem] = field(default_factory=list)
 
 
 def _spec_key(item: PosItem) -> tuple:
@@ -87,7 +98,8 @@ def _sum_or_none(members: list[PosItem]) -> int | None:
 
 
 def summary_row(pos: str, members: list[PosItem],
-                conflict: str = "") -> PosSummaryRow:
+                conflict: str = "",
+                conflict_members: list[PosItem] | None = None) -> PosSummaryRow:
     """Build one :class:`PosSummaryRow` from the members that share a spec."""
     first = members[0]
     return PosSummaryRow(
@@ -99,6 +111,7 @@ def summary_row(pos: str, members: list[PosItem],
         shape=first.shape,
         merged=len(members),
         conflict=conflict,
+        conflict_members=list(conflict_members or []),
     )
 
 
@@ -137,7 +150,8 @@ def summarize_pos_items(items: Iterable[PosItem]) -> list[PosSummaryRow]:
         detail = ", ".join(sorted({_description(m) for m in members}))
         conflict = f"POS {pos}: bars disagree ({detail}); counts were not merged"
         for spec_members in specs.values():
-            rows.append(summary_row(pos, spec_members, conflict))
+            rows.append(summary_row(
+                pos, spec_members, conflict, conflict_members=members))
 
     spec_groups: dict[tuple, list[PosItem]] = {}
     for member in without_pos:
@@ -171,6 +185,131 @@ def pos_table_values(rows: list[PosSummaryRow]) -> list[list[str]]:
             str(row.count) if row.count is not None else "?",
         ])
     return values
+
+
+@dataclass
+class PosSummaryTotals:
+    """Per-diameter totals of the POS summary table (lengths in m, weights kg)."""
+
+    diameters: list[int]
+    length_m: dict[int, float]
+    weight_kg: dict[int, float]
+    percent: dict[int, float]
+    grand_weight_kg: float
+
+
+def spec_text(row: PosSummaryRow) -> str:
+    """Spec cell: ``T12`` or ``T12@12`` (diameter and spacing when present)."""
+    if row.diameter is None:
+        return "-"
+    spec = f"T{row.diameter}"
+    if row.spacing_cm:
+        spec += f"@{fmt(row.spacing_cm)}"
+    return spec
+
+
+def description_text(row: PosSummaryRow) -> str:
+    """Description cell: ``4T20 L=400`` or ``T12@12 L=300``."""
+    if row.diameter is None:
+        return ""
+    if row.spacing_cm:
+        head = f"T{row.diameter}@{fmt(row.spacing_cm)}"
+    elif row.count is not None:
+        head = f"{row.count}T{row.diameter}"
+    else:
+        head = f"T{row.diameter}"
+    if row.length_cm is not None:
+        return f"{head} L={fmt(row.length_cm)}"
+    return head
+
+
+def bend_text(row: PosSummaryRow) -> str:
+    """Bend cell: the leg lengths of the shape separated by ``/`` (``0`` if straight)."""
+    code, params = parse_shape(row.shape)
+    bends = shape_bends(code, params)
+    if not bends:
+        return "0"
+    return "/".join(dict.fromkeys(f"{b:g}" for b in bends))
+
+
+def pos_summary_headers(diameters: Iterable[int]) -> list[str]:
+    """Header row: fixed columns + one column per used diameter."""
+    return [*POS_SUMMARY_HEADERS, *(f"T{int(d)}" for d in diameters)]
+
+
+def pos_summary_row_values(
+    rows: list[PosSummaryRow],
+    diameters: list[int],
+) -> list[list[str]]:
+    """Cell texts of the POS table body (shape cell may be drawn graphically).
+
+    ``Len.`` is the cutting length in metres (``0.70`` for 70 cm) and the
+    per-diameter cells hold the total length in metres of that row
+    (``count * length``), matching the listofer table format.
+    """
+    values: list[list[str]] = []
+    for row in rows:
+        if row.length_cm is not None:
+            length = f"{float(row.length_cm) / 100.0:.2f}"
+        else:
+            length = "?"
+        count = str(row.count) if row.count is not None else "?"
+        dia_cells: list[str] = []
+        for dia in diameters:
+            if (
+                row.diameter == dia
+                and row.count is not None
+                and row.length_cm is not None
+            ):
+                dia_cells.append(f"{row.count * float(row.length_cm) / 100.0:.2f}")
+            else:
+                dia_cells.append("")
+        values.append([
+            row.pos or "-",
+            spec_text(row),
+            description_text(row),
+            row.shape or "-",
+            length,
+            count,
+            bend_text(row),
+            *dia_cells,
+        ])
+    return values
+
+
+def pos_summary_totals(rows: list[PosSummaryRow]) -> PosSummaryTotals:
+    """Total length (m), weight (kg) and percentage per diameter."""
+    diameters = sorted({
+        int(row.diameter) for row in rows if row.diameter is not None
+    })
+    length_m = {dia: 0.0 for dia in diameters}
+    for row in rows:
+        if (
+            row.diameter is None
+            or row.count is None
+            or row.length_cm is None
+        ):
+            continue
+        dia = int(row.diameter)
+        length_m[dia] = length_m.get(dia, 0.0) + (
+            float(row.count) * float(row.length_cm) / 100.0
+        )
+    weight_kg = {
+        dia: round(length_m[dia] * unit_weight_kg_per_m(dia), 2)
+        for dia in diameters
+    }
+    grand = round(sum(weight_kg.values()), 2)
+    percent = {
+        dia: (weight_kg[dia] / grand * 100.0 if grand else 0.0)
+        for dia in diameters
+    }
+    return PosSummaryTotals(
+        diameters=diameters,
+        length_m=length_m,
+        weight_kg=weight_kg,
+        percent=percent,
+        grand_weight_kg=grand,
+    )
 
 
 # ------------------------------------------------------- source converters
@@ -245,5 +384,6 @@ def pos_items_from_rebar_data(rows: Iterable) -> list[PosItem]:
             length_cm=getattr(rd, "length", None),
             shape=shape,
             block_id=getattr(rd, "block_id", None),
+            block_xy=getattr(rd, "block_xy", None),
         ))
     return items

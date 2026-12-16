@@ -48,6 +48,7 @@ import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 # ── Fix pywin32 DLL loading ────────────────────────────────────────
@@ -87,9 +88,13 @@ from civiltools.building.listofer_style import (  # noqa: E402
 from civiltools.building.rebar_block_parsing import (  # noqa: E402
     parse_bar_designation,
     parse_length,
+    parse_shape,
     shape_attr_values as _shape_attr_values_of,
+    shape_bends,
     shape_block_name,
     shape_code_of,
+    shape_type_from_code,
+    unit_weight_kg_per_m,
 )
 from civiltools.building.rebar_from_dwg import (  # noqa: E402
     calculate_hook_parameters,
@@ -104,6 +109,9 @@ STEEL_DENSITY = 7850.0          # kg/m³
 STANDARD_BAR_LENGTH_M = 12.0    # standard rebar stock length
 DEFAULT_BLOCK_NAME = "buble"    # block reference name to look for
 DEFAULT_SHAPE_LAYER = "ListoferRebarShapes"
+#: Layer and ACI colour for the POS conflict warning circles/panel.
+POS_WARNING_LAYER = "ListoferWarnings"
+POS_WARNING_COLOR = 2
 # Fixed columns: Row, POS, Description, Shape (shared widths) + Cnt,
 # Len, Bend (longitudinal-specific) + UnitW (shared width)
 DEFAULT_LONGITUDINAL_TABLE_COL_WIDTHS = [
@@ -153,9 +161,7 @@ def _dist(p1: tuple, p2: tuple) -> float:
 
 def _unit_weight(diameter_mm: float) -> float:
     """Return the unit weight of a rebar (kg/m): ρ × π/4 × d²."""
-    d_m = diameter_mm / 1000.0
-    area = math.pi / 4.0 * d_m ** 2
-    return round(STEEL_DENSITY * area, 3)
+    return unit_weight_kg_per_m(diameter_mm)
 
 
 def _bend_length_cm(diameter_mm: float, hook_type: str = '90') -> tuple[float, list[str]]:
@@ -1268,6 +1274,26 @@ class LongitudinalRebarFromDwg:
         except Exception:
             pass
 
+    def _add_text_left(
+        self,
+        text: str,
+        x: float,
+        y: float,
+        text_h: float,
+        color: int | None = None,
+        layer: str | None = None,
+    ) -> None:
+        """Add left-aligned text (used for the warning panel)."""
+        if not text:
+            return
+        try:
+            txt = self.doc.ModelSpace.AddText(text, _spoint3(x, y, 0.0), text_h)
+            txt.Layer = layer or self.layer
+            if color is not None:
+                txt.Color = color
+        except Exception:
+            pass
+
     def _draw_shape_in_cell(
         self,
         rd: LongitudinalRebarData,
@@ -1629,25 +1655,128 @@ class LongitudinalRebarFromDwg:
         except Exception:
             return None
 
+    @staticmethod
+    def _pos_shape_row(row: _listofer_summary.PosSummaryRow) -> Any:
+        """Minimal row object used to draw one POS shape block in the table."""
+        code, params = parse_shape(row.shape)
+        bends = shape_bends(code, params)
+        return SimpleNamespace(
+            shape_code=code,
+            shape_type=shape_type_from_code(code),
+            shape_params=bends,
+            bend_length=bends[0] if bends else 0.0,
+            length=row.length_cm if row.length_cm is not None else 0.0,
+            shape_raw=row.shape,
+            warnings=[],
+        )
+
+    def draw_pos_conflict_warnings(
+        self,
+        rows: list[_listofer_summary.PosSummaryRow],
+        panel_xy: tuple[float, float] | None = None,
+        layer: str = POS_WARNING_LAYER,
+        verbose: bool = True,
+    ) -> int:
+        """Mark every conflicting POS annotation with a yellow circle.
+
+        Within one POS the diameter and the length (and the rest of the
+        specification) must be the same.  When they disagree the table keeps
+        the rows apart and this draws a numbered yellow circle at each
+        offending block plus a panel listing the conflicts, on the same
+        ``ListoferWarnings`` layer the other warnings use.
+        """
+        blocks: dict[tuple, tuple[float, float, str, str]] = {}
+        messages: list[str] = []
+        for row in rows:
+            if not row.conflict:
+                continue
+            if row.conflict not in messages:
+                messages.append(row.conflict)
+            for item in row.conflict_members:
+                xy = item.block_xy
+                if xy is None:
+                    continue
+                bx, by = float(xy[0]), float(xy[1])
+                key = (
+                    item.block_id if item.block_id is not None else (round(bx, 3), round(by, 3)),
+                    round(bx, 3),
+                    round(by, 3),
+                )
+                blocks.setdefault(key, (bx, by, row.pos or "-", row.conflict))
+        if not blocks and not messages:
+            return 0
+
+        try:
+            layers = self.doc.Layers
+            if layer not in {layers.Item(i).Name for i in range(layers.Count)}:
+                layers.Add(layer)
+        except Exception:
+            pass
+
+        drawing_scale = float(getattr(self, "drawing_scale", 100.0) or 100.0)
+        radius = max(0.012 * drawing_scale, 1e-6)
+        text_h = radius * 0.9
+
+        drawn = 0
+        for number, (_bx, by, _pos, _msg) in enumerate(blocks.values(), 1):
+            try:
+                circle = self.doc.ModelSpace.AddCircle(_spoint3(_bx, by, 0.0), radius)
+                circle.Layer = layer
+                circle.Color = POS_WARNING_COLOR
+                drawn += 1
+                self._add_text_left(
+                    str(number), _bx + radius * 1.1, by + radius * 1.1,
+                    text_h, POS_WARNING_COLOR, layer)
+            except Exception:
+                pass
+
+        if panel_xy is None:
+            panel_x = max((bx for bx, _y, _p, _m in blocks.values()), default=0.0) \
+                + 50.0 * drawing_scale
+            panel_y = max((by for _x, by, _p, _m in blocks.values()), default=0.0)
+        else:
+            panel_x, panel_y = float(panel_xy[0]), float(panel_xy[1])
+        self._add_text_left(
+            f"POS CONFLICTS ({len(blocks)} block(s), {len(messages)} POS)",
+            panel_x, panel_y - text_h, text_h * 1.4, POS_WARNING_COLOR, layer)
+        panel_y -= text_h * 2.5
+        for number, (_bx, by, pos, message) in enumerate(blocks.values(), 1):
+            self._add_text_left(
+                f"[{number}] POS {pos} at X={_bx:.1f},Y={by:.1f}: {message}",
+                panel_x, panel_y, text_h, POS_WARNING_COLOR, layer)
+            panel_y -= text_h * 1.8
+
+        if verbose:
+            print(f"[listofer] Drew {drawn} POS conflict warning circle(s)")
+        return drawn
+
     def draw_pos_summary(
         self,
         rows: list[_listofer_summary.PosSummaryRow],
         insert_point: tuple[float, float],
         scale: float = 1.0,
-        title: str = "LISTOFER - POS SUMMARY",
+        title: str = "",
     ) -> int:
         """Draw the POS summary table in AutoCAD at *insert_point*.
 
         One row per POS with its counts added up (see
-        :func:`civiltools.building.listofer_summary.summarize_pos_items`).
-        Columns: POS, Shape, Bar, L (cm), Cnt.  Returns the number of data rows
-        drawn.
+        :func:`civiltools.building.listofer_summary.summarize_pos_items`), in
+        the same layout as the listofer table: ``Pos, Spec., Description,
+        Shape, Len., No., Bend`` plus one total-length column per diameter,
+        followed by TOTAL LENGTH, TOTAL WEIGHT, PERCENTAGE and GRAND TOTAL
+        rows.  ``Len.`` and the per-diameter cells are in metres.  Conflicting
+        POS rows are drawn in red and their blocks are circled as warnings on
+        the drawing.
         """
         if not rows:
             print("No rebar annotation to summarise for the POS table.")
             return 0
 
         self._ensure_layer()
+        try:
+            self._ensure_template_blocks()
+        except Exception:
+            pass
         cell_h = DEFAULT_LONGITUDINAL_TABLE_CELL_H * scale
         text_h = resolve_text_height(
             scale,
@@ -1656,20 +1785,26 @@ class LongitudinalRebarFromDwg:
             cell_height=DEFAULT_LONGITUDINAL_TABLE_CELL_H,
             min_text_height=DEFAULT_LONGITUDINAL_TABLE_MIN_TEXT_H,
         )
+        totals = _listofer_summary.pos_summary_totals(rows)
+        dias = totals.diameters
+        headers = _listofer_summary.pos_summary_headers(dias)
+        fixed_count = len(_listofer_summary.POS_SUMMARY_HEADERS)
         base_widths = [
-            POS_COL_WIDTH, SHAPE_COL_WIDTH, DESCRIPTION_COL_WIDTH, 14.0,
-            COUNT_COL_WIDTH,
-        ]
+            POS_COL_WIDTH, 14.0, DESCRIPTION_COL_WIDTH, SHAPE_COL_WIDTH,
+            14.0, COUNT_COL_WIDTH, 14.0,
+        ] + [DEFAULT_LONGITUDINAL_TABLE_DIA_COL_WIDTH] * len(dias)
         col_widths = [width * scale for width in base_widths]
         x0, y_top = float(insert_point[0]), float(insert_point[1])
         total_width = sum(col_widths)
+        y = y_top
 
-        self._add_text_center(
-            title, x0 + total_width * 0.5, y_top - cell_h * 0.5, text_h)
-        y = y_top - cell_h
+        if title:
+            self._add_text_center(
+                title, x0 + total_width * 0.5, y - cell_h * 0.5, text_h)
+            y -= cell_h
 
         x = x0
-        for width, header in zip(col_widths, _listofer_summary.POS_TABLE_HEADERS):
+        for width, header in zip(col_widths, headers):
             self._draw_cell(x, y, width, cell_h)
             self._add_text_center(
                 header, x + width * 0.5, y - cell_h * 0.5, text_h,
@@ -1678,23 +1813,99 @@ class LongitudinalRebarFromDwg:
             x += width
         y -= cell_h
 
-        conflicts: list[str] = []
-        values = _listofer_summary.pos_table_values(rows)
+        values = _listofer_summary.pos_summary_row_values(rows, dias)
         for row, cells in zip(rows, values):
-            if row.conflict and row.conflict not in conflicts:
-                conflicts.append(row.conflict)
+            color = 1 if row.conflict else None
+            shape_rd = self._pos_shape_row(row) if row.shape else None
             x = x0
-            for width, cell in zip(col_widths, cells):
+            for col_idx, (width, cell) in enumerate(zip(col_widths, cells)):
+                self._draw_cell(x, y, width, cell_h)
+                if col_idx == 3 and shape_rd is not None:
+                    try:
+                        has_block = self._resolve_block_name(
+                            self._shape_block_name(shape_rd)) is not None
+                    except Exception:
+                        has_block = False
+                    if has_block:
+                        self._draw_shape_in_cell(
+                            shape_rd, x, y, width, cell_h, text_h, scale)
+                    else:
+                        self._add_text_center(
+                            cell, x + width * 0.5, y - cell_h * 0.5, text_h,
+                            color=color)
+                else:
+                    self._add_text_center(
+                        cell, x + width * 0.5, y - cell_h * 0.5, text_h,
+                        color=color)
+                x += width
+            y -= cell_h
+
+        label_width = sum(col_widths[:fixed_count])
+        dia_widths = col_widths[fixed_count:]
+        if dias:
+            x = x0
+            for width in col_widths[:fixed_count]:
+                self._draw_cell(x, y, width, cell_h)
+                x += width
+            for width, dia in zip(dia_widths, dias):
                 self._draw_cell(x, y, width, cell_h)
                 self._add_text_center(
-                    cell, x + width * 0.5, y - cell_h * 0.5, text_h,
-                    color=1 if row.conflict else None,
+                    f"T{dia}", x + width * 0.5, y - cell_h * 0.5, text_h,
+                    color=SUMMARY_FILL_COLOR,
                 )
                 x += width
             y -= cell_h
 
-        for message in conflicts:
-            print(f"[listofer] {message}")
+            def summary_row(label: str, dia_values: list[str]) -> None:
+                nonlocal y
+                self._draw_cell(x0, y, label_width, cell_h)
+                self._add_text_center(
+                    label, x0 + label_width * 0.5, y - cell_h * 0.5, text_h,
+                    color=SUMMARY_FILL_COLOR,
+                )
+                x_cell = x0 + label_width
+                for width, value in zip(dia_widths, dia_values):
+                    self._draw_cell(x_cell, y, width, cell_h)
+                    self._add_text_center(
+                        value, x_cell + width * 0.5, y - cell_h * 0.5,
+                        text_h, color=SUMMARY_FILL_COLOR,
+                    )
+                    x_cell += width
+                y -= cell_h
+
+            summary_row(
+                "TOTAL LENGTH (m)",
+                [f"{totals.length_m.get(d, 0.0):.0f}" for d in dias],
+            )
+            summary_row(
+                "TOTAL WEIGHT (Kg)",
+                [f"{totals.weight_kg.get(d, 0.0):.0f}" for d in dias],
+            )
+            summary_row(
+                "PERCENTAGE (%)",
+                [f"{totals.percent.get(d, 0.0):.0f}%" for d in dias],
+            )
+            self._draw_cell(x0, y, label_width, cell_h)
+            self._add_text_center(
+                "GRAND TOTAL (Kg)", x0 + label_width * 0.5,
+                y - cell_h * 0.5, text_h, color=SUMMARY_FILL_COLOR,
+            )
+            dia_total_width = sum(dia_widths)
+            self._draw_cell(x0 + label_width, y, dia_total_width, cell_h)
+            self._add_text_center(
+                f"{totals.grand_weight_kg:.0f} Kg.",
+                x0 + label_width + dia_total_width * 0.5,
+                y - cell_h * 0.5, text_h, color=SUMMARY_FILL_COLOR,
+            )
+            y -= cell_h
+
+        conflicts = [row for row in rows if row.conflict]
+        if conflicts:
+            self.draw_pos_conflict_warnings(
+                rows, panel_xy=(x0 + total_width + 2.0 * cell_h, y_top),
+                verbose=False)
+            for message in dict.fromkeys(row.conflict for row in conflicts):
+                print(f"[listofer] {message}")
         print(f"Drew POS summary table with {len(rows)} row(s) at "
               f"X={x0:.1f}, Y={y_top:.1f}.")
         return len(rows)
