@@ -58,6 +58,7 @@ from civiltools.commands import (  # noqa: E402, F401
     tools_commands,
     backups,
     extract_rebars,
+    fast_listofer,
     optimization,
     slab_rebar_plan,
     zip_files,
