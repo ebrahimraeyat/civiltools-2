@@ -411,17 +411,27 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         return dir_path / f"{self.document_stem()}.dxf"
 
     def _layout_scale(self, scale: float | None = None) -> float:
-        """Cell/geometry scale for the drawn or exported tables."""
+        """Table scale derived from the chosen text height.
+
+        The text height is the actual height of the table text in drawing
+        units; the row height and every column width scale with it, so the
+        table always keeps the same proportions as in the VBA listofer.
+        """
         if scale is not None:
             return float(scale)
-        if self.text_height:
-            return max(float(self.text_height) / _base.DEFAULT_LONGITUDINAL_TABLE_TEXT_H, 0.01)
-        return 1.0
+        height = self.text_height if self.text_height else (
+            _base.DEFAULT_LONGITUDINAL_TABLE_TEXT_H
+        )
+        reference = (
+            _base.DEFAULT_LONGITUDINAL_TABLE_CELL_H
+            * _base.DEFAULT_LONGITUDINAL_TABLE_TEXT_FACTOR
+        )
+        return max(float(height) / reference, 0.0001)
 
     def _table_text_height(self, scale: float) -> float:
         return _base.resolve_text_height(
             scale,
-            text_height=self.text_height,
+            text_height=None,
             text_height_factor=_base.DEFAULT_LONGITUDINAL_TABLE_TEXT_FACTOR,
             cell_height=_base.DEFAULT_LONGITUDINAL_TABLE_CELL_H,
             min_text_height=_base.DEFAULT_LONGITUDINAL_TABLE_MIN_TEXT_H,
@@ -540,7 +550,7 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         self,
         path: str | Path | None = None,
         *,
-        scale: float = 1.0,
+        scale: float | None = None,
         summary: bool = True,
         pos_summary: bool = True,
     ) -> Path:
@@ -574,6 +584,7 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         if target.suffix.lower() != ".dxf":
             target = target.with_suffix(".dxf")
         target.parent.mkdir(parents=True, exist_ok=True)
+        scale = self._layout_scale(scale)
 
         if self.template_path and self.template_path.exists():
             shutil.copy2(self.template_path, target)
@@ -716,3 +727,199 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
             )
             y -= cell_h
         return y
+
+    # -------------------------------------------------------- AutoCAD draw
+    def _draw_cell(self, x: float, y_top: float, width: float, height: float) -> None:
+        """Collect a table cell while drawing; flush the merged grid later."""
+        if getattr(self, "_collecting", False):
+            self._pending_cells.append(
+                (float(x), float(y_top), float(width), float(height))
+            )
+            return
+        super()._draw_cell(x, y_top, width, height)
+
+    def _add_text_center(
+        self,
+        text: str,
+        x: float,
+        y: float,
+        text_h: float,
+        color: int | None = None,
+    ) -> None:
+        """Collect centered table text while drawing; emit it in one pass."""
+        if getattr(self, "_collecting", False):
+            if text:
+                self._pending_texts.append(
+                    (str(text), float(x), float(y), float(text_h), color)
+                )
+            return
+        super()._add_text_center(text, x, y, text_h, color=color)
+
+    def _draw_longitudinal_summary(
+        self,
+        dias,
+        x0,
+        y,
+        col_widths,
+        cell_h,
+        text_h,
+        fixed_col_count,
+        rebars=None,
+    ) -> float:
+        if not getattr(self, "_show_table_summary", True):
+            return y
+        return super()._draw_longitudinal_summary(
+            dias, x0, y, col_widths, cell_h, text_h, fixed_col_count,
+            rebars=rebars,
+        )
+
+    @staticmethod
+    def _merge_segments(
+        segments: list[tuple[float, float, float]],
+    ) -> list[tuple[float, float, float]]:
+        """Merge touching collinear ``(coord, start, end)`` segments."""
+        groups: dict[float, list[tuple[float, float]]] = {}
+        for coord, start, end in segments:
+            if end < start:
+                start, end = end, start
+            key = round(float(coord), 6)
+            groups.setdefault(key, []).append((float(start), float(end)))
+        merged: list[tuple[float, float, float]] = []
+        for coord in sorted(groups):
+            spans = sorted(groups[coord])
+            cur_a, cur_b = spans[0]
+            for a, b in spans[1:]:
+                if a <= cur_b + 1e-6:
+                    if b > cur_b:
+                        cur_b = b
+                else:
+                    merged.append((coord, cur_a, cur_b))
+                    cur_a, cur_b = a, b
+            merged.append((coord, cur_a, cur_b))
+        return merged
+
+    def _emit_line(self, p1: tuple[float, float], p2: tuple[float, float]) -> None:
+        try:
+            line = self.doc.ModelSpace.AddLine(
+                _base._spoint3(p1[0], p1[1], 0.0),
+                _base._spoint3(p2[0], p2[1], 0.0),
+            )
+            line.Layer = self.layer
+        except Exception:
+            self._add_line((p1[0], p1[1], 0.0), (p2[0], p2[1], 0.0))
+
+    def _emit_text(
+        self,
+        text: str,
+        x: float,
+        y: float,
+        text_h: float,
+        color: int | None = None,
+    ) -> None:
+        if not text:
+            return
+        try:
+            txt = self.doc.ModelSpace.AddText(
+                str(text), _base._spoint3(x, y, 0.0), float(text_h)
+            )
+            txt.Alignment = 4  # acAlignmentMiddleCenter
+            txt.TextAlignmentPoint = _base._spoint3(x, y, 0.0)
+            txt.Layer = self.layer
+            if color is not None:
+                txt.Color = color
+        except Exception:
+            pass
+
+    def _flush_pending(self) -> None:
+        """Emit the collected grid as merged lines and all texts in one pass."""
+        cells = list(self._pending_cells)
+        texts = list(self._pending_texts)
+        self._pending_cells = []
+        self._pending_texts = []
+        horizontal: list[tuple[float, float, float]] = []
+        vertical: list[tuple[float, float, float]] = []
+        for x, y_top, width, height in cells:
+            if width <= 0.0 or height <= 0.0:
+                continue
+            bottom = y_top - height
+            horizontal.append((y_top, x, x + width))
+            horizontal.append((bottom, x, x + width))
+            vertical.append((x, bottom, y_top))
+            vertical.append((x + width, bottom, y_top))
+        for y, x0, x1 in self._merge_segments(horizontal):
+            if x1 - x0 > 1e-9:
+                self._emit_line((x0, y), (x1, y))
+        for x, y0, y1 in self._merge_segments(vertical):
+            if y1 - y0 > 1e-9:
+                self._emit_line((x, y0), (x, y1))
+        for text, x, y, text_h, color in texts:
+            self._emit_text(text, x, y, text_h, color)
+
+    def draw_tables(
+        self,
+        insert_point: tuple[float, float],
+        *,
+        scale: float | None = None,
+        summary: bool = True,
+        draw_full: bool = True,
+        draw_pos: bool = True,
+    ) -> dict[str, int]:
+        """Draw the full listofer and the POS summary table in AutoCAD.
+
+        The cell grid is assembled in memory and flattened into merged grid
+        lines, then all texts are emitted together: a table with hundreds of
+        rows costs a few hundred COM calls instead of one per cell.
+        *scale* is derived from ``self.text_height`` when omitted, and
+        *summary* toggles the steel schedule summary rows.
+        """
+        if not self.rebars:
+            raise ValueError("No rebar block has been parsed; call parse_entries() first.")
+        scale = self._layout_scale(scale)
+        cell_h = _base.DEFAULT_LONGITUDINAL_TABLE_CELL_H * scale
+        text_h = self._table_text_height(scale)
+        self._show_table_summary = bool(summary)
+        self._pending_cells: list[tuple[float, float, float, float]] = []
+        self._pending_texts: list[tuple[str, float, float, float, int | None]] = []
+        self._collecting = True
+        self._ensure_layer()
+        x0, y0 = float(insert_point[0]), float(insert_point[1])
+        y = y0
+        full_rows = 0
+        pos_rows = 0
+        try:
+            if draw_full:
+                rows = self.grouped_rows()
+                if rows:
+                    dias = self._used_diameters()
+                    headers, fixed = self._longitudinal_table_headers(dias)
+                    widths = [
+                        width * scale
+                        for width in _base.DEFAULT_LONGITUDINAL_TABLE_COL_WIDTHS
+                    ] + [
+                        _base.DEFAULT_LONGITUDINAL_TABLE_DIA_COL_WIDTH * scale
+                        for _ in dias
+                    ]
+                    y, full_rows = self._draw_one_longitudinal_table_acad(
+                        rows, x0, y, widths, cell_h, text_h, dias, fixed, scale,
+                        title="LISTOFER", headers=headers,
+                    )
+            if draw_pos:
+                summary_rows = self.pos_summary()
+                if summary_rows:
+                    if full_rows:
+                        y -= cell_h * _base.VIEW_TABLE_GAP_CELLS
+                    pos_rows = len(summary_rows)
+                    self.draw_pos_summary(
+                        summary_rows,
+                        (x0, y),
+                        scale=scale,
+                        title="POS SUMMARY",
+                        cell_h=cell_h,
+                        text_h=text_h,
+                        show_summary=bool(summary),
+                        mark_conflicts=False,
+                    )
+        finally:
+            self._collecting = False
+        self._flush_pending()
+        return {"full_rows": full_rows, "pos_rows": pos_rows}

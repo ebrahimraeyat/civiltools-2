@@ -31,9 +31,50 @@ class _FakeBlock:
         return self._attrs
 
 
+class _FakeLine:
+    def __init__(self, start, end) -> None:
+        self.start = start
+        self.end = end
+        self.Layer = "0"
+
+
+class _FakeText:
+    def __init__(self, text: str, point, height: float) -> None:
+        self.text = text
+        self.point = point
+        self.height = height
+        self.Alignment = 0
+        self.TextAlignmentPoint = None
+        self.Layer = "0"
+        self.Color = None
+
+
+class _FakeLayer:
+    def __init__(self, name: str) -> None:
+        self.Name = name
+
+
+class _FakeLayers:
+    def __init__(self) -> None:
+        self._layers = [_FakeLayer("ListoferRebarShapes")]
+
+    @property
+    def Count(self) -> int:  # noqa: N802 - matches AutoCAD COM API
+        return len(self._layers)
+
+    def Item(self, index: int):  # noqa: N802 - matches AutoCAD COM API
+        return self._layers[index]
+
+    def Add(self, name: str):  # noqa: N802 - matches AutoCAD COM API
+        self._layers.append(_FakeLayer(name))
+        return self._layers[-1]
+
+
 class _FakeMsp:
     def __init__(self, entities: list[object]) -> None:
         self._entities = entities
+        self.lines: list[_FakeLine] = []
+        self.texts: list[_FakeText] = []
 
     @property
     def Count(self) -> int:  # noqa: N802 - matches AutoCAD COM API
@@ -42,10 +83,21 @@ class _FakeMsp:
     def Item(self, index: int):  # noqa: N802 - matches AutoCAD COM API
         return self._entities[index]
 
+    def AddLine(self, start, end):  # noqa: N802 - matches AutoCAD COM API
+        line = _FakeLine(tuple(start.value), tuple(end.value))
+        self.lines.append(line)
+        return line
+
+    def AddText(self, text, point, height):  # noqa: N802 - matches AutoCAD COM API
+        txt = _FakeText(str(text), tuple(point.value), float(height))
+        self.texts.append(txt)
+        return txt
+
 
 class _FakeDoc:
     def __init__(self, entities: list[object]) -> None:
         self.ModelSpace = _FakeMsp(entities)
+        self.Layers = _FakeLayers()
         self.Name = "Drawing1.dwg"
         self._by_handle = {
             e.Handle: e for e in entities if hasattr(e, "Handle")
@@ -235,3 +287,46 @@ def test_export_dxf_writes_both_tables(tmp_path):
     assert "LISTOFER" in texts
     assert "POS SUMMARY" in texts
     assert "TOTAL LENGTH (m)" in texts
+
+
+def test_draw_tables_merges_grid_lines_and_scales_with_text_height(monkeypatch):
+    doc = _FakeDoc(_blocks())
+    ex = FastListoferExtractor(doc=doc, text_height=0.6)
+    ex.scan_blocks()
+    ex.parse_entries()
+    ex._template_blocks_ready = True
+    shape_calls: list[tuple] = []
+    monkeypatch.setattr(
+        FastListoferExtractor, "_draw_shape_in_cell",
+        lambda self, *args, **kwargs: shape_calls.append(args),
+    )
+
+    result = ex.draw_tables((100.0, 200.0))
+
+    assert result == {"full_rows": 2, "pos_rows": 2}
+    msp = doc.ModelSpace
+    assert msp.lines and msp.texts
+    # One merged line per row/column boundary, not one polyline per cell.
+    assert len(msp.lines) < 80
+    assert {round(t.height, 3) for t in msp.texts} == {0.6}
+    texts = [t.text for t in msp.texts]
+    assert "LISTOFER" in texts and "POS SUMMARY" in texts
+    assert "TOTAL LENGTH (m)" in texts
+    assert shape_calls                       # shape cells were requested
+    assert all(line.Layer == ex.layer for line in msp.lines)
+
+
+def test_draw_tables_without_summary_omits_schedule_rows(monkeypatch):
+    doc = _FakeDoc(_blocks())
+    ex = FastListoferExtractor(doc=doc, text_height=0.6)
+    ex.scan_blocks()
+    ex.parse_entries()
+    ex._template_blocks_ready = True
+    monkeypatch.setattr(FastListoferExtractor, "_draw_shape_in_cell", lambda *a, **k: None)
+
+    ex.draw_tables((0.0, 0.0), summary=False)
+
+    texts = [t.text for t in doc.ModelSpace.texts]
+    assert "TOTAL LENGTH (m)" not in texts
+    assert "GRAND TOTAL (Kg)" not in texts
+    assert "LISTOFER" in texts and "POS SUMMARY" in texts

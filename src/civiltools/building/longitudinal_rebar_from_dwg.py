@@ -1806,6 +1806,11 @@ class LongitudinalRebarFromDwg:
         insert_point: tuple[float, float],
         scale: float = 1.0,
         title: str = "",
+        *,
+        cell_h: float | None = None,
+        text_h: float | None = None,
+        show_summary: bool = True,
+        mark_conflicts: bool = True,
     ) -> int:
         """Draw the POS summary table in AutoCAD at *insert_point*.
 
@@ -1827,14 +1832,16 @@ class LongitudinalRebarFromDwg:
             self._ensure_template_blocks()
         except Exception:
             pass
-        cell_h = DEFAULT_LONGITUDINAL_TABLE_CELL_H * scale
-        text_h = resolve_text_height(
-            scale,
-            text_height=DEFAULT_LONGITUDINAL_TABLE_TEXT_H,
-            text_height_factor=DEFAULT_LONGITUDINAL_TABLE_TEXT_FACTOR,
-            cell_height=DEFAULT_LONGITUDINAL_TABLE_CELL_H,
-            min_text_height=DEFAULT_LONGITUDINAL_TABLE_MIN_TEXT_H,
-        )
+        if cell_h is None:
+            cell_h = DEFAULT_LONGITUDINAL_TABLE_CELL_H * scale
+        if text_h is None:
+            text_h = resolve_text_height(
+                scale,
+                text_height=DEFAULT_LONGITUDINAL_TABLE_TEXT_H,
+                text_height_factor=DEFAULT_LONGITUDINAL_TABLE_TEXT_FACTOR,
+                cell_height=DEFAULT_LONGITUDINAL_TABLE_CELL_H,
+                min_text_height=DEFAULT_LONGITUDINAL_TABLE_MIN_TEXT_H,
+            )
         totals = _listofer_summary.pos_summary_totals(rows)
         dias = totals.diameters
         headers = _listofer_summary.pos_summary_headers(dias)
@@ -1892,7 +1899,7 @@ class LongitudinalRebarFromDwg:
 
         label_width = sum(col_widths[:fixed_count])
         dia_widths = col_widths[fixed_count:]
-        if dias:
+        if dias and show_summary:
             x = x0
             for width in col_widths[:fixed_count]:
                 self._draw_cell(x, y, width, cell_h)
@@ -1950,7 +1957,7 @@ class LongitudinalRebarFromDwg:
             y -= cell_h
 
         conflicts = [row for row in rows if row.conflict]
-        if conflicts:
+        if conflicts and mark_conflicts:
             self.draw_pos_conflict_warnings(
                 rows, panel_xy=(x0 + total_width + 2.0 * cell_h, y_top),
                 verbose=False)
