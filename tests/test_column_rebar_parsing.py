@@ -87,9 +87,27 @@ def test_annotation_kind_reads_the_tie_shape_without_a_spacing():
     assert annotation_kind("3T10", "TC10") == STIRRUP
     assert annotation_kind("T8", "TO400,600") == STIRRUP
     assert annotation_kind("T8", "tc150") == STIRRUP
-    # An open / zigzag shape is a bent bar, not a tie.
-    assert annotation_kind("T22", "TGM,100,200,300") == LONGITUDINAL
-    assert annotation_kind("T20", "TS300,400") == LONGITUDINAL
+    # TS and TGM are not main-bar shapes, so they belong to the shear group.
+    assert annotation_kind("T22", "TGM,100,200,300") == STIRRUP
+    assert annotation_kind("T20", "TS300,400") == STIRRUP
+    # Only TI / TL / TU are main bars.
+    assert annotation_kind("T20", "TI") == LONGITUDINAL
+    assert annotation_kind("T20", "TL40") == LONGITUDINAL
+    assert annotation_kind("T20", "TU30") == LONGITUDINAL
+
+
+def test_annotation_kind_uses_size_and_length_for_u_shaped_bars():
+    # "2x2T12 L=1660": T12 but long, so it is a main bar, not a stirrup.
+    assert annotation_kind("2x2T12", "TU", length_cm=1660) == LONGITUDINAL
+    assert annotation_kind("2x2T12", "TI", length_cm=1660) == LONGITUDINAL
+    # A short T12 U bar is a shear bar; a long one or a T14 is main.
+    assert annotation_kind("T12", "TU", length_cm=200) == STIRRUP
+    assert annotation_kind("T12", "TU", length_cm=400) == LONGITUDINAL
+    assert annotation_kind("T14", "TU", length_cm=200) == LONGITUDINAL
+    # Without a length the old rule (TES/@/TC) stays in force.
+    assert annotation_kind("T12", "TU") == LONGITUDINAL
+    # 6T12@25(ADD): the '@' always marks a shear bar.
+    assert annotation_kind("6T12@25(ADD)", "TU", length_cm=250) == STIRRUP
 
 
 def test_spacing_of_reads_the_at_value():

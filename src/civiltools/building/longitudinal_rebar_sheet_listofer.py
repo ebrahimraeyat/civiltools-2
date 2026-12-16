@@ -353,7 +353,7 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         e: dict[str, Any],
         leader: tuple[int, float, tuple[float, float], tuple[float, float]] | None = None,
     ) -> LongitudinalRebarDataV2:
-        attrs = e["attrs"]
+        attrs = self._normalise_attrs(e.get("attrs") or {})
         ip = e["ip"]
         rd = self.data_class(block_id=e["id"])
         rd.block_name, rd.block_layer = e["name"], e["layer"]

@@ -1,13 +1,22 @@
-"""Pure-Python helpers for longitudinal-rebar blocks (no AutoCAD / COM imports).
+"""Pure-Python helpers for rebar annotation blocks (no AutoCAD / COM imports).
 
 Kept separate from the COM code so the parsing and geometry rules can be
 tested anywhere.
+
+``DES1`` designation rule
+-------------------------
+The number before the diameter symbol (``T``) is the count in the group, the
+number after it is the diameter, and an optional ``<n>x`` prefix repeats the
+group: ``2x2T12`` = two groups of two T12 = 4 bars, ``4x12T12@20`` = four
+groups of 12 T12 at 20 cm.  Parenthesized notes such as ``(T)``, ``(B)`` and
+``(ADD)`` are ignored, and the diameter symbol may be ``T``, ``%%c``, ``Ø``...
 """
 
 from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 
 # L=1200 | L=440~840 | L=2.4m | L=240cm
 RE_DES2_LEN = re.compile(
@@ -15,6 +24,18 @@ RE_DES2_LEN = re.compile(
 # Des3: code letters (optionally a leading digit, e.g. 2EC) + any numbers.
 RE_SHAPE_CODE = re.compile(r'^\s*(\d*[A-Za-z]+)(.*)$')
 RE_NUM = re.compile(r'\d+(?:\.\d+)?')
+
+# Rebar designation (DES1): optional repeat "2x" / "2×", optional count
+# "31", a diameter symbol (T, %%c, Ø, ...) and the diameter "20"; optional
+# spacing "@20".  Parenthesized notes such as "(T)", "(B)", "(ADD)" are
+# ignored because the pattern only looks for the numbers it needs.
+RE_DES1 = re.compile(
+    r'(?:(?P<repeat>\d+)\s*[xX×*]\s*)?'
+    r'(?:(?P<count>\d+)\s*)?'
+    r'(?:%%[cC]|[∅Ø⌀øφΦT])\s*(?P<diameter>\d+)',
+    re.IGNORECASE,
+)
+RE_DES1_SPACING = re.compile(r'@\s*(\d+(?:\.\d+)?)')
 
 STANDARD_SHAPES = ("TI", "TL", "TU")
 # Codes whose L1..Ln mapping is known from the template pictures and the
@@ -24,6 +45,53 @@ KNOWN_BEND_SHAPES = ("TI", "TL", "TU", "TS", "TC", "TO", "TGM")
 
 def fmt_num(v: float) -> str:
     return str(int(round(v))) if abs(v - round(v)) < 1e-9 else f"{v:g}"
+
+
+@dataclass(frozen=True)
+class BarDesignation:
+    """``DES1`` read as count / diameter / spacing / repeat.
+
+    The drawing rule is: the number before ``T`` is the number of bars in the
+    group, the number after ``T`` is the diameter, and an optional number
+    before ``x``/``×`` repeats the whole group (``2x2T12`` = two groups of two
+    T12 = 4 bars).  ``count`` stays the per-group count; use ``total_count``
+    for the quantity of the annotation.
+    """
+
+    count: int | None = None
+    diameter: int | None = None
+    spacing: float | None = None
+    repeat: int = 1
+
+    @property
+    def total_count(self) -> int | None:
+        """Bars in the whole annotation (``count * repeat``), else ``None``."""
+        if self.count is None:
+            return None
+        return int(self.count) * max(int(self.repeat or 1), 1)
+
+
+def parse_bar_designation(des1: str | None) -> BarDesignation:
+    """Parse ``31T20@20``, ``T20@20``, ``24T20``, ``2x2T12``, ``4x12T12@20``.
+
+    The ``T`` may be any of AutoCAD's diameter symbols (``T``, ``%%c``,
+    ``Ø``, ...).  A repeat prefix ``2x`` multiplies the per-group count; the
+    count is kept separately in ``count`` and ``repeat``.  Text in parentheses
+    such as ``(T)``, ``(B)`` or ``(ADD)`` is ignored.
+    """
+    text = str(des1 or "")
+    match = RE_DES1.search(text)
+    if not match:
+        return BarDesignation()
+    repeat = match.group("repeat")
+    count = match.group("count")
+    spacing_match = RE_DES1_SPACING.search(text, match.end())
+    return BarDesignation(
+        count=int(count) if count else None,
+        diameter=int(match.group("diameter")),
+        spacing=float(spacing_match.group(1)) if spacing_match else None,
+        repeat=int(repeat) if repeat else 1,
+    )
 
 
 def parse_length(text: str | None) -> tuple[float, float, float, str] | None:

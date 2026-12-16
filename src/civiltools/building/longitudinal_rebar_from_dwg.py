@@ -21,7 +21,9 @@ Block attribute specification
 Typical longitudinal/slab rebar blocks expose these tags (case-insensitive):
 
 - ``DES1`` : rebar designation text; size is read from the diameter symbol,
-  e.g. ``"2T25"``, ``"T16(B)"``, ``"T12@120(T)"`` -> diameter = 25/16/12 mm.
+  e.g. ``"2T25"``, ``"T16(B)"``, ``"T12@120(T)"``, ``"2x2T12"`` -> diameter =
+  25/16/12/12 mm (the number before ``x`` repeats the group, so ``2x2T12`` is
+  4 bars).  Attribute tags are matched case-insensitively.
 - ``DES2`` : total length, e.g. ``"L=240"`` -> length = 240 cm.
 - ``DES3`` : shape identifier ``TI`` / ``TL`` / ``TU`` (optionally + a number),
   ``TI`` = straight, ``TL`` = L-shape (one hook), ``TU`` = U-shape (two hooks).
@@ -83,6 +85,7 @@ from civiltools.building.listofer_style import (  # noqa: E402
     resolve_text_height,
 )
 from civiltools.building.rebar_block_parsing import (  # noqa: E402
+    parse_bar_designation,
     shape_attr_values as _shape_attr_values_of,
     shape_block_name,
     shape_code_of,
@@ -113,12 +116,6 @@ _DIA = r'(?:%%[cC]|[∅Ø⌀øφΦ~T])'
 # ---------------------------------------------------------------------------
 #  Regex patterns
 # ---------------------------------------------------------------------------
-
-# DES1 legacy form: count + diameter, e.g. 2T25 -> (2, 25)
-RE_DES1_COUNT_DIA = re.compile(rf'(\d+)\s*{_DIA}\s*(\d+)', re.IGNORECASE)
-
-# DES1 diameter token: T16, %%c20, ∅25, ...
-RE_DES1_DIA = re.compile(rf'{_DIA}\s*(\d+)', re.IGNORECASE)
 
 # DES2: total length, e.g. L=240 or L=240cm / L=2.4m
 RE_DES2_LEN = re.compile(r'L\s*=\s*(\d+(?:\.\d+)?)\s*(cm|m)?', re.IGNORECASE)
@@ -868,29 +865,14 @@ class LongitudinalRebarFromDwg:
 
     @staticmethod
     def _parse_des1(des1: str) -> tuple[int | None, int | None]:
-        """Parse DES1 into ``(legacy_count, diameter_mm)``.
+        """Parse DES1 into ``(written_count, diameter_mm)``.
 
-        Supports both classic forms (``2T25``) and designation-only forms
-        (``T16(B)``, ``T12@120(T)``). The caller decides how to source count.
+        Uses the shared designation parser, so it accepts classic forms
+        (``2T25``), designation-only forms (``T16(B)``, ``T12@120(T)``) and
+        repeated groups (``2x2T12`` = 4 bars, ``4x12T12@20`` = 48 bars).
         """
-        text = str(des1 or "").strip()
-        if not text:
-            return None, None
-
-        legacy_count: int | None = None
-        diameter: int | None = None
-
-        m_count = RE_DES1_COUNT_DIA.search(text)
-        if m_count:
-            legacy_count = int(m_count.group(1))
-            diameter = int(m_count.group(2))
-
-        if diameter is None:
-            m_dia = RE_DES1_DIA.search(text)
-            if m_dia:
-                diameter = int(m_dia.group(1))
-
-        return legacy_count, diameter
+        designation = parse_bar_designation(des1)
+        return designation.total_count, designation.diameter
 
     def _block_matches_filters(self, block_ref: Any) -> bool:
         """Return True when block passes configured name/layer filters."""

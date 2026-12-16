@@ -22,11 +22,30 @@ def test_parse_des1_spacing_designation() -> None:
     assert dia == 12
 
 
+def test_parse_des1_repeated_groups() -> None:
+    # The number before x repeats the group: 2x2T12 = 4 bars.
+    assert LongitudinalRebarFromDwg._parse_des1("2x2T12") == (4, 12)
+    assert LongitudinalRebarFromDwg._parse_des1("4x12T12@20") == (48, 12)
+    assert LongitudinalRebarFromDwg._parse_des1("3T20(T)") == (3, 20)
+
+
 def test_parse_int_attr_variants() -> None:
     assert _parse_int_attr("12") == 12
     assert _parse_int_attr("12.0") == 12
     assert _parse_int_attr("") is None
     assert _parse_int_attr("abc") is None
+
+
+def test_attribute_tags_are_case_insensitive() -> None:
+    block = _FakeBlock({
+        "po": "6", "Des1": "T12@12", "des2": "L=300",
+        "DES3": "TO70,70", "n": "24",
+    })
+    attrs, _ip = LongitudinalRebarFromDwg._read_attributes(block)
+    assert attrs == {
+        "PO": "6", "DES1": "T12@12", "DES2": "L=300",
+        "DES3": "TO70,70", "N": "24",
+    }
 
 
 def test_block_filter_match_name_and_layer() -> None:

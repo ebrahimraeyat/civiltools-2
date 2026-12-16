@@ -76,7 +76,7 @@ from civiltools.building.longitudinal_rebar_sheet_listofer import (
     LongitudinalRebarDataV2,
     LongitudinalRebarExtractor,
 )
-from civiltools.building.rebar_block_parsing import model_to_cm_factor
+from civiltools.building.rebar_block_parsing import model_to_cm_factor, parse_length
 
 #: Width of the extra ``Column`` cell in the combined table.
 COLUMN_COL_WIDTH = 14.0
@@ -213,18 +213,20 @@ class ColumnRebarExtractor(LongitudinalRebarExtractor):
             for block in self.block_index[name]:
                 x = float(block["ip"][0])
                 y = float(block["ip"][1])
+                attrs = self._normalise_attrs(block.get("attrs") or {})
                 column = assign_column(x, self.columns, self.column_tol)
                 if column is not None and x - column.x > COLUMN_DRIFT_LIMIT:
                     self.scan_notes.append(
-                        f"{block['attrs'].get('DES1', '?')} at X={x:.1f} is far "
+                        f"{attrs.get('DES1', '?')} at X={x:.1f} is far "
                         f"right of column {column.name} (X={column.x:.1f})")
-                des1_count, _diameter = self._parse_des1(block["attrs"].get("DES1", ""))
+                des1_count, _diameter = self._parse_des1(attrs.get("DES1", ""))
                 entries.append(
                     {
                         **block,
+                        "attrs": attrs,
                         "x": x,
                         "y": y,
-                        "pos": str(block["attrs"].get("PO", "")).strip(),
+                        "pos": str(attrs.get("PO", "")).strip(),
                         "column": column.name if column else "",
                         "column_count": column.count if column else None,
                         "des1_count": des1_count,
@@ -267,12 +269,15 @@ class ColumnRebarExtractor(LongitudinalRebarExtractor):
             arrow, tail = resolve_leader_arrow(points, curves, self.arrow_tol)
             leaders.append({"pts": points, "arrow": arrow, "tail": tail})
 
-        indices = [
-            i for i, entry in enumerate(entries)
+        indices: list[int] = []
+        for i, entry in enumerate(entries):
+            attrs = entry.get("attrs") or {}
+            length = parse_length(attrs.get("DES2"))
             if annotation_kind(
-                entry["attrs"].get("DES1"), entry["attrs"].get("DES3")
-            ) == LONGITUDINAL
-        ]
+                attrs.get("DES1"), attrs.get("DES3"),
+                length_cm=length[0] if length else None,
+            ) == LONGITUDINAL:
+                indices.append(i)
         blocks = [
             (float(entries[i]["ip"][0]), float(entries[i]["ip"][1]))
             for i in indices
@@ -293,7 +298,8 @@ class ColumnRebarExtractor(LongitudinalRebarExtractor):
         rd.column = str(e.get("column") or "")
         rd.column_count = e.get("column_count")
         rd.per_column_count = e.get("des1_count")
-        rd.kind = annotation_kind(rd.des1, rd.des3)
+        rd.kind = annotation_kind(
+            rd.des1, rd.des3, length_cm=rd.length, diameter=rd.diameter)
         rd.spacing = spacing_of(rd.des1)
 
         # DES1 states the per-column count and N the total, so a difference

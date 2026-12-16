@@ -378,7 +378,7 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
         return UBarRow(
             pos=str(block["pos"]) if block else "",
             count=block["count"] if block else None,
-            stated_count=design.count if design else None,
+            stated_count=design.total_count if design else None,
             diameter=design.diameter if design else None,
             spacing_cm=design.spacing if design else None,
             length_cm=block["length_cm"] if block else None,
@@ -388,6 +388,7 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
             block_xy=(block["x"], block["y"]) if block else None,
             shape_text=(block["des3"] if block else ""),
             block_id=(block.get("id") if block else None),
+            repeat=(design.repeat if design else 1),
         )
 
     def u_rows(self) -> list[UBarRow]:
@@ -427,7 +428,7 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
         return StirrupRow(
             pos=str(block["pos"]) if block else "",
             count=block["count"] if block else None,
-            stated_count=design.count if design else None,
+            stated_count=design.total_count if design else None,
             diameter=design.diameter if design else None,
             spacing_cm=design.spacing if design else None,
             length_cm=block["length_cm"] if block else None,
@@ -438,6 +439,7 @@ class RebarDrawingChecker(LongitudinalRebarExtractor):
             block_xy=(block["x"], block["y"]) if block else None,
             shape_text=(block["des3"] if block else ""),
             block_id=(block.get("id") if block else None),
+            repeat=(design.repeat if design else 1),
         )
 
     def to_rows(self) -> list[StirrupRow]:

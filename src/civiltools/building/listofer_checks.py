@@ -20,7 +20,9 @@ Conventions (measured on the real foundation drawing)
   ``Rotation``, which reads 0 on vertical dimensions too.
 * A row of ``n`` bars at spacing ``s`` spans ``(n - 1) * s`` centre to centre,
   so the dimension / spacing + 1 is the expected count.  A bar may also sit
-  half a spacing inside the element, hence ``COUNT_TOL_BARS``.
+  half a spacing inside the element, hence ``COUNT_TOL_BARS``.  For a repeated
+  annotation (``4x12T12@20``) the dimension is compared with one group of 12
+  while ``stated_count`` keeps the total 48 for the listofer.
 
 Only pure Python lives here; the COM scan is in
 :mod:`civiltools.building.rebar_drawing_checker`.
@@ -29,10 +31,13 @@ Only pure Python lives here; the COM scan is in
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass, field
 
-from civiltools.building.rebar_block_parsing import shape_layout
+from civiltools.building.rebar_block_parsing import (
+    BarDesignation,  # noqa: F401
+    parse_bar_designation,  # noqa: F401
+    shape_layout,
+)
 
 # Rebar-type codes, in the drawing's own Des3 notation.
 U_SHAPE = "TU"
@@ -48,13 +53,6 @@ LENGTH_TOL_REL = 0.01
 SEVERITY_ERROR = "error"
 SEVERITY_WARNING = "warning"
 
-# ``31T20@20`` -> count 31, diameter 20, spacing 20
-RE_DES1_COUNTED = re.compile(r"(\d+)\s*T\s*(\d+)\s*@\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
-# ``T20@20`` -> diameter 20, spacing 20 (the count is only in ``n``)
-RE_DES1_SPACING_ONLY = re.compile(r"T\s*(\d+)\s*@\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
-# ``24T20`` -> count 24, diameter 20 (no spacing)
-RE_DES1_COUNTED_BARE = re.compile(r"(\d+)\s*T\s*(\d+)", re.IGNORECASE)
-
 
 def fmt(value: float | None, digits: int = 2) -> str:
     """Format a number for an issue message (``430`` not ``430.000001``)."""
@@ -64,32 +62,10 @@ def fmt(value: float | None, digits: int = 2) -> str:
 
 
 # ------------------------------------------------------------------ parsing
-@dataclass(frozen=True)
-class BarDesignation:
-    """``DES1`` read as count / diameter / spacing (any of them may be absent)."""
-
-    count: int | None = None
-    diameter: int | None = None
-    spacing: float | None = None
+# ``BarDesignation`` and ``parse_bar_designation`` are shared with the block
+# parsers; they are re-exported here for the drawing checker.
 
 
-def parse_bar_designation(des1: str | None) -> BarDesignation:
-    """Read ``31T20@20``, ``T20@20`` or ``24T20`` (no spacing)."""
-    text = str(des1 or "")
-    match = RE_DES1_COUNTED.search(text)
-    if match:
-        return BarDesignation(int(match.group(1)), int(match.group(2)),
-                               float(match.group(3)))
-    match = RE_DES1_SPACING_ONLY.search(text)
-    if match:
-        return BarDesignation(None, int(match.group(1)), float(match.group(2)))
-    match = RE_DES1_COUNTED_BARE.search(text)
-    if match:
-        return BarDesignation(int(match.group(1)), int(match.group(2)), None)
-    match = re.search(r"T\s*(\d+)", text, re.IGNORECASE)
-    if match:
-        return BarDesignation(None, int(match.group(1)), None)
-    return BarDesignation()
 
 
 # -------------------------------------------------------------------- rows
@@ -97,8 +73,9 @@ def parse_bar_designation(des1: str | None) -> BarDesignation:
 class UBarRow:
     """One U-shaped bar group as read from the drawing.
 
-    ``count`` is the ``n`` attribute, ``stated_count`` the number written in
-    ``DES1`` (``31`` in ``31T20@20``).  ``drawn_cm`` is the drawn mark's path
+    ``count`` is the ``n`` attribute, ``stated_count`` the total number written
+    in ``DES1`` (``31`` in ``31T20@20``; for a repeated group ``4x12T12@20``
+    it is 48 and ``repeat`` is 4).  ``drawn_cm`` is the drawn mark's path
     length, converted with the drawing factor; ``dim_cm`` is the length of the
     dimension line that crosses that mark.
     """
@@ -115,6 +92,7 @@ class UBarRow:
     block_xy: tuple[float, float] | None = None
     shape_text: str = ""
     block_id: int | None = None
+    repeat: int = 1
 
 
 @dataclass(frozen=True)
@@ -131,8 +109,18 @@ class RebarIssue:
 
 # ------------------------------------------------------------------- checks
 def _written_count(row: UBarRow | StirrupRow) -> int | None:
-    """The count a reader sees on the drawing (``DES1``), else the block's ``n``."""
-    return row.stated_count if row.stated_count is not None else row.count
+    """Bars written per group (``DES1``), else the block's ``n``.
+
+    For a repeated annotation (``4x12T12@20``) the dimension line measures one
+    group of 12, so the per-group count is compared with the dimension;
+    ``stated_count`` still holds the total 48 for the listofer.
+    """
+    if row.stated_count is None:
+        return row.count
+    repeat = max(int(getattr(row, "repeat", 1) or 1), 1)
+    if repeat == 1:
+        return row.stated_count
+    return int(round(row.stated_count / repeat))
 
 
 def u_shape_expected_count(dim_cm: float | None, spacing_cm: float | None) -> float | None:
@@ -236,6 +224,7 @@ class StirrupRow:
     block_xy: tuple[float, float] | None = None
     shape_text: str = ""
     block_id: int | None = None
+    repeat: int = 1
 
 
 def stirrup_hook_cm(length_cm: float | None,

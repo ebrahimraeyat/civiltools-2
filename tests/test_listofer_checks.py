@@ -53,6 +53,37 @@ def test_designation_empty():
     assert (d.count, d.diameter, d.spacing) == (None, None, None)
 
 
+def test_designation_repeated_group_multiplies_the_count():
+    # 2x2T12 = two groups of two T12 = 4 bars.
+    d = parse_bar_designation("2x2T12")
+    assert (d.count, d.diameter, d.spacing, d.repeat) == (2, 12, None, 2)
+    assert d.total_count == 4
+
+
+def test_designation_repeated_group_with_spacing():
+    # 4x12T12@20 = four groups of 12 bars, T12 at 20 cm.
+    d = parse_bar_designation("4x12T12@20")
+    assert (d.count, d.diameter, d.spacing, d.repeat) == (12, 12, 20.0, 4)
+    assert d.total_count == 48
+
+
+def test_designation_ignores_parenthesized_notes():
+    assert parse_bar_designation("3T20(T)").total_count == 3
+    assert parse_bar_designation("14T32(B)") == parse_bar_designation("14T32")
+    d = parse_bar_designation("6T12@25(ADD)")
+    assert (d.count, d.diameter, d.spacing) == (6, 12, 25.0)
+    # lowercase t, unicode multiplication sign and %%c diameter symbol
+    d = parse_bar_designation("2×2t12")
+    assert (d.total_count, d.diameter) == (4, 12)
+    assert parse_bar_designation("%%c20").diameter == 20
+
+
+def test_designation_repeat_without_group_count():
+    d = parse_bar_designation("2xT12")
+    assert d.count is None and d.diameter == 12 and d.repeat == 2
+    assert d.total_count is None
+
+
 # -------------------------------------------------------------------- count
 def test_expected_count_from_dimension():
     # 601 / 20 + 1 = 31.05: the drawing's own legend says 31T20@20.
@@ -77,6 +108,14 @@ def _row(**kwargs) -> UBarRow:
 def test_a_consistent_row_has_no_issue():
     assert check_u_shape(_row(count=22, stated_count=22)) == []
     assert check_u_shape(_row(count=23, stated_count=23)) == []
+
+
+def test_repeated_group_uses_per_group_count_against_the_dimension():
+    # 4x12T12@20: 48 bars in total, one drawn group is 12 bars, so a 220 cm
+    # dimension at 20 cm spacing (220/20 + 1 = 12) is consistent.
+    row = _row(count=48, stated_count=48, repeat=4, spacing_cm=20.0,
+               dim_cm=220.0)
+    assert check_u_shape(row) == []
 
 
 def test_count_disagreeing_with_the_dimension_is_an_error():

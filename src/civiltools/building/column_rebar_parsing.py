@@ -12,7 +12,13 @@ Drawing model (measured on the real column drawing)
 * A rebar annotation is a block carrying ``PO``, ``DES1``, ``DES2``, ``DES3``
   and ``N``.
 * ``DES1`` is either a longitudinal designation (``16T20`` = 16 bars of T20
-  **per column**) or a stirrup designation (``T12@12`` = T12 at 12 cm).
+  **per column**) or a stirrup designation (``T12@12`` = T12 at 12 cm).  A
+  repeat prefix multiplies the group (``2x2T12`` = 4 bars).
+* Shear bars are the ones with a spacing (``@``) or any non-main shape:
+  closed ties (``TO`` / ``TC``), zigzag/multi-bend bars (``TS`` / ``TGM``),
+  or a short U shape (``TU``, T12 or smaller and under 3 m).  Main bars have
+  one of the three main shapes ``TI`` / ``TL`` / ``TU``; a long T12 bar such
+  as ``2x2T12 L=1660`` is therefore still a main bar.
 * ``N`` is the **total** quantity and already includes the column multiplier:
   on the real drawing C1 has 2 columns and annotates ``16T20`` with ``N=32``,
   C2 has 1 column and ``20T20`` with ``N=20``, C3 has 3 columns and ``20T20``
@@ -31,7 +37,9 @@ import re
 from dataclasses import dataclass, field
 
 from civiltools.building.rebar_block_parsing import (
+    BarDesignation,
     nearest_on_path,
+    parse_bar_designation,
     parse_shape,
     path_length,
 )
@@ -57,8 +65,15 @@ DEDUPE_TOL = 0.5
 
 LONGITUDINAL = "longitudinal"
 STIRRUP = "stirrup"
-#: Closed-tie shape codes: always a stirrup, even without an ``@`` spacing.
-STIRRUP_SHAPES = ("TC", "TO")
+#: The only shapes a main (longitudinal) bar can have.
+MAIN_SHAPES = ("TI", "TL", "TU")
+#: Non-main shape codes: always a shear bar, even without an ``@`` spacing.
+STIRRUP_SHAPES = ("TC", "TO", "TS", "TGM")
+#: U-shaped shear bars (``TU``) are recognised by size and length: main bars
+#: are usually T14 and larger, shear bars T12 and smaller and under 3 m.
+STIRRUP_U_SHAPES = ("TU",)
+STIRRUP_MAX_DIAMETER = 12
+STIRRUP_MAX_LENGTH_CM = 300.0
 
 
 # ------------------------------------------------------------------ texts
@@ -154,16 +169,37 @@ def assign_column(
 
 
 # ----------------------------------------------------------- annotations
-def annotation_kind(des1: str | None, des3: str | None = None) -> str:
-    """``STIRRUP`` for ``T12@12`` / a closed-tie shape, else ``LONGITUDINAL``.
+def annotation_kind(
+    des1: str | None,
+    des3: str | None = None,
+    length_cm: float | None = None,
+    diameter: int | None = None,
+) -> str:
+    """Classify an annotation as ``STIRRUP`` (shear) or ``LONGITUDINAL`` (main).
 
-    A tie can be written without a spacing (``3T10 TC10 L=700``), so the shape
-    code in ``DES3`` decides when ``DES1`` has no ``@``.
+    * an ``@`` spacing is always a shear designation;
+    * main bars have one of the main shapes ``TI`` / ``TL`` / ``TU``; every
+      other shape (``TS``, ``TGM``, ``TC``, ``TO``) is a shear bar;
+    * a U-shaped bar (``TU``) is shear when its diameter is T12 or smaller and
+      its length is under 3 m; a T12 bar with a long length (``2x2T12
+      L=1660``) is a main bar.
     """
     if "@" in str(des1 or ""):
         return STIRRUP
     code, _params = parse_shape(des3)
-    return STIRRUP if code in STIRRUP_SHAPES else LONGITUDINAL
+    if code not in MAIN_SHAPES:
+        return STIRRUP
+    if code in STIRRUP_U_SHAPES:
+        designation: BarDesignation = parse_bar_designation(des1)
+        dia = diameter if diameter is not None else designation.diameter
+        if (
+            dia is not None
+            and dia <= STIRRUP_MAX_DIAMETER
+            and length_cm is not None
+            and length_cm <= STIRRUP_MAX_LENGTH_CM
+        ):
+            return STIRRUP
+    return LONGITUDINAL
 
 
 def spacing_of(des1: str | None) -> str:

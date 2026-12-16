@@ -134,3 +134,10 @@ def test_rebar_data_convert_to_pos_items():
     assert (item.pos, item.count, item.diameter, item.spacing_cm,
             item.length_cm, item.shape, item.block_id) == (
         "2", 16, 20, 20.0, 400.0, "TL40", 31)
+
+
+def test_rebar_data_uses_repeated_designation_when_count_is_missing():
+    rd = SimpleNamespace(pos="62", count=None, diameter=12, length=1660.0,
+                         des1="2x2T12", des3="TI", block_id=32)
+    item = pos_items_from_rebar_data([rd])[0]
+    assert item.count == 4

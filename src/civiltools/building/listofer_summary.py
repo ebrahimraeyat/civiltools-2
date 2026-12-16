@@ -235,7 +235,11 @@ def pos_items_from_rebar_data(rows: Iterable) -> list[PosItem]:
             shape = f"T{shape_type}" if shape_type else ""
         items.append(PosItem(
             pos=str(getattr(rd, "pos", "") or "").strip(),
-            count=getattr(rd, "count", None),
+            count=(
+                getattr(rd, "count", None)
+                if getattr(rd, "count", None) is not None
+                else designation.total_count
+            ),
             diameter=getattr(rd, "diameter", None),
             spacing_cm=spacing,
             length_cm=getattr(rd, "length", None),
