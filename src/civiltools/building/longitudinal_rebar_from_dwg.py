@@ -641,7 +641,8 @@ class LongitudinalRebarFromDwg:
         """Lazy-load and return (width, height, center_x, center_y) for a block."""
         if self._shape_block_metrics is None:
             self._shape_block_metrics = self._load_shape_block_metrics()
-        return self._shape_block_metrics.get(block_name)
+        key = str(block_name or "").lower()
+        return self._shape_block_metrics.get(key)
 
     def _shape_placement_for_cell(
         self,

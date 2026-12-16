@@ -339,6 +339,37 @@ def test_export_dxf_writes_both_tables(tmp_path):
     assert "TOTAL LENGTH (m)" in texts
 
 
+def test_export_dxf_scales_shape_blocks_to_fit_their_cell(tmp_path):
+    import ezdxf
+
+    from civiltools.building import longitudinal_rebar_from_dwg as base
+
+    doc = _FakeDoc(_blocks())
+    ex = FastListoferExtractor(doc=doc, text_height=0.2)
+    ex.scan_blocks()
+    ex.parse_entries()
+    # Metrics lookup must ignore block-name case: the template block names are
+    # upper-case (TL, TO) while the cached metrics are keyed lower-case.
+    assert ex._shape_block_metrics_for("TL") == ex._shape_block_metrics_for("tl")
+    assert ex._shape_block_metrics_for("TL") is not None
+
+    target = ex.export_dxf(tmp_path / "Drawing1.dxf")
+    drawing = ezdxf.readfile(str(target))
+    inserts = list(drawing.modelspace().query("INSERT"))
+    assert inserts
+
+    scale = ex._layout_scale()
+    cell_h = base.DEFAULT_LONGITUDINAL_TABLE_CELL_H * scale
+    shape_width = base.SHAPE_COL_WIDTH * scale
+    for ins in inserts:
+        expected = ex._shape_placement_for_cell(
+            ins.dxf.name, 0.0, 0.0, shape_width, cell_h
+        )[2]
+        assert expected < 1.0
+        assert ins.dxf.xscale == pytest.approx(expected)
+        assert ins.dxf.yscale == pytest.approx(expected)
+
+
 def test_draw_tables_merges_grid_lines_and_scales_with_text_height(monkeypatch):
     doc = _FakeDoc(_blocks())
     ex = FastListoferExtractor(doc=doc, text_height=0.6)
