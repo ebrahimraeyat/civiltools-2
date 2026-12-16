@@ -611,6 +611,7 @@ def run(
     mark: bool = True,
     pos_listofer: bool = True,
     pos_scale: float = 1.0,
+    draw_in_file: bool = False,
 ) -> dict[str, Any]:
     """Check the open drawing and return every issue found.
 
@@ -618,9 +619,11 @@ def run(
     for an error, yellow for a note (same as the listofer's warning pass).
 
     With ``pos_listofer`` the user is asked in AutoCAD first thing to select
-    the rebar blocks for the listofer (Enter = all selected blocks) and to
-    pick the table insertion point; the check and the POS summary table (one
-    row per POS, counts added up) are done and drawn afterwards.
+    the rebar blocks for the listofer (Enter = all selected blocks) and, only
+    with ``draw_in_file``, to pick the table insertion point; the check and
+    the POS summary (one row per POS, counts added up) are done afterwards.
+    Drawing the POS table into the open drawing is off by default because it
+    is slow; pass ``draw_in_file=True`` to draw it at the chosen point.
     """
     checker = RebarDrawingChecker(
         doc=doc, unit=unit, drawing_scale=drawing_scale)
@@ -631,7 +634,8 @@ def run(
     pos_point: tuple[float, float] | None = None
     if pos_listofer:
         selected = checker.select_blocks_on_screen()
-        pos_point = checker.ask_insertion_point()
+        if draw_in_file:
+            pos_point = checker.ask_insertion_point()
 
     checker.wait_for_document()
     checker.scan_document()
@@ -643,13 +647,14 @@ def run(
     circles = checker.draw_issue_circles(verbose=verbose) if mark else 0
 
     pos_rows: list[listofer_summary.PosSummaryRow] = []
-    if pos_listofer and pos_point is not None:
+    if pos_listofer:
         items = checker.pos_summary_items(rows, to_rows, selected)
         if not items:
             print("No rebar annotation block was selected; the POS table was not drawn.")
         else:
             pos_rows = listofer_summary.summarize_pos_items(items)
-            checker.draw_pos_summary(pos_rows, pos_point, scale=pos_scale)
+            if draw_in_file and pos_point is not None:
+                checker.draw_pos_summary(pos_rows, pos_point, scale=pos_scale)
 
     return {
         "issues": issues,

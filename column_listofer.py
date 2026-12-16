@@ -22,9 +22,10 @@ What it does
 4. writes an Excel workbook (one sheet per column, one combined sheet, the
    column summary and the warnings) and a DXF with the same tables;
 5. asks the user in AutoCAD to select the rebar annotation blocks to include
-   (Enter uses all of them), then for an insertion point, and draws a POS
-   summary table there: one row per POS with the counts in that POS summed
-   (the ``pos_listofer=False`` argument skips this step).
+   (Enter uses all of them) and computes a POS summary table: one row per POS
+   with the counts in that POS summed (the ``pos_listofer=False`` argument
+   skips this step).  Drawing that table into the open drawing is off by
+   default because it is slow; pass ``draw_in_file=True`` to draw it.
 
 The drawing must be exploded to ModelSpace: a rebar block nested inside a
 column block is shared by every piece of the column and would be counted once

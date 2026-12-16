@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import re
 import shutil
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -870,14 +869,18 @@ def run(
     verbose: bool = True,
     pos_listofer: bool = True,
     pos_scale: float = 1.0,
+    draw_in_file: bool = False,
 ) -> dict[str, Any]:
     """Read the open drawing and write the Excel workbook and the DXF tables.
 
     With ``pos_listofer`` the user is asked in AutoCAD to select the rebar
-    blocks to include (Enter = all) and to pick the table insertion point
-    immediately, before the ModelSpace scan starts; the selection filters the
-    listofer and a summary table of the bar positions (one row per POS, counts
-    added up) is drawn at that point after the calculations finish.
+    blocks to include (Enter = all) and, only with ``draw_in_file``, to pick
+    the table insertion point immediately, before the ModelSpace scan starts;
+    the selection filters the listofer and a summary table of the bar
+    positions (one row per POS, counts added up) is returned. Drawing that
+    table into the open drawing is off by default because it is slow; pass
+    ``draw_in_file=True`` to draw it at the chosen point after the
+    calculations finish.
     """
     extractor = ColumnRebarExtractor(
         doc=doc, unit=unit, drawing_scale=drawing_scale)
@@ -888,7 +891,8 @@ def run(
     pos_point: tuple[float, float] | None = None
     if pos_listofer:
         selected = extractor.select_blocks_on_screen()
-        pos_point = extractor.ask_insertion_point()
+        if draw_in_file:
+            pos_point = extractor.ask_insertion_point()
 
     extractor.scan_document()
     entries = extractor.build_entries()
@@ -910,10 +914,11 @@ def run(
     red, yellow = extractor.warning_counts()
 
     pos_rows: list[listofer_summary.PosSummaryRow] = []
-    if pos_listofer and pos_point is not None:
+    if pos_listofer:
         items = listofer_summary.pos_items_from_rebar_data(extractor.rebars)
         pos_rows = listofer_summary.summarize_pos_items(items)
-        extractor.draw_pos_summary(pos_rows, pos_point, scale=pos_scale)
+        if draw_in_file and pos_point is not None:
+            extractor.draw_pos_summary(pos_rows, pos_point, scale=pos_scale)
 
     if verbose:
         print(extractor.report_text())
