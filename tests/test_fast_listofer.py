@@ -389,3 +389,75 @@ class TestAcadConnectionVisibility:
         self._construct(monkeypatch, hidden)
         assert hidden.visible_writes == 1
         assert hidden.Visible is True
+
+
+class _ComBusyError(Exception):
+    def __init__(self, hresult: int) -> None:
+        super().__init__(hresult)
+        self.hresult = hresult
+
+
+class _PickUtility:
+    def __init__(self, results: list[object]) -> None:
+        self.results = list(results)
+        self.activated = 0
+        self.prompts: list[str] = []
+        self.get_point_calls = 0
+
+    def Activate(self):  # noqa: N802 - matches AutoCAD COM API
+        self.activated += 1
+
+    def Prompt(self, text: str):  # noqa: N802 - matches AutoCAD COM API
+        self.prompts.append(text)
+
+    def GetPoint(self):  # noqa: N802 - matches AutoCAD COM API
+        self.get_point_calls += 1
+        item = self.results.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _picker(results: list[object]):
+    from types import SimpleNamespace
+
+    ex = object.__new__(FastListoferExtractor)
+    doc = _PickUtility(results)
+    doc.Utility = doc
+    ex.doc = doc
+    ex.acad = SimpleNamespace(HWND=1234)
+    ex.wait_for_document = lambda *a, **k: True
+    return ex, doc
+
+
+def test_pick_point_activates_and_foregrounds_autocad(monkeypatch):
+    from civiltools.building import longitudinal_rebar_sheet_listofer as sheet
+
+    foregrounded: list[object] = []
+    monkeypatch.setattr(sheet, "_win32_foreground", foregrounded.append)
+    ex, doc = _picker([(10.5, 20.5, 0.0)])
+    assert ex.pick_point() == (10.5, 20.5)
+    assert doc.activated == 1
+    assert foregrounded == [1234]
+    assert "Specify insertion point of the listofer" in doc.prompts[0]
+
+
+def test_pick_point_returns_none_on_cancel_without_retrying(monkeypatch):
+    from civiltools.building import longitudinal_rebar_sheet_listofer as sheet
+
+    monkeypatch.setattr(sheet, "_win32_foreground", lambda hwnd: None)
+    ex, doc = _picker([RuntimeError("User pressed Escape"), (1.0, 2.0, 0.0)])
+    assert ex.pick_point() is None
+    assert doc.get_point_calls == 1
+
+
+def test_pick_point_retries_a_transient_com_rejection(monkeypatch):
+    from civiltools.building import longitudinal_rebar_sheet_listofer as sheet
+
+    monkeypatch.setattr(sheet, "_win32_foreground", lambda hwnd: None)
+    slept: list[float] = []
+    monkeypatch.setattr(sheet.time, "sleep", slept.append)
+    ex, doc = _picker([_ComBusyError(-2147418111), (1.5, 2.5, 0.0)])
+    assert ex.pick_point() == (1.5, 2.5)
+    assert doc.get_point_calls == 2
+    assert slept == [0.2]

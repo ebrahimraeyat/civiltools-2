@@ -57,6 +57,53 @@ WARNING_LAYER = "ListoferWarnings"
 RED = 1
 YELLOW = 2
 
+_RPC_E_CALL_REJECTED = -2147418111
+_RPC_E_SERVERCALL_RETRYLATER = -2147417846
+
+
+def _win32_foreground(hwnd: Any) -> None:
+    """Bring *hwnd* to the foreground from a background process.
+
+    ``SetForegroundWindow`` alone is often refused when another process owns
+    the foreground, which left the AutoCAD prompt behind our window. Attach
+    to the current foreground thread for the switch, then detach.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    current = user32.GetForegroundWindow()
+    if current == hwnd:
+        return
+    fg_thread = user32.GetWindowThreadProcessId(current, None) if current else 0
+    my_thread = kernel32.GetCurrentThreadId()
+    attached = False
+    if fg_thread and fg_thread != my_thread:
+        attached = bool(user32.AttachThreadInput(my_thread, fg_thread, True))
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(my_thread, fg_thread, False)
+
+
+def _is_transient_com_error(exc: Exception) -> bool:
+    """COM "call rejected / retry later" errors are safe to retry."""
+    if isinstance(exc, AttributeError):
+        return True
+    hresult = getattr(exc, "hresult", None)
+    if hresult is None and getattr(exc, "args", None) and isinstance(exc.args[0], int):
+        hresult = exc.args[0]
+    return hresult in (_RPC_E_CALL_REJECTED, _RPC_E_SERVERCALL_RETRYLATER)
+
 
 @dataclass
 class LongitudinalRebarDataV2(LongitudinalRebarData):
@@ -293,20 +340,43 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
 
     def focus_autocad(self) -> None:
         try:
-            import ctypes
-            ctypes.windll.user32.SetForegroundWindow(self.acad.HWND)
+            doc = getattr(self, "doc", None)
+            if doc is not None:
+                doc.Activate()
+        except Exception:
+            pass
+        try:
+            hwnd = getattr(getattr(self, "acad", None), "HWND", None)
+            if hwnd:
+                _win32_foreground(hwnd)
         except Exception:
             pass
 
-    def pick_point(self) -> tuple[float, float] | None:
-        """Ask for the table insertion point in AutoCAD (None on cancel)."""
-        self.focus_autocad()
-        try:
-            self.doc.Utility.Prompt("\nSpecify insertion point of the listofer: ")
-            p = self.doc.Utility.GetPoint()
-            return float(p[0]), float(p[1])
-        except Exception:
-            return None
+    def pick_point(self, attempts: int = 2) -> tuple[float, float] | None:
+        """Ask for the table insertion point in AutoCAD (None on cancel).
+
+        Waits for AutoCAD to accept COM calls and retries once when the
+        call is merely rejected as busy; a real Enter/Esc cancel returns
+        immediately so the dialog can come back.
+        """
+        self.wait_for_document()
+        for attempt in range(attempts):
+            self.focus_autocad()
+            try:
+                self.doc.Utility.Prompt("\nSpecify insertion point of the listofer: ")
+                p = self.doc.Utility.GetPoint()
+            except Exception as exc:
+                if attempt + 1 < attempts and _is_transient_com_error(exc):
+                    time.sleep(0.2)
+                    continue
+                return None
+            if p is None:
+                return None
+            try:
+                return float(p[0]), float(p[1])
+            except (TypeError, ValueError, IndexError):
+                return None
+        return None
 
     # ------------------------------------------------------------- parsing
     @staticmethod

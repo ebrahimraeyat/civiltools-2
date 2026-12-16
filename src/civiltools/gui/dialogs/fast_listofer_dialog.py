@@ -233,6 +233,12 @@ class FastListoferDialog(QDialog):
         self.lst_selected.clear()
 
     # ------------------------------------------------------------- End
+    def _bring_to_front(self) -> None:
+        """Show the dialog again after hiding it for an AutoCAD pick."""
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
     def _on_end(self) -> None:
         if self.extractor is None:
             QMessageBox.warning(
@@ -250,9 +256,10 @@ class FastListoferDialog(QDialog):
             return
 
         self.hide()
+        QApplication.processEvents()
         point = self.extractor.pick_point()
         if point is None:
-            self.show()
+            self._bring_to_front()
             return
 
         renumber = self.cb_renumber.isChecked() or self.rb_new.isChecked()
@@ -271,7 +278,7 @@ class FastListoferDialog(QDialog):
             dxf_path = self.extractor.export_dxf(summary=summary)
         except Exception:
             QApplication.restoreOverrideCursor()
-            self.show()
+            self._bring_to_front()
             QMessageBox.critical(self, "Listofer", traceback.format_exc())
             return
         QApplication.restoreOverrideCursor()

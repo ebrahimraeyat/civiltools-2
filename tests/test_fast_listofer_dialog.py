@@ -143,3 +143,14 @@ def test_dialog_is_shown_before_connecting_and_scanning(qtbot, monkeypatch):
     assert dlg.lst_valid.count() == 2
     assert "Found 3 valid position blocks" in dlg.lb_found.text()
     assert dlg.btn_end.isEnabled()
+
+
+def test_dialog_returns_to_front_when_point_pick_is_cancelled(qapp):
+    fake = _FakeExtractor()
+    fake.pick_point = lambda: (fake.calls.append(("pick_point",)), None)[1]
+    dlg = FastListoferDialog(extractor=fake)
+    dlg.show()
+    dlg.btn_add_all.click()
+    dlg._on_end()
+    assert dlg.isVisible()
+    assert "draw_tables" not in [call[0] for call in fake.calls]
