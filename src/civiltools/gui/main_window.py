@@ -650,16 +650,32 @@ class MainWindow(QMainWindow):
         # Menu order matches civilTools: Edit, Control, Assign, Define, Tools, Shear Wall
         menu_order = ["Edit", "Control", "Assign", "Define", "Tools", "Shear Wall", "Wind"]
         menus: dict[str, Any] = {}
+        nested: dict[str, Any] = {}
+
+        def menu_for(path: str) -> Any:
+            """Menu for *path*; ``"Tools/Listofer"`` creates a submenu."""
+            if path in nested:
+                return nested[path]
+            if "/" in path:
+                parent_path, name = path.rsplit("/", 1)
+                sub = menu_for(parent_path).addMenu(f"&{name}")
+                nested[path] = sub
+                return sub
+            m = mb.addMenu(f"&{path}")
+            nested[path] = m
+            menus[path] = m
+            return m
+
         for menu_name in menu_order:
             menu_cmds = [
                 (cid, cls) for cid, cls in REGISTRY.items()
                 if cls.menu_path == menu_name
+                or cls.menu_path.startswith(f"{menu_name}/")
             ]
             if not menu_cmds:
                 continue
-            m = mb.addMenu(f"&{menu_name}")
-            menus[menu_name] = m
             for cmd_id, cmd_cls in menu_cmds:
+                m = menu_for(cmd_cls.menu_path)
                 cmd_icon = command_icon(cmd_id)
                 act = m.addAction(cmd_icon, cmd_cls.label)
                 if cmd_cls.tooltip:

@@ -74,6 +74,8 @@ COMMAND_ICONS: dict[str, str] = {
     "create_25percent": "create_25percent_file.svg",
     "extract_rebars": "rebars.svg",
     "fast_listofer": "rebars.svg",
+    "check_rebar_drawing": "checklist_pdf_control.svg",
+    "column_listofer": "rebars.svg",
     "copy_elements_between_models": "transfer_loads_between_two_files.svg",
     "transfer_loads_between_models": "transfer_loads_between_two_files.svg",
     "controls_input": "checklist_pdf_control.svg",

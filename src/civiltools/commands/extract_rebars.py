@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from civiltools.commands.base import BaseCommand, CommandResult
 from civiltools.commands import register
+from civiltools.commands.base import BaseCommand, CommandResult
 
 
 @register
 class ExtractRebarsCommand(BaseCommand):
     command_id = "extract_rebars"
     label = "Extract Rebars from DWG"
-    menu_path = "Tools"
+    menu_path = "Tools/Listofer"
     tooltip = "Read rebar annotations (Text/MText) from AutoCAD and list them"
     table_model = "RebarModel"
     dialog_class = "civiltools.gui.dialogs.extract_rebars_dialog.ExtractRebarsDialog"

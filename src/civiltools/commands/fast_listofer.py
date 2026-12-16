@@ -12,7 +12,7 @@ from civiltools.commands.base import BaseCommand, CommandResult
 class FastListoferCommand(BaseCommand):
     command_id = "fast_listofer"
     label = "Listofer (No Check)"
-    menu_path = "Tools"
+    menu_path = "Tools/Listofer"
     tooltip = (
         "Read the rebar annotation blocks and draw the listofer table "
         "without checking the drawing; save same-name Excel and DXF files"
