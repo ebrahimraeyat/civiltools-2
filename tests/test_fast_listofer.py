@@ -353,3 +353,39 @@ def test_draw_tables_without_summary_omits_schedule_rows(monkeypatch):
     assert "TOTAL LENGTH (m)" not in texts
     assert "GRAND TOTAL (Kg)" not in texts
     assert "LISTOFER" in texts and "POS SUMMARY" in texts
+
+
+class TestAcadConnectionVisibility:
+    def _construct(self, monkeypatch, acad):
+        from civiltools.building import longitudinal_rebar_from_dwg as base
+
+        monkeypatch.setattr(base.win32com.client, "Dispatch", lambda name: acad)
+        monkeypatch.setattr(
+            base.LongitudinalRebarFromDwg, "wait_for_document", lambda self, **kw: True
+        )
+        return base.LongitudinalRebarFromDwg()
+
+    def test_visible_is_set_only_when_autocad_is_hidden(self, monkeypatch):
+        class _Acad:
+            def __init__(self, visible: bool) -> None:
+                self.ActiveDocument = None
+                self._visible = visible
+                self.visible_writes = 0
+
+            @property
+            def Visible(self):  # noqa: N802 - matches AutoCAD COM API
+                return self._visible
+
+            @Visible.setter
+            def Visible(self, value):  # noqa: N802 - matches AutoCAD COM API
+                self.visible_writes += 1
+                self._visible = bool(value)
+
+        visible = _Acad(True)
+        self._construct(monkeypatch, visible)
+        assert visible.visible_writes == 0
+
+        hidden = _Acad(False)
+        self._construct(monkeypatch, hidden)
+        assert hidden.visible_writes == 1
+        assert hidden.Visible is True

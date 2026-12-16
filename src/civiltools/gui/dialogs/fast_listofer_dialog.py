@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import traceback
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -45,15 +45,28 @@ class FastListoferDialog(QDialog):
         self.result = None
         self.extractor = extractor
         self._scan_error = ""
+        self._scan_pending = False
         self.setWindowTitle("Fast listofer (no check)")
         self.setMinimumWidth(620)
         self._build()
+        if self.extractor is None:
+            # Connecting to AutoCAD and reading every block over COM can take
+            # a while; show the dialog first and scan once the event loop runs.
+            self._scan_pending = True
+            self.btn_end.setEnabled(False)
+            QTimer.singleShot(0, self._connect_and_scan)
+        else:
+            self._scan()
+
+    def _connect_and_scan(self) -> None:
+        self._scan_pending = False
         if self.extractor is None:
             try:
                 self.extractor = FastListoferExtractor()
             except Exception as exc:  # AutoCAD not running / COM error
                 self._scan_error = str(exc)
         self._scan()
+        self.btn_end.setEnabled(True)
 
     # ---------------------------------------------------------------- UI
     def _build(self) -> None:

@@ -118,3 +118,28 @@ def test_dialog_new_sequence_renumbers_even_without_checkbox(qapp, monkeypatch):
     dlg._on_end()
 
     assert ("apply_renumber", 1) in fake.calls
+
+
+def test_dialog_is_shown_before_connecting_and_scanning(qtbot, monkeypatch):
+    import civiltools.gui.dialogs.fast_listofer_dialog as dialog_module
+
+    fake = _FakeExtractor()
+    created: list[object] = []
+
+    def make_extractor():
+        created.append(fake)
+        return fake
+
+    monkeypatch.setattr(dialog_module, "FastListoferExtractor", make_extractor)
+    dlg = FastListoferDialog()
+    qtbot.addWidget(dlg)
+    # Nothing slow has run yet: the window can be painted immediately.
+    assert created == []
+    assert dlg.extractor is None
+    assert not dlg.btn_end.isEnabled()
+    assert "Scanning" in dlg.lb_found.text()
+
+    qtbot.waitUntil(lambda: dlg.extractor is fake, timeout=2000)
+    assert dlg.lst_valid.count() == 2
+    assert "Found 3 valid position blocks" in dlg.lb_found.text()
+    assert dlg.btn_end.isEnabled()

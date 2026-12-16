@@ -300,7 +300,10 @@ class LongitudinalRebarFromDwg:
         if doc is None:
             self.acad: Any = win32com.client.Dispatch("AutoCAD.Application")
             try:
-                self.acad.Visible = True
+                # Touching Visible on an already-visible AutoCAD can make its
+                # window flash or jump (notably on a second monitor).
+                if not self.acad.Visible:
+                    self.acad.Visible = True
             except Exception:
                 pass
             try:
