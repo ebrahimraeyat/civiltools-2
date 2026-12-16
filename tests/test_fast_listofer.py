@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
+
 import pytest
 
 from civiltools.building.fast_listofer import FastListoferExtractor, plan_renumber
@@ -391,73 +394,177 @@ class TestAcadConnectionVisibility:
         assert hidden.Visible is True
 
 
-class _ComBusyError(Exception):
-    def __init__(self, hresult: int) -> None:
-        super().__init__(hresult)
-        self.hresult = hresult
+class _FakeLispDoc(_FakeDoc):
+    """Fake drawing that answers SendCommand LISP by writing marker files."""
 
-
-class _PickUtility:
-    def __init__(self, results: list[object]) -> None:
-        self.results = list(results)
+    def __init__(self, entities, scan_lines=None, pick_result="OK|12.5|34.0",
+                 answer=True) -> None:
+        super().__init__(entities)
+        self.scan_lines = list(scan_lines or [])
+        self.pick_result = pick_result
+        self.answer = answer
+        self.commands: list[str] = []
         self.activated = 0
-        self.prompts: list[str] = []
-        self.get_point_calls = 0
 
     def Activate(self):  # noqa: N802 - matches AutoCAD COM API
         self.activated += 1
 
-    def Prompt(self, text: str):  # noqa: N802 - matches AutoCAD COM API
-        self.prompts.append(text)
+    def SendCommand(self, command: str):  # noqa: N802 - matches AutoCAD COM API
+        import re
+        from pathlib import Path as _Path
 
-    def GetPoint(self):  # noqa: N802 - matches AutoCAD COM API
-        self.get_point_calls += 1
-        item = self.results.pop(0)
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-
-def _picker(results: list[object]):
-    from types import SimpleNamespace
-
-    ex = object.__new__(FastListoferExtractor)
-    doc = _PickUtility(results)
-    doc.Utility = doc
-    ex.doc = doc
-    ex.acad = SimpleNamespace(HWND=1234)
-    ex.wait_for_document = lambda *a, **k: True
-    return ex, doc
+        self.commands.append(command)
+        if not self.answer:
+            return
+        paths = re.findall(r'"([^"]+\.(?:txt|done))"', command)
+        target = next((p for p in paths if p.endswith(".txt")), None)
+        marker = next((p for p in paths if p.endswith(".done")), None)
+        if target is None or marker is None:
+            return
+        if "getpoint" in command:
+            text = self.pick_result
+        else:
+            text = "\n".join(self.scan_lines)
+        _Path(target).write_text(text, encoding="utf-8")
+        _Path(marker).write_text("", encoding="utf-8")
 
 
-def test_pick_point_activates_and_foregrounds_autocad(monkeypatch):
-    from civiltools.building import longitudinal_rebar_sheet_listofer as sheet
-
-    foregrounded: list[object] = []
-    monkeypatch.setattr(sheet, "_win32_foreground", foregrounded.append)
-    ex, doc = _picker([(10.5, 20.5, 0.0)])
-    assert ex.pick_point() == (10.5, 20.5)
-    assert doc.activated == 1
-    assert foregrounded == [1234]
-    assert "Specify insertion point of the listofer" in doc.prompts[0]
-
-
-def test_pick_point_returns_none_on_cancel_without_retrying(monkeypatch):
-    from civiltools.building import longitudinal_rebar_sheet_listofer as sheet
-
-    monkeypatch.setattr(sheet, "_win32_foreground", lambda hwnd: None)
-    ex, doc = _picker([RuntimeError("User pressed Escape"), (1.0, 2.0, 0.0)])
-    assert ex.pick_point() is None
-    assert doc.get_point_calls == 1
+def _lisp_scan_lines() -> list[str]:
+    return [
+        "B|A1|REBAR-COL|REBAR|1.0|2.0|0.0|0.0",
+        "A|A1|DES1|16T20",
+        "A|A1|DES2|L=400",
+        "A|A1|DES3|TL40",
+        "A|A1|PO|2",
+        "A|A1|N|16",
+        "B|A2|POS|REBAR|3.0|4.0|0.0|1.5",
+        "A|A2|DES1|T12@12",
+        "A|A2|DES2|L=100~700",
+        "A|A2|DES3|TO70,70",
+        "A|A2|PO|5",
+        "A|A2|N|24",
+        "B|A3|IGNORED|0|0.0|0.0|0.0|0.0",
+        "A|A3|DES1|T12",
+    ]
 
 
-def test_pick_point_retries_a_transient_com_rejection(monkeypatch):
-    from civiltools.building import longitudinal_rebar_sheet_listofer as sheet
+def test_scan_blocks_uses_lisp_result_when_available():
+    doc = _FakeLispDoc(_blocks(), scan_lines=_lisp_scan_lines())
+    ex = FastListoferExtractor(doc=doc)
+    entries = ex.scan_blocks()
 
-    monkeypatch.setattr(sheet, "_win32_foreground", lambda hwnd: None)
-    slept: list[float] = []
-    monkeypatch.setattr(sheet.time, "sleep", slept.append)
-    ex, doc = _picker([_ComBusyError(-2147418111), (1.5, 2.5, 0.0)])
-    assert ex.pick_point() == (1.5, 2.5)
-    assert doc.get_point_calls == 2
-    assert slept == [0.2]
+    assert len(doc.commands) == 1
+    assert "(ssget" in doc.commands[0]
+    assert len(entries) == 2
+    assert ex.block_summary() == [("POS", 1), ("REBAR-COL", 1)]
+    bar = entries[0]
+    assert bar["handle"] == "A1"
+    assert bar["ip"] == (1.0, 2.0, 0.0)
+    assert bar["attrs"]["DES1"] == "16T20"
+    assert bar["attrs"]["PO"] == "2"
+    tie = entries[1]
+    assert tie["rot"] == 1.5
+    assert tie["attrs"]["N"] == "24"
+
+    rows = ex.parse_entries(entries)
+    assert [r.kind for r in rows] == ["stirrup", "longitudinal"] or \
+        {r.kind for r in rows} == {"stirrup", "longitudinal"}
+    assert sorted((r.pos, r.count, r.diameter) for r in rows) == [
+        ("2", 16, 20), ("5", 24, 12)
+    ]
+
+
+def test_scan_blocks_falls_back_to_com_when_lisp_is_unavailable():
+    doc = _FakeDoc(_blocks())
+    ex = FastListoferExtractor(doc=doc)
+    entries = ex.scan_blocks()
+    assert len(entries) == 3
+    assert ex.block_summary() == [("REBAR-COL", 2), ("POS", 1)]
+
+
+def test_pick_point_uses_lisp_getpoint_and_returns_the_point():
+    doc = _FakeLispDoc(_blocks(), pick_result="OK|12.5|34.0")
+    ex = FastListoferExtractor(doc=doc)
+    assert ex.pick_point(timeout=1.0, poll=0.01) == (12.5, 34.0)
+    assert len(doc.commands) == 1
+    assert "getpoint" in doc.commands[0]
+    assert "Specify insertion point of the listofer" in doc.commands[0]
+    assert doc.activated >= 1
+
+
+def test_pick_point_returns_none_immediately_on_lisp_cancel():
+    doc = _FakeLispDoc(_blocks(), pick_result="CANCELLED")
+    ex = FastListoferExtractor(doc=doc)
+    assert ex.pick_point(timeout=1.0, poll=0.01) is None
+    assert len(doc.commands) == 1
+
+
+def test_pick_point_returns_none_when_lisp_does_not_answer():
+    doc = _FakeLispDoc(_blocks(), answer=False)
+    ex = FastListoferExtractor(doc=doc)
+    assert ex.pick_point(timeout=0.05, poll=0.01) is None
+    assert len(doc.commands) == 1
+
+
+def test_lisp_scan_parse_handles_commas_in_numbers():
+    from civiltools.building.fast_listofer import _read_scan_file
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "scan.txt"
+        path.write_text(
+            "B|B1|POS|REBAR|1,5|2,5|0,0|0,0\nA|B1|DES1|2T12\nA|B1|DES2|L=300\n",
+            encoding="utf-8",
+        )
+        entries = _read_scan_file(path)
+    assert entries[0]["ip"][0] == 1.5
+    assert entries[0]["ip"][1] == 2.5
+    assert entries[0]["attrs"]["DES2"] == "L=300"
+
+
+def test_lisp_expressions_have_balanced_parentheses():
+    from civiltools.building.fast_listofer import (
+        _BLOCK_SCAN_LISP,
+        _PICK_POINT_LISP,
+        _lisp_string,
+    )
+
+    expressions = [
+        _BLOCK_SCAN_LISP.format(path="C:/tmp/a.txt", marker="C:/tmp/a.done"),
+        _PICK_POINT_LISP.format(
+            prompt=_lisp_string("Pick: "), path="C:/tmp/b.txt", marker="C:/tmp/b.done"
+        ),
+    ]
+    for expr in expressions:
+        depth = 0
+        in_string = False
+        escaped = False
+        for ch in expr:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+            elif ch == '"':
+                in_string = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                assert depth >= 0, expr
+        assert depth == 0, expr
+
+
+def test_lisp_entries_renumber_rows_by_handle():
+    # LISP-scanned entries have no ObjectID; rows must follow the handle.
+    doc = _FakeLispDoc(_blocks(), scan_lines=_lisp_scan_lines())
+    ex = FastListoferExtractor(doc=doc)
+    entries = ex.scan_blocks()
+    assert [e["handle"] for e in entries] == ["A1", "A2"]
+    ex.parse_entries(entries)
+
+    ex.apply_renumber(entries, start=1)
+
+    assert {e["handle"]: e["attrs"]["PO"] for e in entries} == {"A1": "2", "A2": "1"}
+    assert {r.des1: r.pos for r in ex.rebars} == {"16T20": "2", "T12@12": "1"}

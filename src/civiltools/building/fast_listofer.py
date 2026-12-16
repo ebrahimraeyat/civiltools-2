@@ -21,8 +21,12 @@ listofer modules so the output stays consistent with the rest of civilTools.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import tempfile
+import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -47,6 +51,148 @@ from civiltools.building.rebar_block_parsing import (
 SCAN_SELECTION_SET = "CIVILTOOLS_FAST_LISTOFER_SCAN"
 #: Attribute tag that carries the position number in civilTools blocks.
 POS_ATTRIBUTE = "PO"
+#: Seconds to wait for AutoCAD's LISP scan to answer.
+SCAN_TIMEOUT = 60.0
+#: Seconds to wait for the insertion-point pick (user may take a while).
+PICK_TIMEOUT = 300.0
+#: Polling interval while waiting for a LISP marker file.
+LISP_POLL = 0.05
+
+#: LISP that writes every valid annotation block and its attributes.
+#: ``B|handle|name|layer|x|y|z|rotation`` starts a block;
+#: ``A|handle|TAG|value`` lines follow for its attributes.
+_BLOCK_SCAN_LISP = (
+    "(progn (vl-load-com)"
+    ' (setq ss (ssget "_X" (list (cons 0 "INSERT")))'
+    ' f (open "{path}" "w") i 0)'
+    " (if ss (repeat (sslength ss)"
+    "  (setq e (ssname ss i))"
+    "  (vl-catch-all-apply '(lambda ()"
+    "   (setq d (entget e) a (if (assoc 66 d) (entnext e) nil) al nil)"
+    '   (while (and a (/= (cdr (assoc 0 (entget a))) "SEQEND"))'
+    "    (setq ad (entget a))"
+    "    (if (and (assoc 2 ad) (assoc 1 ad))"
+    "     (setq al (cons (cons (strcase (cdr (assoc 2 ad))) (cdr (assoc 1 ad))) al)))"
+    "    (setq a (entnext a)))"
+    '   (if (and (assoc "DES1" al) (assoc "DES2" al))'
+    "    (progn"
+    "     (setq h (cdr (assoc 5 d)) nm (cdr (assoc 2 d)) ly (cdr (assoc 8 d))"
+    "           pt (cdr (assoc 10 d)) rt (cdr (assoc 50 d)))"
+    '     (write-line (strcat "B|" h "|" nm "|" ly "|"'
+    '       (rtos (car pt) 2 8) "|" (rtos (cadr pt) 2 8) "|"'
+    '       (rtos (caddr pt) 2 8) "|" (rtos (if rt rt 0.0) 2 8)) f)'
+    "     (foreach kv al"
+    '      (write-line (strcat "A|" h "|" (car kv) "|" (cdr kv)) f))))))'
+    "  (setq i (1+ i))))"
+    ' (if f (close f)) (close (open "{marker}" "w")) (princ))'
+)
+
+#: LISP that asks for a point with AutoCAD's own getpoint prompt and writes
+#: ``OK|x|y`` or ``CANCELLED`` before closing the marker file.
+_PICK_POINT_LISP = (
+    "(progn (vl-load-com)"
+    ' (setq p (getpoint {prompt}) f (open "{path}" "w"))'
+    ' (if p'
+    '  (write-line (strcat "OK|" (rtos (car p) 2 8) "|" (rtos (cadr p) 2 8)) f)'
+    '  (write-line "CANCELLED" f))'
+    ' (if f (close f))'
+    ' (close (open "{marker}" "w"))'
+    " (princ))"
+)
+
+
+def _lisp_string(text: str) -> str:
+    """Quote *text* as an AutoLISP string literal."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _fwd(path: Path) -> str:
+    """AutoLISP reads a backslash inside a string as an escape."""
+    return str(path).replace("\\", "/")
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _parse_float(text: str) -> float:
+    return float(str(text).strip().replace(",", "."))
+
+
+def _read_pick_result(path: Path) -> tuple[float, float] | None:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    if not text.startswith("OK|"):
+        return None
+    parts = text.split("|")
+    if len(parts) < 3:
+        return None
+    try:
+        return _parse_float(parts[1]), _parse_float(parts[2])
+    except ValueError:
+        return None
+
+
+def _wait_for_marker(marker: Path, timeout: float, poll: float) -> bool:
+    deadline = time.monotonic() + max(float(timeout), 0.0)
+    while time.monotonic() < deadline and not marker.exists():
+        try:
+            import pythoncom
+
+            pythoncom.PumpWaitingMessages()
+        except Exception:
+            pass
+        time.sleep(poll)
+    return marker.exists()
+
+
+def _read_scan_file(path: Path) -> list[dict[str, Any]]:
+    """Parse the lines written by :data:`_BLOCK_SCAN_LISP` into entries."""
+    entries: list[dict[str, Any]] = []
+    by_handle: dict[str, dict[str, Any]] = {}
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        if line.startswith("B|"):
+            parts = line.split("|", 7)
+            if len(parts) < 8:
+                continue
+            _, handle, name, layer, x, y, z, rot = parts
+            try:
+                ip = (_parse_float(x), _parse_float(y), _parse_float(z))
+            except ValueError:
+                continue
+            entry = {
+                "id": None,
+                "name": name,
+                "layer": layer,
+                "attrs": {},
+                "ip": ip,
+                "rot": _parse_float(rot) if rot.strip() else 0.0,
+                "handle": handle,
+                "object": None,
+            }
+            entries.append(entry)
+            by_handle[handle] = entry
+        elif line.startswith("A|"):
+            parts = line.split("|", 3)
+            if len(parts) < 4:
+                continue
+            _, handle, tag, value = parts
+            entry = by_handle.get(handle)
+            if entry is not None and tag.strip():
+                entry["attrs"][tag.strip().upper()] = value.strip()
+    return [
+        entry for entry in entries
+        if "DES1" in entry["attrs"] and "DES2" in entry["attrs"]
+    ]
 
 
 @dataclass
@@ -215,17 +361,69 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
             except Exception:
                 continue
 
-    def scan_blocks(self) -> list[dict[str, Any]]:
+    def scan_blocks(self, use_lisp: bool = True) -> list[dict[str, Any]]:
         """Read the annotation blocks (DES1 + DES2) once and cache them.
 
-        Only block references are visited; leaders, drawn bars, dimensions and
-        texts are ignored because this listofer does not check them.
+        The primary path runs inside AutoCAD's LISP engine (fast even for
+        thousands of blocks); if that is unavailable the COM selection-set
+        scan is used instead.  Leaders, drawn bars, dimensions and texts are
+        never read because this listofer does not check them.
         """
+        self.rebars = []
+        self.wait_for_document()
+        entries: list[dict[str, Any]] | None = None
+        if use_lisp:
+            entries = self._scan_blocks_lisp()
+        if entries is None:
+            entries = self._scan_blocks_com()
+        return self._store_entries(entries)
+
+    def _store_entries(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         self.entries = []
         self.block_index = {}
         self.block_counts = {}
-        self.rebars = []
-        self.wait_for_document()
+        for entry in entries:
+            name = str(entry.get("name", "") or "")
+            self.entries.append(entry)
+            self.block_index.setdefault(name, []).append(entry)
+            self.block_counts[name] = self.block_counts.get(name, 0) + 1
+        return self.entries
+
+    def _scan_blocks_lisp(
+        self,
+        timeout: float = SCAN_TIMEOUT,
+        poll: float = LISP_POLL,
+    ) -> list[dict[str, Any]] | None:
+        """Scan the drawing from AutoLISP; ``None`` means fall back to COM."""
+        send = getattr(self.doc, "SendCommand", None)
+        if send is None:
+            return None
+        folder = Path(tempfile.gettempdir())
+        stem = f"civiltools_scan_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        target = folder / f"{stem}.txt"
+        marker = folder / f"{stem}.done"
+        lisp = _BLOCK_SCAN_LISP.format(path=_fwd(target), marker=_fwd(marker))
+        try:
+            try:
+                self.doc.Activate()
+            except Exception:
+                pass
+            send(lisp + "\n")
+        except Exception:
+            _unlink_quietly(target)
+            _unlink_quietly(marker)
+            return None
+        try:
+            if not _wait_for_marker(marker, timeout, poll):
+                return None
+            return _read_scan_file(target)
+        finally:
+            _unlink_quietly(target)
+            _unlink_quietly(marker)
+
+    def _scan_blocks_com(self) -> list[dict[str, Any]]:
+        """COM fallback: selection-set filtered INSERT references."""
+        entries: list[dict[str, Any]] = []
         for raw in self._iter_block_references():
             try:
                 obj = self._dispatch(raw)
@@ -254,7 +452,7 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
                 obj_id = int(obj.ObjectID)
             except Exception:
                 obj_id = None
-            entry = {
+            entries.append({
                 "id": obj_id,
                 "name": name,
                 "layer": layer,
@@ -263,11 +461,55 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
                 "rot": rot,
                 "handle": handle,
                 "object": obj,
-            }
-            self.entries.append(entry)
-            self.block_index.setdefault(name, []).append(entry)
-            self.block_counts[name] = self.block_counts.get(name, 0) + 1
-        return self.entries
+            })
+        return entries
+
+    def pick_point(
+        self,
+        timeout: float = PICK_TIMEOUT,
+        poll: float = LISP_POLL,
+    ) -> tuple[float, float] | None:
+        """Ask for the table insertion point using AutoCAD's own LISP getpoint.
+
+        ``getpoint`` runs inside AutoCAD's command loop, so it does not fight
+        with COM input state and cancels immediately on Enter/Esc (returning
+        ``None``) instead of leaving the dialog waiting on a rejected COM call.
+        """
+        if not self.wait_for_document():
+            return None
+        send = getattr(self.doc, "SendCommand", None)
+        if send is None:
+            return None
+        folder = Path(tempfile.gettempdir())
+        stem = f"civiltools_pick_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        target = folder / f"{stem}.txt"
+        marker = folder / f"{stem}.done"
+        lisp = _PICK_POINT_LISP.format(
+            prompt=_lisp_string("Specify insertion point of the listofer: "),
+            path=_fwd(target),
+            marker=_fwd(marker),
+        )
+        sent = False
+        for attempt in range(2):
+            try:
+                self.focus_autocad()
+                send(lisp + "\n")
+                sent = True
+                break
+            except Exception:
+                if attempt == 0:
+                    self.wait_for_document(tries=4, delay=0.1)
+        if not sent:
+            _unlink_quietly(target)
+            _unlink_quietly(marker)
+            return None
+        try:
+            if not _wait_for_marker(marker, timeout, poll):
+                return None
+            return _read_pick_result(target)
+        finally:
+            _unlink_quietly(target)
+            _unlink_quietly(marker)
 
     def entries_for_blocks(
         self, block_names: set[str] | list[str] | tuple[str, ...] | None
@@ -293,6 +535,7 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         self.rebars = []
         for entry in source:
             rd = self._parse_one(entry)
+            rd.block_handle = str(entry.get("handle") or "")
             rd.kind = annotation_kind(
                 rd.des1, rd.des3, length_cm=rd.length, diameter=rd.diameter
             )
@@ -367,13 +610,21 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
             attrs[POS_ATTRIBUTE] = new_pos
             if old_pos != new_pos and self._write_pos_attribute(entry, new_pos):
                 updated += 1
-        pos_by_id = {
-            entry.get("id"): str((entry.get("attrs") or {}).get(POS_ATTRIBUTE, ""))
-            for entry in source
-        }
+        pos_by_id: dict[Any, str] = {}
+        pos_by_handle: dict[str, str] = {}
+        for entry in source:
+            pos = str((entry.get("attrs") or {}).get(POS_ATTRIBUTE, ""))
+            if entry.get("id") is not None:
+                pos_by_id[entry["id"]] = pos
+            handle = str(entry.get("handle") or "")
+            if handle:
+                pos_by_handle[handle] = pos
         for rd in self.rebars:
+            handle = str(getattr(rd, "block_handle", "") or "")
             block_id = getattr(rd, "block_id", None)
-            if block_id in pos_by_id:
+            if handle and handle in pos_by_handle:
+                rd.pos = pos_by_handle[handle]
+            elif block_id is not None and block_id in pos_by_id:
                 rd.pos = pos_by_id[block_id]
         return updated
 
