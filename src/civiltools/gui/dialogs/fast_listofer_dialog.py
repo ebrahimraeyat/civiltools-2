@@ -46,6 +46,7 @@ class FastListoferDialog(QDialog):
         self.extractor = extractor
         self._scan_error = ""
         self._scan_pending = False
+        self._summary: list[tuple[str, int]] = []
         self.setWindowTitle("Fast listofer (no check)")
         self.setMinimumWidth(620)
         self._build()
@@ -67,6 +68,7 @@ class FastListoferDialog(QDialog):
                 self._scan_error = str(exc)
         self._scan()
         self.btn_end.setEnabled(True)
+        self.btn_refresh.setEnabled(True)
 
     # ---------------------------------------------------------------- UI
     def _build(self) -> None:
@@ -97,9 +99,14 @@ class FastListoferDialog(QDialog):
         vo.addWidget(self.rb_continue)
         top.addWidget(g_opts)
 
+        found_row = QHBoxLayout()
         self.lb_found = QLabel("Scanning the drawing ...")
         self.lb_found.setWordWrap(True)
-        root.addWidget(self.lb_found)
+        self.btn_refresh = QPushButton("Refresh")
+        self.btn_refresh.setToolTip("Scan the drawing again for valid rebar blocks")
+        found_row.addWidget(self.lb_found, 1)
+        found_row.addWidget(self.btn_refresh)
+        root.addLayout(found_row)
 
         # Block type lists + add/remove buttons
         lists = QHBoxLayout()
@@ -130,6 +137,7 @@ class FastListoferDialog(QDialog):
         self.btn_add_all.clicked.connect(self._add_all)
         self.btn_remove.clicked.connect(self._remove_selected)
         self.btn_remove_all.clicked.connect(self._remove_all)
+        self.btn_refresh.clicked.connect(self._on_refresh)
 
         # Bottom options
         grid = QGridLayout()
@@ -173,33 +181,75 @@ class FastListoferDialog(QDialog):
         self.btn_cancel.clicked.connect(self.reject)
 
     # ------------------------------------------------------------ scanning
-    def _scan(self) -> None:
+    def _scan(self, keep_selected: bool = False) -> bool:
+        """Scan the drawing and fill the two block lists.
+
+        Every valid block type appears in exactly one list: selected types on
+        the right, the rest on the left.
+        """
         if self.extractor is None:
             self.lb_found.setText(
                 "Cannot read the drawing: " + (self._scan_error or "AutoCAD is not running")
             )
-            return
+            return False
+        previous = self.selected_block_names() if keep_selected else []
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.processEvents()
         try:
             entries = self.extractor.scan_blocks()
         except Exception as exc:
             QApplication.restoreOverrideCursor()
             self._scan_error = str(exc)
             self.lb_found.setText(f"Cannot read the drawing: {exc}")
-            return
+            return False
         QApplication.restoreOverrideCursor()
+        self._scan_error = ""
         summary = self.extractor.block_summary()
+        self._summary = list(summary)
         self.lb_found.setText(
             f"Found {len(entries)} valid position blocks in "
             f"{len(summary)} different types of block names."
         )
-        self.lst_valid.clear()
-        for name, count in summary:
-            item = QListWidgetItem(f"{name}    {count}")
-            item.setData(Qt.ItemDataRole.UserRole, name)
-            self.lst_valid.addItem(item)
+        valid_names = {name for name, _count in summary}
+        chosen = [name for name in previous if name in valid_names]
+        self._rebuild_lists(chosen)
+        return True
+
+    def _on_refresh(self) -> None:
+        """Refresh the block detection (the scan runs in LISP and is fast)."""
+        if self._scan_pending:
+            return
+        if self.extractor is None:
+            self._scan_pending = True
+            self.btn_end.setEnabled(False)
+            self.btn_refresh.setEnabled(False)
+            self.lb_found.setText("Scanning the drawing ...")
+            QTimer.singleShot(0, self._connect_and_scan)
+            return
+        self.btn_refresh.setEnabled(False)
+        self.btn_end.setEnabled(False)
+        QApplication.processEvents()
+        try:
+            self._scan(keep_selected=True)
+        finally:
+            self.btn_refresh.setEnabled(True)
+            if self.extractor is not None:
+                self.btn_end.setEnabled(True)
 
     # -------------------------------------------------------- block lists
+    def _rebuild_lists(self, selected_names: list[str]) -> None:
+        """Show each block type in exactly one of the two lists."""
+        chosen = set(selected_names)
+        self.lst_valid.clear()
+        self.lst_selected.clear()
+        for name, count in self._summary:
+            item = QListWidgetItem(f"{name}    {count}")
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            if name in chosen:
+                self.lst_selected.addItem(item)
+            else:
+                self.lst_valid.addItem(item)
+
     def selected_block_names(self) -> list[str]:
         names: list[str] = []
         for i in range(self.lst_selected.count()):
@@ -208,29 +258,33 @@ class FastListoferDialog(QDialog):
                 names.append(str(name))
         return names
 
-    def _add_item(self, name: str) -> None:
-        if name in self.selected_block_names():
-            return
-        count = int(self.extractor.block_counts.get(name, 0)) if self.extractor else 0
-        item = QListWidgetItem(f"{name}    {count}")
-        item.setData(Qt.ItemDataRole.UserRole, name)
-        self.lst_selected.addItem(item)
-
     def _add_selected(self) -> None:
-        for item in self.lst_valid.selectedItems():
-            self._add_item(str(item.data(Qt.ItemDataRole.UserRole)))
+        names = [
+            str(item.data(Qt.ItemDataRole.UserRole))
+            for item in self.lst_valid.selectedItems()
+        ]
+        if not names:
+            return
+        self._rebuild_lists(self.selected_block_names() + names)
 
     def _add_all(self) -> None:
-        for i in range(self.lst_valid.count()):
-            item = self.lst_valid.item(i)
-            self._add_item(str(item.data(Qt.ItemDataRole.UserRole)))
+        names = [
+            str(self.lst_valid.item(i).data(Qt.ItemDataRole.UserRole))
+            for i in range(self.lst_valid.count())
+        ]
+        self._rebuild_lists(self.selected_block_names() + names)
 
     def _remove_selected(self) -> None:
-        for item in list(self.lst_selected.selectedItems()):
-            self.lst_selected.takeItem(self.lst_selected.row(item))
+        removed = {
+            str(item.data(Qt.ItemDataRole.UserRole))
+            for item in self.lst_selected.selectedItems()
+        }
+        self._rebuild_lists(
+            [name for name in self.selected_block_names() if name not in removed]
+        )
 
     def _remove_all(self) -> None:
-        self.lst_selected.clear()
+        self._rebuild_lists([])
 
     # ------------------------------------------------------------- End
     def _bring_to_front(self) -> None:

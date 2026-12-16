@@ -18,12 +18,14 @@ class _FakeExtractor:
         self.parsed_entries: list = []
         self.draw_args = None
         self.summary_flags: list[bool] = []
+        self.scan_calls = 0
 
     def scan_blocks(self):
+        self.scan_calls += 1
         return [{"id": 1}, {"id": 2}, {"id": 3}]
 
     def block_summary(self):
-        return [("REBAR-COL", 2), ("POS", 1)]
+        return sorted(self.block_counts.items(), key=lambda item: (-item[1], item[0]))
 
     def entries_for_blocks(self, names):
         self.calls.append(("entries_for_blocks", list(names)))
@@ -69,11 +71,34 @@ def test_dialog_lists_found_block_types_and_selects_them(qapp):
 
     dlg.btn_add_all.click()
     assert dlg.selected_block_names() == ["REBAR-COL", "POS"]
+    assert dlg.lst_valid.count() == 0          # moved out of the left list
     dlg.lst_selected.setCurrentRow(1)
     dlg.btn_remove.click()
     assert dlg.selected_block_names() == ["REBAR-COL"]
+    assert dlg.lst_valid.count() == 1          # returned to the left list
+    assert dlg.lst_valid.item(0).text().startswith("POS")
     dlg.btn_remove_all.click()
     assert dlg.selected_block_names() == []
+    assert dlg.lst_valid.count() == 2
+    # Selecting one item on the left moves only that one.
+    dlg.lst_valid.setCurrentRow(0)
+    dlg.btn_add.click()
+    assert dlg.selected_block_names() == ["REBAR-COL"]
+    assert dlg.lst_valid.count() == 1
+    assert dlg.lst_selected.count() == 1
+
+
+def test_dialog_refresh_rescans_and_keeps_selection(qapp):
+    fake = _FakeExtractor()
+    dlg = FastListoferDialog(extractor=fake)
+    dlg.btn_add_all.click()
+    assert fake.scan_calls == 1
+    dlg._on_refresh()
+    assert fake.scan_calls == 2
+    assert dlg.selected_block_names() == ["REBAR-COL", "POS"]
+    assert dlg.lst_valid.count() == 0
+    assert dlg.btn_end.isEnabled()
+    assert dlg.btn_refresh.isEnabled()
 
 
 def test_dialog_end_renumbers_draws_and_exports(qapp, monkeypatch):
