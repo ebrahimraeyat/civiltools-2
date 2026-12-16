@@ -38,6 +38,10 @@ from civiltools.building.longitudinal_rebar_sheet_listofer import (
     LongitudinalRebarDataV2,
     LongitudinalRebarExtractor,
 )
+from civiltools.building.rebar_block_parsing import (
+    parse_bar_designation,
+    parse_length,
+)
 
 #: Temporary selection-set name used while scanning block references.
 SCAN_SELECTION_SET = "CIVILTOOLS_FAST_LISTOFER_SCAN"
@@ -73,38 +77,49 @@ def pos_sort_key(pos: str | None) -> tuple[int, float, str]:
 
 
 
+def _entry_size_key(entry: dict[str, Any]) -> tuple[float, float] | None:
+    """``(diameter_mm, length_cm)`` of one cached block from its attributes."""
+    attrs = entry.get("attrs") or {}
+    designation = parse_bar_designation(str(attrs.get("DES1", "") or ""))
+    diameter = designation.diameter
+    length = parse_length(str(attrs.get("DES2", "") or ""))
+    length_cm = length[0] if length else None
+    if diameter is None or length_cm is None:
+        return None
+    return (float(diameter), round(float(length_cm), 3))
+
+
 def plan_renumber(
     entries: list[dict[str, Any]],
     start: int = 1,
 ) -> list[tuple[dict[str, Any], str]]:
-    """Return ``(entry, new_pos)`` pairs for renumbering existing positions.
+    """Group the selected blocks by diameter and length and number them.
 
-    Blocks sharing the same old POS keep sharing one new number.  Existing
-    POS values are numbered in natural order starting at *start*; blocks with
-    an empty POS each receive their own new number after them.  Pure helper so
-    the numbering rule can be tested without AutoCAD.
+    Existing ``PO`` values are ignored: every block whose ``DES1`` diameter
+    and ``DES2`` length agree gets the same new number.  Groups are numbered
+    from *start* ordered by diameter, then length; blocks without a readable
+    diameter or length each receive their own number after the groups.  Pure
+    helper so the numbering rule can be tested without AutoCAD.
     """
-    groups: dict[str, list[dict[str, Any]]] = {}
-    empty: list[dict[str, Any]] = []
+    groups: dict[tuple[float, float], list[dict[str, Any]]] = {}
+    unreadable: list[dict[str, Any]] = []
     for entry in entries:
-        attrs = entry.get("attrs") or {}
-        old_pos = str(attrs.get(POS_ATTRIBUTE, "") or "").strip()
-        if old_pos:
-            groups.setdefault(old_pos, []).append(entry)
+        key = _entry_size_key(entry)
+        if key is None:
+            unreadable.append(entry)
         else:
-            empty.append(entry)
+            groups.setdefault(key, []).append(entry)
 
     pairs: list[tuple[dict[str, Any], str]] = []
     number = int(start)
-    for old_pos in sorted(groups, key=pos_sort_key):
-        for entry in groups[old_pos]:
+    for key in sorted(groups):
+        for entry in groups[key]:
             pairs.append((entry, str(number)))
         number += 1
-    for entry in empty:
+    for entry in unreadable:
         pairs.append((entry, str(number)))
         number += 1
     return pairs
-
 
 class FastListoferExtractor(LongitudinalRebarExtractor):
     """Scan, parse and summarise annotation blocks without checking them."""
@@ -336,11 +351,12 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         entries: list[dict[str, Any]] | None = None,
         start: int = 1,
     ) -> int:
-        """Write new POS numbers into the ``PO`` attributes of the blocks.
+        """Number the selected blocks by diameter and length in their ``PO``.
 
-        Returns the number of blocks whose attribute was changed.  The cached
-        entries and parsed rows are updated too, so exports and tables made
-        afterwards use the new numbers.
+        Only *entries* (the selected blocks) are touched; other blocks in the
+        drawing are left alone.  Blocks sharing diameter and length get the
+        same new POS.  Returns the number of blocks whose attribute changed;
+        the cached entries and parsed rows are updated too.
         """
         source = self.entries if entries is None else entries
         pairs = plan_renumber(source, start)

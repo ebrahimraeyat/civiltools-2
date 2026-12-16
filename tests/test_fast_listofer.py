@@ -201,19 +201,22 @@ def test_pos_summary_and_grouped_rows_reuse_pos_grouping():
     ]
 
 
-def test_plan_renumber_keeps_shared_pos_and_numbers_naturally():
+def test_plan_renumber_groups_by_diameter_and_length_ignoring_old_pos():
     entries = [
-        {"attrs": {"PO": "10"}},
-        {"attrs": {"PO": "2"}},
-        {"attrs": {"PO": "2"}},
-        {"attrs": {"PO": ""}},
+        {"attrs": {"PO": "9", "DES1": "4T20", "DES2": "L=400"}},
+        {"attrs": {"PO": "3", "DES1": "2T12", "DES2": "L=300"}},
+        {"attrs": {"PO": "3", "DES1": "6T20", "DES2": "L=400"}},
+        {"attrs": {"PO": "1", "DES1": "T12@12", "DES2": "L=100~700"}},
+        {"attrs": {"PO": "7", "DES1": "T12", "DES2": ""}},
     ]
     pairs = plan_renumber(entries, start=1)
     new_by_id = {id(entry): new for entry, new in pairs}
-    assert new_by_id[id(entries[0])] == "2"     # old 10 -> second
-    assert new_by_id[id(entries[1])] == "1"     # old 2 -> first
-    assert new_by_id[id(entries[2])] == "1"     # same old POS, same new POS
-    assert new_by_id[id(entries[3])] == "3"     # empty POS gets its own number
+
+    assert new_by_id[id(entries[1])] == "1"     # T12, L=300
+    assert new_by_id[id(entries[3])] == "2"     # T12, mean length 400
+    assert new_by_id[id(entries[0])] == "3"     # T20, L=400
+    assert new_by_id[id(entries[2])] == "3"     # same size as entry 0
+    assert new_by_id[id(entries[4])] == "4"     # unreadable length gets its own
 
 
 def test_apply_renumber_writes_po_attribute_and_updates_rows():
@@ -225,15 +228,35 @@ def test_apply_renumber_writes_po_attribute_and_updates_rows():
     updated = ex.apply_renumber(start=10)
 
     assert updated == 3
-    assert sorted(e["attrs"]["PO"] for e in ex.entries) == ["10", "10", "11"]
+    assert sorted(e["attrs"]["PO"] for e in ex.entries) == ["10", "11", "11"]
     blocks = {b.ObjectID: b for b in doc.ModelSpace._entities}
     pos_values = {}
     for object_id, block in blocks.items():
         for att in block.GetAttributes():
             if att.TagString.strip().upper() == "PO":
                 pos_values[object_id] = att.TextString
-    assert pos_values == {1: "10", 2: "11", 3: "10"}
-    assert sorted(rd.pos for rd in ex.rebars) == ["10", "10", "11"]
+    assert pos_values == {1: "11", 2: "10", 3: "11"}
+    assert sorted(rd.pos for rd in ex.rebars) == ["10", "11", "11"]
+
+
+def test_apply_renumber_only_touches_the_selected_entries():
+    doc = _FakeDoc(_blocks())
+    ex = FastListoferExtractor(doc=doc)
+    ex.scan_blocks()
+    ex.parse_entries()
+
+    selected = ex.entries_for_blocks(["POS"])
+    updated = ex.apply_renumber(selected, start=1)
+
+    assert updated == 1
+    blocks = {b.ObjectID: b for b in doc.ModelSpace._entities}
+    pos_values = {}
+    for object_id, block in blocks.items():
+        for att in block.GetAttributes():
+            if att.TagString.strip().upper() == "PO":
+                pos_values[object_id] = att.TextString
+    assert pos_values == {1: "2", 2: "1", 3: "2"}
+    assert [e["attrs"]["PO"] for e in selected] == ["1"]
 
 
 def test_output_paths_use_the_open_drawing_name_next_to_it(tmp_path):
