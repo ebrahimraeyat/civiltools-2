@@ -15,7 +15,10 @@ The script reads every closed rectangle on layer ``Kk``:
   contains its insertion point;
 * everything is written into ONE Excel workbook and ONE DXF file next to the
   drawing: ``<drawing stem>_floor_listofer.xlsx`` and ``.dxf``;
-* the Excel workbook has one sheet per region (named
+* the Excel workbook opens with a ``Summary`` sheet: one row per region with
+  its rebar-block, POS and bar counts, total length (m) and weight (kg) per
+  diameter, and a ``TOTAL`` row adding up every region;
+* after the summary there is one sheet per region (named
   ``Block_<block>_Floor_<floor>``), each holding the POS Summary table;
 * the DXF stacks the full listofer table and the POS SUMMARY table of every
   region vertically, and each table title states the block and floor, e.g.
@@ -42,6 +45,7 @@ _SRC = _ROOT / "src"
 if _SRC.is_dir() and str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from civiltools.building import listofer_summary as _summary  # noqa: E402
 from civiltools.building import longitudinal_rebar_from_dwg as _base  # noqa: E402
 from civiltools.building.fast_listofer import FastListoferExtractor  # noqa: E402
 
@@ -83,6 +87,20 @@ class Region:
     block: str
     floor: int
     rect: KkRectangle
+
+
+@dataclass(frozen=True)
+class RegionSummary:
+    """Rebar totals of one Kk rectangle (the Summary sheet row)."""
+
+    floor: int
+    block: str
+    block_count: int
+    pos_count: int
+    bar_count: int
+    length_m: dict[int, float]
+    weight_kg: dict[int, float]
+    grand_weight_kg: float
 
 
 # ---------------------------------------------------------------- LISP read
@@ -299,6 +317,144 @@ def _new_dxf_document(target: Path, template_path: Any) -> Any:
     return new("R2010")
 
 
+def summarize_region(
+    region: Region,
+    block_count: int,
+    pos_rows: list[_summary.PosSummaryRow],
+) -> RegionSummary:
+    """Collect the rebar totals of one region for the Summary sheet."""
+    totals = _summary.pos_summary_totals(pos_rows)
+    bar_count = sum(int(row.count) for row in pos_rows if row.count is not None)
+    return RegionSummary(
+        floor=region.floor,
+        block=region.block,
+        block_count=int(block_count),
+        pos_count=len(pos_rows),
+        bar_count=bar_count,
+        length_m={
+            int(dia): round(float(totals.length_m.get(dia, 0.0)), 2)
+            for dia in totals.diameters
+        },
+        weight_kg={
+            int(dia): round(float(totals.weight_kg.get(dia, 0.0)), 2)
+            for dia in totals.diameters
+        },
+        grand_weight_kg=round(float(totals.grand_weight_kg), 2),
+    )
+
+
+def summary_headers(diameters: list[int]) -> list[str]:
+    """Header row of the Summary sheet (one length and weight column per dia)."""
+    return [
+        "Floor",
+        "Block",
+        "Rebar Blocks",
+        "POS",
+        "Total Bars",
+        *[f"T{int(d)} (m)" for d in diameters],
+        *[f"T{int(d)} (kg)" for d in diameters],
+        "TOTAL LENGTH (m)",
+        "TOTAL WEIGHT (Kg)",
+    ]
+
+
+def summary_row_values(summary: RegionSummary, diameters: list[int]) -> list[Any]:
+    """Cell values of one region row of the Summary sheet."""
+    total_length = round(
+        sum(float(summary.length_m.get(d, 0.0)) for d in diameters), 2
+    )
+    return [
+        summary.floor,
+        summary.block,
+        summary.block_count,
+        summary.pos_count,
+        summary.bar_count,
+        *[round(float(summary.length_m.get(d, 0.0)), 2) for d in diameters],
+        *[round(float(summary.weight_kg.get(d, 0.0)), 2) for d in diameters],
+        total_length,
+        round(float(summary.grand_weight_kg), 2),
+    ]
+
+
+def summary_total_values(
+    summaries: list[RegionSummary],
+    diameters: list[int],
+) -> list[Any]:
+    """Cell values of the Summary sheet TOTAL row (adds up every region row)."""
+    length_values = [
+        round(sum(float(s.length_m.get(d, 0.0)) for s in summaries), 2)
+        for d in diameters
+    ]
+    weight_values = [
+        round(sum(float(s.weight_kg.get(d, 0.0)) for s in summaries), 2)
+        for d in diameters
+    ]
+    return [
+        "TOTAL",
+        f"{len(summaries)} regions",
+        sum(s.block_count for s in summaries),
+        sum(s.pos_count for s in summaries),
+        sum(s.bar_count for s in summaries),
+        *length_values,
+        *weight_values,
+        round(sum(length_values), 2),
+        round(sum(float(s.grand_weight_kg) for s in summaries), 2),
+    ]
+
+
+def _write_summary_sheet(
+    ws: Any,
+    summaries: list[RegionSummary],
+    diameters: list[int],
+) -> None:
+    """Write the Summary sheet: one row per region plus a TOTAL row."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    thin = Side(style="thin")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    hdr_fill = PatternFill("solid", fgColor="D9E1F2")
+    sum_fill = PatternFill("solid", fgColor="F2F2F2")
+    bold = Font(bold=True)
+
+    headers = summary_headers(diameters)
+    for column, header in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=column, value=header)
+        cell.border, cell.alignment, cell.fill, cell.font = (
+            border, center, hdr_fill, bold
+        )
+    ws.freeze_panes = "A2"
+
+    fixed = 5
+    measure_start = fixed + 1
+    for row_index, summary in enumerate(summaries, 2):
+        values = summary_row_values(summary, diameters)
+        for column, value in enumerate(values, 1):
+            cell = ws.cell(row=row_index, column=column, value=value)
+            cell.border, cell.alignment = border, center
+            if column >= measure_start:
+                cell.number_format = "0.00"
+            elif column >= 3:
+                cell.number_format = "#,##0"
+
+    total_row = len(summaries) + 2
+    totals = summary_total_values(summaries, diameters)
+    for column, value in enumerate(totals, 1):
+        cell = ws.cell(row=total_row, column=column, value=value)
+        cell.border, cell.alignment, cell.fill, cell.font = (
+            border, center, sum_fill, bold
+        )
+        if column >= measure_start:
+            cell.number_format = "0.00"
+        elif column >= 3:
+            cell.number_format = "#,##0"
+
+    widths = [7, 7, 13, 7, 11] + [10] * (2 * len(diameters)) + [16, 17]
+    for column, width in enumerate(widths, 1):
+        ws.column_dimensions[get_column_letter(column)].width = width
+
+
 def write_combined(
     extractor: FastListoferExtractor,
     regions: list[Region],
@@ -308,7 +464,7 @@ def write_combined(
     *,
     summary: bool = True,
 ) -> int:
-    """Write one Excel workbook (sheet per region) and one DXF (tables stacked)."""
+    """Write one Excel workbook (Summary + sheet per region) and one DXF."""
     from openpyxl import Workbook
 
     excel_path.parent.mkdir(parents=True, exist_ok=True)
@@ -323,6 +479,7 @@ def write_combined(
     text_h = extractor._table_text_height(scale)
     y_cursor = 0.0
     written = 0
+    region_summaries: list[RegionSummary] = []
 
     for region, region_entries in zip(regions, buckets):
         if not region_entries:
@@ -331,6 +488,9 @@ def write_combined(
         extractor.parse_entries(region_entries)
         label = _region_label(region)
         pos_rows = extractor.pos_summary()
+        region_summaries.append(
+            summarize_region(region, len(region_entries), pos_rows)
+        )
         ws = wb.create_sheet(_sheet_name(label))
         extractor._write_pos_summary_sheet(ws, pos_rows, summary=summary)
 
@@ -383,6 +543,19 @@ def write_combined(
 
     if not wb.sheetnames:
         raise RuntimeError("No rebar block was found inside any Kk rectangle.")
+    diameters = sorted(
+        {dia for region_summary in region_summaries
+         for dia in region_summary.length_m}
+    )
+    summary_ws = wb.create_sheet("Summary", 0)
+    _write_summary_sheet(summary_ws, region_summaries, diameters)
+    summary_totals = summary_total_values(region_summaries, diameters)
+    print(
+        f"Summary: {len(region_summaries)} region(s), "
+        f"{summary_totals[4]} bar(s), "
+        f"total length {summary_totals[-2]:.2f} m, "
+        f"total weight {summary_totals[-1]:.2f} kg"
+    )
     wb.calculation.fullCalcOnLoad = True
     wb.save(str(excel_path))
     dxf_doc.saveas(str(dxf_path))
