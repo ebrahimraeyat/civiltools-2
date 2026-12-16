@@ -1710,6 +1710,7 @@ class LongitudinalRebarFromDwg:
         code, params = parse_shape(row.shape)
         bends = shape_bends(code, params)
         return SimpleNamespace(
+            pos=row.pos,
             shape_code=code,
             shape_type=shape_type_from_code(code),
             shape_params=bends,

@@ -196,3 +196,17 @@ def test_rebar_data_uses_repeated_designation_when_count_is_missing():
                          des1="2x2T12", des3="TI", block_id=32)
     item = pos_items_from_rebar_data([rd])[0]
     assert item.count == 4
+
+
+def test_pos_shape_row_carries_pos_and_shape_for_drawing():
+    from civiltools.building.longitudinal_rebar_from_dwg import LongitudinalRebarFromDwg
+
+    row = listofer_summary.PosSummaryRow(
+        pos="12", count=4, diameter=20, length_cm=400.0, shape="TO400,600")
+    shape_rd = LongitudinalRebarFromDwg._pos_shape_row(row)
+    assert shape_rd.pos == "12"
+    assert shape_rd.shape_code == "TO"
+    assert shape_rd.length == 400.0
+    attrs = LongitudinalRebarFromDwg._shape_attr_values(shape_rd)
+    assert attrs["L1"] == "400"
+    assert attrs["L2"] == "600"
