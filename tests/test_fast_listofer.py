@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from civiltools.building.fast_listofer import FastListoferExtractor
+from civiltools.building.fast_listofer import FastListoferExtractor, plan_renumber
 
 
 class _FakeAttr:
@@ -47,6 +47,12 @@ class _FakeDoc:
     def __init__(self, entities: list[object]) -> None:
         self.ModelSpace = _FakeMsp(entities)
         self.Name = "Drawing1.dwg"
+        self._by_handle = {
+            e.Handle: e for e in entities if hasattr(e, "Handle")
+        }
+
+    def HandleToObject(self, handle: str):  # noqa: N802 - matches AutoCAD COM API
+        return self._by_handle[handle]
 
 
 @pytest.fixture(autouse=True)
@@ -141,3 +147,38 @@ def test_pos_summary_and_grouped_rows_reuse_pos_grouping():
         ("2", 20, 20),
         ("5", 24, 12),
     ]
+
+
+def test_plan_renumber_keeps_shared_pos_and_numbers_naturally():
+    entries = [
+        {"attrs": {"PO": "10"}},
+        {"attrs": {"PO": "2"}},
+        {"attrs": {"PO": "2"}},
+        {"attrs": {"PO": ""}},
+    ]
+    pairs = plan_renumber(entries, start=1)
+    new_by_id = {id(entry): new for entry, new in pairs}
+    assert new_by_id[id(entries[0])] == "2"     # old 10 -> second
+    assert new_by_id[id(entries[1])] == "1"     # old 2 -> first
+    assert new_by_id[id(entries[2])] == "1"     # same old POS, same new POS
+    assert new_by_id[id(entries[3])] == "3"     # empty POS gets its own number
+
+
+def test_apply_renumber_writes_po_attribute_and_updates_rows():
+    doc = _FakeDoc(_blocks())
+    ex = FastListoferExtractor(doc=doc)
+    ex.scan_blocks()
+    ex.parse_entries()
+
+    updated = ex.apply_renumber(start=10)
+
+    assert updated == 3
+    assert sorted(e["attrs"]["PO"] for e in ex.entries) == ["10", "10", "11"]
+    blocks = {b.ObjectID: b for b in doc.ModelSpace._entities}
+    pos_values = {}
+    for object_id, block in blocks.items():
+        for att in block.GetAttributes():
+            if att.TagString.strip().upper() == "PO":
+                pos_values[object_id] = att.TextString
+    assert pos_values == {1: "10", 2: "11", 3: "10"}
+    assert sorted(rd.pos for rd in ex.rebars) == ["10", "10", "11"]

@@ -38,6 +38,8 @@ from civiltools.building.longitudinal_rebar_sheet_listofer import (
 
 #: Temporary selection-set name used while scanning block references.
 SCAN_SELECTION_SET = "CIVILTOOLS_FAST_LISTOFER_SCAN"
+#: Attribute tag that carries the position number in civilTools blocks.
+POS_ATTRIBUTE = "PO"
 
 
 @dataclass
@@ -65,6 +67,40 @@ def pos_sort_key(pos: str | None) -> tuple[int, float, str]:
     if match:
         return (0, float(match.group(1)), text)
     return (1, 0.0, text)
+
+
+
+def plan_renumber(
+    entries: list[dict[str, Any]],
+    start: int = 1,
+) -> list[tuple[dict[str, Any], str]]:
+    """Return ``(entry, new_pos)`` pairs for renumbering existing positions.
+
+    Blocks sharing the same old POS keep sharing one new number.  Existing
+    POS values are numbered in natural order starting at *start*; blocks with
+    an empty POS each receive their own new number after them.  Pure helper so
+    the numbering rule can be tested without AutoCAD.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    empty: list[dict[str, Any]] = []
+    for entry in entries:
+        attrs = entry.get("attrs") or {}
+        old_pos = str(attrs.get(POS_ATTRIBUTE, "") or "").strip()
+        if old_pos:
+            groups.setdefault(old_pos, []).append(entry)
+        else:
+            empty.append(entry)
+
+    pairs: list[tuple[dict[str, Any], str]] = []
+    number = int(start)
+    for old_pos in sorted(groups, key=pos_sort_key):
+        for entry in groups[old_pos]:
+            pairs.append((entry, str(number)))
+        number += 1
+    for entry in empty:
+        pairs.append((entry, str(number)))
+        number += 1
+    return pairs
 
 
 class FastListoferExtractor(LongitudinalRebarExtractor):
@@ -290,3 +326,61 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
                 str(getattr(rd, "shape_code", "") or ""),
             ),
         )
+
+    # --------------------------------------------------------- renumbering
+    def apply_renumber(
+        self,
+        entries: list[dict[str, Any]] | None = None,
+        start: int = 1,
+    ) -> int:
+        """Write new POS numbers into the ``PO`` attributes of the blocks.
+
+        Returns the number of blocks whose attribute was changed.  The cached
+        entries and parsed rows are updated too, so exports and tables made
+        afterwards use the new numbers.
+        """
+        source = self.entries if entries is None else entries
+        pairs = plan_renumber(source, start)
+        updated = 0
+        for entry, new_pos in pairs:
+            attrs = entry.setdefault("attrs", {})
+            old_pos = str(attrs.get(POS_ATTRIBUTE, "") or "").strip()
+            attrs[POS_ATTRIBUTE] = new_pos
+            if old_pos != new_pos and self._write_pos_attribute(entry, new_pos):
+                updated += 1
+        pos_by_id = {
+            entry.get("id"): str((entry.get("attrs") or {}).get(POS_ATTRIBUTE, ""))
+            for entry in source
+        }
+        for rd in self.rebars:
+            block_id = getattr(rd, "block_id", None)
+            if block_id in pos_by_id:
+                rd.pos = pos_by_id[block_id]
+        return updated
+
+    def _write_pos_attribute(self, entry: dict[str, Any], value: str) -> bool:
+        """Set the PO attribute of one cached block via its handle/object."""
+        block = None
+        handle = str(entry.get("handle") or "")
+        if handle:
+            try:
+                block = self.doc.HandleToObject(handle)
+            except Exception:
+                block = None
+        if block is None:
+            block = entry.get("object")
+        if block is None:
+            return False
+        try:
+            block = self._dispatch(block)
+            for att in block.GetAttributes():
+                try:
+                    tag = str(getattr(att, "TagString", "") or "").strip().upper()
+                    if tag == POS_ATTRIBUTE:
+                        att.TextString = str(value)
+                        return True
+                except Exception:
+                    continue
+        except Exception:
+            return False
+        return False
