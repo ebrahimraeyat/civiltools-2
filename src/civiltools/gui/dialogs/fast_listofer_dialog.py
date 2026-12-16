@@ -311,6 +311,23 @@ class FastListoferDialog(QDialog):
 
         self.hide()
         QApplication.processEvents()
+        selected = self.extractor.select_blocks_lisp()
+        if selected is None:
+            self._bring_to_front()
+            return
+        if selected:
+            filtered = [
+                e for e in entries
+                if str(e.get("handle", "") or "").upper() in selected
+            ]
+            if not filtered:
+                self._bring_to_front()
+                QMessageBox.warning(
+                    self, "Listofer",
+                    "None of the selected objects is a rebar block of the selected types.",
+                )
+                return
+            entries = filtered
         point = self.extractor.pick_point()
         if point is None:
             self._bring_to_front()

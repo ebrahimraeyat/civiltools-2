@@ -19,6 +19,7 @@ class _FakeExtractor:
         self.draw_args = None
         self.summary_flags: list[bool] = []
         self.scan_calls = 0
+        self.selection: set[str] = set()
 
     def scan_blocks(self):
         self.scan_calls += 1
@@ -29,7 +30,14 @@ class _FakeExtractor:
 
     def entries_for_blocks(self, names):
         self.calls.append(("entries_for_blocks", list(names)))
-        return [{"id": 1, "attrs": {"PO": "2"}}, {"id": 2, "attrs": {"PO": "5"}}]
+        return [
+            {"id": 1, "handle": "F1", "attrs": {"PO": "2"}},
+            {"id": 2, "handle": "F2", "attrs": {"PO": "5"}},
+        ]
+
+    def select_blocks_lisp(self):
+        self.calls.append(("select_blocks_lisp",))
+        return {name.upper() for name in self.selection}
 
     def pick_point(self):
         self.calls.append(("pick_point",))
@@ -124,9 +132,47 @@ def test_dialog_end_renumbers_draws_and_exports(qapp, monkeypatch):
     assert fake.draw_args == ((10.0, 20.0), False)
     assert fake.summary_flags == [False, False]
     assert [c[0] for c in fake.calls] == [
-        "entries_for_blocks", "pick_point", "apply_renumber", "parse_entries",
-        "draw_tables", "export_excel", "export_dxf",
+        "entries_for_blocks", "select_blocks_lisp", "pick_point",
+        "apply_renumber", "parse_entries", "draw_tables", "export_excel",
+        "export_dxf",
     ]
+
+
+def test_dialog_end_filters_blocks_by_autocad_object_selection(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    fake = _FakeExtractor()
+    fake.selection = {"f2"}
+    dlg = FastListoferDialog(extractor=fake)
+    dlg.btn_add_all.click()
+
+    dlg._on_end()
+
+    assert [e["handle"] for e in fake.parsed_entries] == ["F2"]
+    assert fake.draw_args == ((10.0, 20.0), True)
+
+
+def test_dialog_end_warns_when_selected_objects_match_no_chosen_block(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    warnings: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(
+        QMessageBox, "warning",
+        lambda parent, title, text, *a, **k: warnings.append(text),
+    )
+    fake = _FakeExtractor()
+    fake.selection = {"ZZZZ"}
+    dlg = FastListoferDialog(extractor=fake)
+    dlg.btn_add_all.click()
+
+    dlg._on_end()
+
+    assert warnings and "None of the selected objects" in warnings[0]
+    assert "pick_point" not in [c[0] for c in fake.calls]
+    assert dlg.result is None
 
 
 def test_dialog_new_sequence_renumbers_even_without_checkbox(qapp, monkeypatch):

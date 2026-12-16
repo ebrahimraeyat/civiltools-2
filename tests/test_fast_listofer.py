@@ -398,11 +398,13 @@ class _FakeLispDoc(_FakeDoc):
     """Fake drawing that answers SendCommand LISP by writing marker files."""
 
     def __init__(self, entities, scan_lines=None, pick_result="OK|12.5|34.0",
-                 answer=True) -> None:
+                 answer=True, selection_handles=None) -> None:
         super().__init__(entities)
         self.scan_lines = list(scan_lines or [])
         self.pick_result = pick_result
         self.answer = answer
+        self.selection_handles = list(selection_handles or [])
+        self.draw_lines: list[str] = []
         self.commands: list[str] = []
         self.activated = 0
 
@@ -421,7 +423,16 @@ class _FakeLispDoc(_FakeDoc):
         marker = next((p for p in paths if p.endswith(".done")), None)
         if target is None or marker is None:
             return
-        if "getpoint" in command:
+        if "entmake" in command:
+            self.draw_lines = (
+                _Path(target).read_text(encoding="utf-8").splitlines()
+                if _Path(target).exists() else []
+            )
+            _Path(marker).write_text("", encoding="utf-8")
+            return
+        if "Select the rebar blocks" in command:
+            text = "\n".join(self.selection_handles)
+        elif "getpoint" in command:
             text = self.pick_result
         else:
             text = "\n".join(self.scan_lines)
@@ -506,6 +517,21 @@ def test_pick_point_returns_none_when_lisp_does_not_answer():
     assert len(doc.commands) == 1
 
 
+def test_select_blocks_lisp_returns_selected_block_handles():
+    doc = _FakeLispDoc(_blocks(), selection_handles=["A1", "a2"])
+    ex = FastListoferExtractor(doc=doc)
+    assert ex.select_blocks_lisp(timeout=1.0, poll=0.01) == {"A1", "A2"}
+    assert len(doc.commands) == 1
+    assert "Select the rebar blocks" in doc.commands[0]
+    assert '(0 . "INSERT")' in doc.commands[0]
+
+
+def test_select_blocks_lisp_returns_empty_set_on_enter():
+    doc = _FakeLispDoc(_blocks(), selection_handles=[])
+    ex = FastListoferExtractor(doc=doc)
+    assert ex.select_blocks_lisp(timeout=1.0, poll=0.01) == set()
+
+
 def test_lisp_scan_parse_handles_commas_in_numbers():
     from civiltools.building.fast_listofer import _read_scan_file
 
@@ -525,11 +551,13 @@ def test_lisp_expressions_have_balanced_parentheses():
     from civiltools.building.fast_listofer import (
         _BLOCK_SCAN_LISP,
         _PICK_POINT_LISP,
+        _SELECT_BLOCKS_LISP,
         _lisp_string,
     )
 
     expressions = [
         _BLOCK_SCAN_LISP.format(path="C:/tmp/a.txt", marker="C:/tmp/a.done"),
+        _SELECT_BLOCKS_LISP.format(path="C:/tmp/s.txt", marker="C:/tmp/s.done"),
         _PICK_POINT_LISP.format(
             prompt=_lisp_string("Pick: "), path="C:/tmp/b.txt", marker="C:/tmp/b.done"
         ),

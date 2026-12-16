@@ -93,6 +93,20 @@ _BLOCK_SCAN_LISP = (
     ' (if f (close f)) (close (open "{marker}" "w")) (princ))'
 )
 
+#: LISP that lets the user select rebar blocks in AutoCAD and writes their
+#: handles (one per line).  Pressing Enter returns nil and writes an empty
+#: file, which means "use every block of the chosen types".
+_SELECT_BLOCKS_LISP = (
+    "(progn (vl-load-com)"
+    ' (setq ss (ssget "Select the rebar blocks for the listofer (Enter to use all): "'
+    " '((0 . \"INSERT\"))) f (open \"{path}\" \"w\") i 0)"
+    " (if ss (repeat (sslength ss)"
+    "  (setq e (ssname ss i))"
+    "  (write-line (cdr (assoc 5 (entget e))) f)"
+    "  (setq i (1+ i))))"
+    ' (if f (close f)) (close (open "{marker}" "w")) (princ))'
+)
+
 #: LISP that asks for a point with AutoCAD's own getpoint prompt and writes
 #: ``OK|x|y`` or ``CANCELLED`` before closing the marker file.
 _PICK_POINT_LISP = (
@@ -533,6 +547,57 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
                 "object": obj,
             })
         return entries
+
+    def select_blocks_lisp(
+        self,
+        timeout: float = PICK_TIMEOUT,
+        poll: float = LISP_POLL,
+    ) -> set[str] | None:
+        """Let the user select rebar blocks in AutoCAD with LISP ``ssget``.
+
+        Returns the selected block handles, an empty set when the user just
+        presses Enter (use all of the types chosen in the dialog), or
+        ``None`` when the selection could not be completed.
+        """
+        if not self.wait_for_document():
+            return None
+        send = getattr(self.doc, "SendCommand", None)
+        if send is None:
+            return set()
+        folder = Path(tempfile.gettempdir())
+        stem = f"civiltools_sel_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        target = folder / f"{stem}.txt"
+        marker = folder / f"{stem}.done"
+        lisp = _SELECT_BLOCKS_LISP.format(path=_fwd(target), marker=_fwd(marker))
+        sent = False
+        for attempt in range(2):
+            try:
+                self.focus_autocad()
+                send(lisp + "\n")
+                sent = True
+                break
+            except Exception:
+                if attempt == 0:
+                    self.wait_for_document(tries=4, delay=0.1)
+        if not sent:
+            _unlink_quietly(target)
+            _unlink_quietly(marker)
+            return None
+        try:
+            if not _wait_for_marker(marker, timeout, poll):
+                return None
+            try:
+                text = target.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            return {
+                line.strip().upper()
+                for line in text.splitlines()
+                if line.strip()
+            }
+        finally:
+            _unlink_quietly(target)
+            _unlink_quietly(marker)
 
     def pick_point(
         self,
