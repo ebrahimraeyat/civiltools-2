@@ -5,9 +5,11 @@ units, text height, optional POS renumbering and whether the steel schedule
 summary rows are drawn.  Every row comes from the block attributes only; no
 leader/geometry/count checks are run, so the scan and the drawing stay fast.
 
-Pressing End hides the dialog, asks for the insertion point in AutoCAD, draws
-the full listofer and the POS summary table, and writes ``<dwg stem>.xlsx`` and
-``<dwg stem>.dxf`` next to the open drawing.
+Pressing End lets the user select rebar blocks in AutoCAD (Enter = all of the
+chosen block types) and then writes ``<dwg stem>.xlsx`` (POS summary sheet
+only) and ``<dwg stem>.dxf`` next to the open drawing, opening the DXF
+afterwards.  Drawing the table inside the open AutoCAD drawing is currently
+disabled by ``DRAW_IN_AUTOCAD``.
 """
 
 from __future__ import annotations
@@ -34,6 +36,11 @@ from PySide6.QtWidgets import (
 )
 
 from civiltools.building.fast_listofer import FastListoferExtractor
+
+#: Temporarily disabled: skip inserting the POS SUMMARY table into the open
+#: AutoCAD drawing; only the DXF and Excel files are produced (and the DXF is
+#: opened afterwards).  Set back to ``True`` to draw in AutoCAD again.
+DRAW_IN_AUTOCAD = False
 
 
 class FastListoferDialog(QDialog):
@@ -328,10 +335,12 @@ class FastListoferDialog(QDialog):
                 )
                 return
             entries = filtered
-        point = self.extractor.pick_point()
-        if point is None:
-            self._bring_to_front()
-            return
+        point = None
+        if DRAW_IN_AUTOCAD:
+            point = self.extractor.pick_point()
+            if point is None:
+                self._bring_to_front()
+                return
 
         renumber = self.cb_renumber.isChecked() or self.rb_new.isChecked()
         summary = self.cb_summary.isChecked()
@@ -344,13 +353,19 @@ class FastListoferDialog(QDialog):
                     entries, start=int(self.sp_start.value())
                 )
             self.extractor.parse_entries(entries)
-            # Only the POS SUMMARY table is drawn inside AutoCAD; the full
-            # listofer still goes to the Excel and DXF files.
-            drawn = self.extractor.draw_tables(
-                point, summary=summary, draw_full=False
-            )
+            drawn = {"full_rows": 0, "pos_rows": 0}
+            if DRAW_IN_AUTOCAD:
+                # Only the POS SUMMARY table is drawn inside AutoCAD; the
+                # full listofer still goes to the Excel and DXF files.
+                drawn = self.extractor.draw_tables(
+                    point, summary=summary, draw_full=False
+                )
+            else:
+                pos_rows = getattr(self.extractor, "pos_summary", None)
+                if callable(pos_rows):
+                    drawn["pos_rows"] = len(pos_rows())
             excel_path = self.extractor.export_excel(summary=summary)
-            dxf_path = self.extractor.export_dxf(summary=summary)
+            dxf_path = self.extractor.export_dxf(summary=summary, open_file=True)
         except Exception:
             QApplication.restoreOverrideCursor()
             self._bring_to_front()

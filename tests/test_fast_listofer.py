@@ -298,7 +298,7 @@ def test_output_paths_use_the_open_drawing_name_next_to_it(tmp_path):
     assert ex.default_dxf_path() == tmp_path / "plan_listofer.dxf"
 
 
-def test_export_excel_writes_full_listofer_and_pos_summary(tmp_path):
+def test_export_excel_writes_only_the_pos_summary_sheet(tmp_path):
     from openpyxl import load_workbook
 
     doc = _FakeDoc(_blocks())
@@ -309,7 +309,7 @@ def test_export_excel_writes_full_listofer_and_pos_summary(tmp_path):
 
     assert target.exists()
     wb = load_workbook(target)
-    assert "POS Summary" in wb.sheetnames
+    assert wb.sheetnames == ["POS Summary"]
     ws = wb["POS Summary"]
     headers = [ws.cell(row=1, column=c).value
                for c in range(1, ws.max_column + 1)]
@@ -317,9 +317,8 @@ def test_export_excel_writes_full_listofer_and_pos_summary(tmp_path):
     assert [ws.cell(row=r, column=1).value for r in (2, 3)] == [2, 5]
     assert ws.cell(row=2, column=2).value == "T20"
     assert ws.cell(row=3, column=2).value == "T12@12"
-    full = wb["grouped"]
-    assert full.cell(row=1, column=2).value == "POS"
-    assert [full.cell(row=r, column=2).value for r in (2, 3)] == [2, 5]
+    assert "TOTAL LENGTH (m)" in [ws.cell(row=r, column=1).value
+                                  for r in range(1, ws.max_row + 1)]
 
 
 def test_export_dxf_writes_both_tables(tmp_path):
@@ -796,3 +795,25 @@ def test_apply_renumber_uses_lisp_batch_when_available():
     assert doc.update_lines == ["A2|1"]
     assert {e["handle"]: e["attrs"]["PO"] for e in entries} == {"A1": "2", "A2": "1"}
     assert {rd.des1: rd.pos for rd in ex.rebars} == {"16T20": "2", "T12@12": "1"}
+
+
+def test_export_dxf_opens_the_saved_file_only_when_asked(tmp_path, monkeypatch):
+    import os
+
+    from civiltools.building import fast_listofer as mod
+
+    opened: list[str] = []
+    monkeypatch.setattr(os, "startfile", lambda path: opened.append(path), raising=False)
+    doc = _FakeDoc(_blocks())
+    ex = FastListoferExtractor(doc=doc)
+    ex.scan_blocks()
+    ex.parse_entries()
+
+    ex.export_dxf(tmp_path / "plain.dxf")
+    assert opened == []
+
+    target = ex.export_dxf(tmp_path / "opened.dxf", open_file=True)
+    if mod.os.name == "nt":
+        assert opened == [str(target)]
+    else:
+        assert opened == []

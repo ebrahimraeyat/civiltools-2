@@ -950,8 +950,9 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
     ) -> Path:
         """Write ``<dwg stem>.xlsx`` next to the open drawing.
 
-        One sheet holds the full listofer grouped by POS (same layout as the
-        other listofers) and a second sheet holds the POS summary table.
+        The workbook holds only the POS summary sheet (one row per POS with
+        its counts added up, plus the optional steel schedule).  The long
+        grouped listofer sheet is intentionally not written.
         """
         if not self.rebars:
             raise ValueError("No rebar block has been parsed; call parse_entries() first.")
@@ -961,10 +962,16 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
             target = target.with_suffix(".xlsx")
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        super().export_excel(target, view_mode="grouped")
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        wb.remove(wb.active)
         pos_rows = self.pos_summary()
+        ws = wb.create_sheet("POS Summary")
         if pos_rows:
-            self._append_pos_summary_sheet(target, pos_rows, summary=summary)
+            self._write_pos_summary_sheet(ws, pos_rows, summary=summary)
+        wb.calculation.fullCalcOnLoad = True
+        wb.save(str(target))
         return target
 
     def _append_pos_summary_sheet(
@@ -975,11 +982,23 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         summary: bool = True,
     ) -> None:
         from openpyxl import load_workbook
-        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-        from openpyxl.utils import get_column_letter
 
         wb = load_workbook(target)
         ws = wb.create_sheet("POS Summary")
+        self._write_pos_summary_sheet(ws, rows, summary=summary)
+        wb.calculation.fullCalcOnLoad = True
+        wb.save(str(target))
+
+    def _write_pos_summary_sheet(
+        self,
+        ws: Any,
+        rows: list[listofer_summary.PosSummaryRow],
+        *,
+        summary: bool = True,
+    ) -> None:
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+
         thin = Side(style="thin")
         border = Border(left=thin, right=thin, top=thin, bottom=thin)
         center = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -1046,8 +1065,6 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         widths = [7, 10, 22, 14, 8, 8, 8] + [9] * len(dias)
         for c, w in enumerate(widths, 1):
             ws.column_dimensions[get_column_letter(c)].width = w
-        wb.calculation.fullCalcOnLoad = True
-        wb.save(str(target))
 
     # ------------------------------------------------------------- DXF out
     def export_dxf(
@@ -1057,11 +1074,13 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         scale: float | None = None,
         summary: bool = True,
         pos_summary: bool = True,
+        open_file: bool = False,
     ) -> Path:
         """Write ``<dwg stem>.dxf`` next to the open drawing.
 
         The file contains the full listofer table and, below it, the POS
-        summary table; shape cells use the template's shape blocks.
+        summary table; shape cells use the template's shape blocks.  With
+        ``open_file`` the saved DXF is opened in its default application.
         """
         if not self.rebars:
             raise ValueError("No rebar block has been parsed; call parse_entries() first.")
@@ -1120,6 +1139,11 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
                     summary=summary, title="POS SUMMARY",
                 )
         dxf_doc.saveas(str(target))
+        if open_file and os.name == "nt":
+            try:
+                os.startfile(str(target))
+            except OSError:
+                pass
         return target
 
     def _draw_pos_summary_dxf(

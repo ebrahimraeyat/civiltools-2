@@ -19,6 +19,7 @@ class _FakeExtractor:
         self.draw_args = None
         self.draw_kwargs: dict = {}
         self.summary_flags: list[bool] = []
+        self.dxf_open_flags: list[bool] = []
         self.scan_calls = 0
         self.selection: set[str] = set()
 
@@ -66,9 +67,10 @@ class _FakeExtractor:
         self.summary_flags.append(summary)
         return Path("C:/drawings/Drawing1.xlsx")
 
-    def export_dxf(self, summary=True):
+    def export_dxf(self, summary=True, **kwargs):
         self.calls.append(("export_dxf", summary))
         self.summary_flags.append(summary)
+        self.dxf_open_flags.append(bool(kwargs.get("open_file", False)))
         return Path("C:/drawings/Drawing1.dxf")
 
 
@@ -114,6 +116,9 @@ def test_dialog_refresh_rescans_and_keeps_selection(qapp):
 def test_dialog_end_renumbers_draws_and_exports(qapp, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.fast_listofer_dialog.DRAW_IN_AUTOCAD", True
+    )
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
     fake = _FakeExtractor()
@@ -134,6 +139,7 @@ def test_dialog_end_renumbers_draws_and_exports(qapp, monkeypatch):
     assert fake.draw_args == ((10.0, 20.0), False)
     assert fake.draw_kwargs == {"draw_full": False}
     assert fake.summary_flags == [False, False]
+    assert fake.dxf_open_flags == [True]
     assert [c[0] for c in fake.calls] == [
         "entries_for_blocks", "select_blocks_lisp", "pick_point",
         "apply_renumber", "parse_entries", "draw_tables", "export_excel",
@@ -141,9 +147,35 @@ def test_dialog_end_renumbers_draws_and_exports(qapp, monkeypatch):
     ]
 
 
+def test_dialog_end_skips_autocad_drawing_and_opens_the_dxf(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.fast_listofer_dialog.DRAW_IN_AUTOCAD", False
+    )
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    fake = _FakeExtractor()
+    dlg = FastListoferDialog(extractor=fake)
+    dlg.btn_add_all.click()
+
+    dlg._on_end()
+
+    assert dlg.result is not None and dlg.result.ok
+    assert fake.draw_args is None
+    assert fake.dxf_open_flags == [True]
+    assert [c[0] for c in fake.calls] == [
+        "entries_for_blocks", "select_blocks_lisp", "parse_entries",
+        "export_excel", "export_dxf",
+    ]
+
+
 def test_dialog_end_filters_blocks_by_autocad_object_selection(qapp, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.fast_listofer_dialog.DRAW_IN_AUTOCAD", True
+    )
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
     fake = _FakeExtractor()
@@ -220,7 +252,10 @@ def test_dialog_is_shown_before_connecting_and_scanning(qtbot, monkeypatch):
     assert dlg.btn_end.isEnabled()
 
 
-def test_dialog_returns_to_front_when_point_pick_is_cancelled(qapp):
+def test_dialog_returns_to_front_when_point_pick_is_cancelled(qapp, monkeypatch):
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.fast_listofer_dialog.DRAW_IN_AUTOCAD", True
+    )
     fake = _FakeExtractor()
     fake.pick_point = lambda: (fake.calls.append(("pick_point",)), None)[1]
     dlg = FastListoferDialog(extractor=fake)
