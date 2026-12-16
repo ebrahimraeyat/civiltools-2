@@ -17,6 +17,7 @@ class _FakeExtractor:
         self.renumber_start = None
         self.parsed_entries: list = []
         self.draw_args = None
+        self.draw_kwargs: dict = {}
         self.summary_flags: list[bool] = []
         self.scan_calls = 0
         self.selection: set[str] = set()
@@ -57,7 +58,8 @@ class _FakeExtractor:
     def draw_tables(self, point, summary=True, **kwargs):
         self.calls.append(("draw_tables", point, summary))
         self.draw_args = (point, summary)
-        return {"full_rows": 2, "pos_rows": 2}
+        self.draw_kwargs = dict(kwargs)
+        return {"full_rows": 0, "pos_rows": 2}
 
     def export_excel(self, summary=True):
         self.calls.append(("export_excel", summary))
@@ -130,6 +132,7 @@ def test_dialog_end_renumbers_draws_and_exports(qapp, monkeypatch):
     assert fake.text_height == 0.35
     assert fake.renumber_start == 10
     assert fake.draw_args == ((10.0, 20.0), False)
+    assert fake.draw_kwargs == {"draw_full": False}
     assert fake.summary_flags == [False, False]
     assert [c[0] for c in fake.calls] == [
         "entries_for_blocks", "select_blocks_lisp", "pick_point",
@@ -152,6 +155,7 @@ def test_dialog_end_filters_blocks_by_autocad_object_selection(qapp, monkeypatch
 
     assert [e["handle"] for e in fake.parsed_entries] == ["F2"]
     assert fake.draw_args == ((10.0, 20.0), True)
+    assert fake.draw_kwargs == {"draw_full": False}
 
 
 def test_dialog_end_warns_when_selected_objects_match_no_chosen_block(qapp, monkeypatch):

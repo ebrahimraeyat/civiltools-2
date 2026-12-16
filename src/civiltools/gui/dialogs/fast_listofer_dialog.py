@@ -344,7 +344,11 @@ class FastListoferDialog(QDialog):
                     entries, start=int(self.sp_start.value())
                 )
             self.extractor.parse_entries(entries)
-            drawn = self.extractor.draw_tables(point, summary=summary)
+            # Only the POS SUMMARY table is drawn inside AutoCAD; the full
+            # listofer still goes to the Excel and DXF files.
+            drawn = self.extractor.draw_tables(
+                point, summary=summary, draw_full=False
+            )
             excel_path = self.extractor.export_excel(summary=summary)
             dxf_path = self.extractor.export_dxf(summary=summary)
         except Exception:
@@ -361,14 +365,12 @@ class FastListoferDialog(QDialog):
             headers=["Item", "Value"],
             rows=[
                 ["Blocks", len(entries)],
-                ["Full listofer rows", drawn.get("full_rows", 0)],
                 ["POS rows", drawn.get("pos_rows", 0)],
                 ["Excel", str(excel_path)],
                 ["DXF", str(dxf_path)],
             ],
             summary=(
-                f"{len(entries)} block(s), {drawn.get('full_rows', 0)} listofer row(s), "
-                f"{drawn.get('pos_rows', 0)} POS row(s)."
+                f"{len(entries)} block(s), {drawn.get('pos_rows', 0)} POS row(s)."
             ),
             ok=True,
         )
