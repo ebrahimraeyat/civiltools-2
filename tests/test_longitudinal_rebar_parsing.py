@@ -2,6 +2,7 @@ from civiltools.building.longitudinal_rebar_from_dwg import (
     LongitudinalRebarFromDwg,
     _parse_int_attr,
 )
+from civiltools.building.rebar_block_parsing import parse_length
 
 
 def test_parse_des1_legacy_count_and_diameter() -> None:
@@ -27,6 +28,14 @@ def test_parse_des1_repeated_groups() -> None:
     assert LongitudinalRebarFromDwg._parse_des1("2x2T12") == (4, 12)
     assert LongitudinalRebarFromDwg._parse_des1("4x12T12@20") == (48, 12)
     assert LongitudinalRebarFromDwg._parse_des1("3T20(T)") == (3, 20)
+
+
+def test_parse_length_range_uses_the_mean() -> None:
+    mean, lo, hi, text = parse_length("L=100~700")
+    assert (mean, lo, hi, text) == (400.0, 100.0, 700.0, "100~700")
+    assert parse_length("100~700")[0] == 400.0
+    assert parse_length("L=440~840cm")[0] == 640.0
+    assert parse_length("L=240")[0] == 240.0
 
 
 def test_parse_int_attr_variants() -> None:

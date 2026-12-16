@@ -107,9 +107,7 @@ class ColumnRebarData(LongitudinalRebarDataV2):
         if self.diameter is None:
             return ""
         length = ""
-        if self.length_text:
-            length = f"L={self.length_text}"
-        elif self.length is not None:
+        if self.length is not None:
             length = f"L={self.length:g}"
         if self.is_stirrup:
             return f"{self.des1.strip()} {length}".strip()
@@ -393,7 +391,7 @@ class ColumnRebarExtractor(LongitudinalRebarExtractor):
 
             if rd.length is not None and key[0] == 1:
                 rd.error_warnings.append(
-                    f"L={rd.length_text} but drawn rebar = {rd.geom_length_cm:.0f} cm "
+                    f"L={rd.length:g} but drawn rebar = {rd.geom_length_cm:.0f} cm "
                     f"(layer {curve['layer']})"
                 )
 

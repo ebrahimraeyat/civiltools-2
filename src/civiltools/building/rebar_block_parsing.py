@@ -18,9 +18,11 @@ import math
 import re
 from dataclasses import dataclass
 
-# L=1200 | L=440~840 | L=2.4m | L=240cm
+# L=1200 | L=440~840 | L=2.4m | L=240cm (a bare range like 100~700 is accepted too)
 RE_DES2_LEN = re.compile(
     r'L\s*=\s*(\d+(?:\.\d+)?)(?:\s*~\s*(\d+(?:\.\d+)?))?\s*(cm|m)?', re.IGNORECASE)
+RE_DES2_BARE_RANGE = re.compile(
+    r'^\s*(\d+(?:\.\d+)?)\s*~\s*(\d+(?:\.\d+)?)\s*(cm|m)?\s*$', re.IGNORECASE)
 # Des3: code letters (optionally a leading digit, e.g. 2EC) + any numbers.
 RE_SHAPE_CODE = re.compile(r'^\s*(\d*[A-Za-z]+)(.*)$')
 RE_NUM = re.compile(r'\d+(?:\.\d+)?')
@@ -97,9 +99,11 @@ def parse_bar_designation(des1: str | None) -> BarDesignation:
 def parse_length(text: str | None) -> tuple[float, float, float, str] | None:
     """Parse DES2 -> ``(mean_cm, min_cm, max_cm, display_text)``.
 
-    ``L=440~840`` gives mean 640 and display ``"440~840"``.
+    A range is averaged: ``L=100~700`` gives mean 400 (``440~840`` -> 640);
+    the display text keeps the original range.
     """
-    m = RE_DES2_LEN.search(text or "")
+    source = text or ""
+    m = RE_DES2_LEN.search(source) or RE_DES2_BARE_RANGE.match(source)
     if not m:
         return None
     k = 100.0 if (m.group(3) or "").lower() == "m" else 1.0

@@ -647,15 +647,15 @@ class TestListoferBridge:
                       "PERCENTAGE (%)", "GRAND TOTAL (Kg)"):
             assert label in labels, label
 
-    def test_description_keeps_the_range_text(self, tmp_path):
+    def test_description_uses_the_mean_length_for_a_range(self, tmp_path):
         from openpyxl import load_workbook
 
         out = self._scanned().export_listofer_excel(tmp_path / "l.xlsx", "detailed")
         rows = list(load_workbook(out)["detailed"].iter_rows(
             min_row=2, values_only=True))
 
-        assert rows[2][2] == "4T12 L=440~840"
-        assert rows[2][5] == "440~840"
+        assert rows[2][2] == "4T12 L=640"
+        assert rows[2][5] == 640
 
     def test_draw_listofer_delegates_to_the_shared_drawer(self, monkeypatch):
         """Drawing must reuse the previous table drawer, not a new one."""

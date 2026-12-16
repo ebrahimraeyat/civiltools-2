@@ -86,6 +86,7 @@ from civiltools.building.listofer_style import (  # noqa: E402
 )
 from civiltools.building.rebar_block_parsing import (  # noqa: E402
     parse_bar_designation,
+    parse_length,
     shape_attr_values as _shape_attr_values_of,
     shape_block_name,
     shape_code_of,
@@ -117,9 +118,6 @@ _DIA = r'(?:%%[cC]|[∅Ø⌀øφΦ~T])'
 #  Regex patterns
 # ---------------------------------------------------------------------------
 
-# DES2: total length, e.g. L=240 or L=240cm / L=2.4m
-RE_DES2_LEN = re.compile(r'L\s*=\s*(\d+(?:\.\d+)?)\s*(cm|m)?', re.IGNORECASE)
-
 # Des3: shape identifier TI / TL / TU with optional trailing number, e.g. TL40
 RE_SHAPE = re.compile(r'T\s*([ILU])\s*(\d+(?:\.\d+)?)?', re.IGNORECASE)
 
@@ -135,13 +133,6 @@ def _parse_int_attr(value: str | None) -> int | None:
         return int(float(text))
     except ValueError:
         return None
-
-
-def _length_cm(value: float, unit: str | None) -> float:
-    """Convert a parsed length *value* with *unit* to centimetres."""
-    if unit and unit.lower() == 'm':
-        return value * 100.0
-    return value  # default = cm
 
 
 def _spoint(x: float, y: float):
@@ -1108,10 +1099,10 @@ class LongitudinalRebarFromDwg:
                 rd.count = des1_count
                 rd.warnings.append("TN/N missing; used legacy DES1 count")
 
-            # DES2 -> length (cm)
-            m2 = RE_DES2_LEN.search(rd.des2)
-            if m2:
-                rd.length = _length_cm(float(m2.group(1)), m2.group(2))
+            # DES2 -> length (cm); a range such as 100~700 is averaged
+            length = parse_length(rd.des2)
+            if length:
+                rd.length = length[0]
 
             # PO -> position (informational only)
             rd.pos = attrs.get("PO", "")

@@ -7,7 +7,7 @@ What is new compared with ``LongitudinalRebarFromDwg``:
 * the AutoCAD *pick-first* selection (selected before opening the UI) is read;
 * Des3 codes are parsed completely (TI, TL40, TU300,400, TC12, TGM,100,200,300 ...);
   the hook length is read from the Des3 text, not computed;
-* ``L=440~840`` -> mean length is used, ``440~840`` is shown in the table;
+* ``L=440~840`` -> the mean length (640) is used everywhere (table included);
 * no leader is needed: the rebar is the nearest *parallel* Line/Polyline to the
   block insertion point; its drawn length (x scale) is compared with ``L=``
   and only a WARNING is produced;
@@ -314,7 +314,7 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
             t = max(self.length_tol_cm, self.length_tol_rel * hi)
             if rd.geom_length_cm < lo - t or rd.geom_length_cm > hi + t:
                 rd.warnings.append(
-                    f"L={rd.length_text} but drawn rebar = {rd.geom_length_cm:.0f} cm "
+                    f"L={rd.length:g} but drawn rebar = {rd.geom_length_cm:.0f} cm "
                     f"(layer {c['layer']})")
 
     # ------------------------------------------------------------ warnings
@@ -370,10 +370,6 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
     @staticmethod
     def _longitudinal_row_values(row_no, rd, dias):
         v = LongitudinalRebarFromDwg._longitudinal_row_values(row_no, rd, dias)
-        text = getattr(rd, "length_text", "")
-        if text and rd.count is not None and rd.diameter is not None:
-            v[2] = f"{rd.count}T{rd.diameter} L={text}"
-            v[5] = text
         bends = getattr(rd, "shape_params", None)
         if bends:
             v[6] = "/".join(dict.fromkeys(f"{b:g}" for b in bends))
