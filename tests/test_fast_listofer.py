@@ -550,6 +550,7 @@ def test_lisp_scan_parse_handles_commas_in_numbers():
 def test_lisp_expressions_have_balanced_parentheses():
     from civiltools.building.fast_listofer import (
         _BLOCK_SCAN_LISP,
+        _DRAW_ENTITIES_LISP,
         _PICK_POINT_LISP,
         _SELECT_BLOCKS_LISP,
         _lisp_string,
@@ -557,6 +558,7 @@ def test_lisp_expressions_have_balanced_parentheses():
 
     expressions = [
         _BLOCK_SCAN_LISP.format(path="C:/tmp/a.txt", marker="C:/tmp/a.done"),
+        _DRAW_ENTITIES_LISP.format(path="C:/tmp/d.txt", marker="C:/tmp/d.done"),
         _SELECT_BLOCKS_LISP.format(path="C:/tmp/s.txt", marker="C:/tmp/s.done"),
         _PICK_POINT_LISP.format(
             prompt=_lisp_string("Pick: "), path="C:/tmp/b.txt", marker="C:/tmp/b.done"
@@ -669,3 +671,43 @@ def test_emit_line_retries_while_autocad_rejects_com_calls(monkeypatch):
 
     assert attempts["n"] == 2
     assert len(msp.lines) == 1
+
+
+def test_draw_tables_batches_entities_through_lisp_entmake():
+    doc = _FakeLispDoc(_blocks(), scan_lines=_lisp_scan_lines())
+    ex = FastListoferExtractor(doc=doc, text_height=0.6)
+    ex.scan_blocks()
+    ex.parse_entries()
+
+    result = ex.draw_tables((100.0, 200.0))
+
+    assert result == {"full_rows": 2, "pos_rows": 2}
+    # Everything was sent as native LISP entities, not per-entity COM calls.
+    assert doc.ModelSpace.lines == []
+    assert doc.ModelSpace.texts == []
+    assert len(doc.draw_lines) > 50
+    assert any('(0 . "LINE")' in line for line in doc.draw_lines)
+    assert any('(0 . "TEXT")' in line for line in doc.draw_lines)
+    assert any('(0 . "ARC")' in line for line in doc.draw_lines)
+    # Template shape labels (TL 40 on a 400 cm bar -> 360 / 40) are emitted.
+    assert any('(1 . "360")' in line for line in doc.draw_lines)
+    for line in doc.draw_lines:
+        assert line.startswith("((") and line.endswith(")")
+        depth = 0
+        in_string = False
+        escaped = False
+        for ch in line:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+            elif ch == '"':
+                in_string = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+        assert depth == 0 and not in_string

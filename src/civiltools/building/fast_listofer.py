@@ -21,6 +21,7 @@ listofer modules so the output stays consistent with the rest of civilTools.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -105,6 +106,15 @@ _SELECT_BLOCKS_LISP = (
     "  (write-line (cdr (assoc 5 (entget e))) f)"
     "  (setq i (1+ i))))"
     ' (if f (close f)) (close (open "{marker}" "w")) (princ))'
+)
+
+#: LISP that creates every entity of a data file (one DXF list per line).
+#: ``entmake`` is native AutoCAD code, so thousands of table lines and texts
+#: are drawn in one call instead of one slow COM round-trip per entity.
+_DRAW_ENTITIES_LISP = (
+    "(progn (setq f (open \"{path}\" \"r\"))"
+    " (while (setq ln (read-line f)) (entmake (read ln)))"
+    " (close f) (close (open \"{marker}\" \"w\")) (princ))"
 )
 
 #: LISP that asks for a point with AutoCAD's own getpoint prompt and writes
@@ -1138,6 +1148,265 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         return y
 
     # -------------------------------------------------------- AutoCAD draw
+    def _ensure_layer(self) -> None:
+        """Create the table layer, waiting out a busy AutoCAD."""
+        def ensure() -> None:
+            layers = self.doc.Layers
+            names = {layers.Item(i).Name for i in range(layers.Count)}
+            if self.layer not in names:
+                layers.Add(self.layer)
+
+        try:
+            self._with_com_retry(ensure)
+        except Exception as exc:
+            print(f"Layer setup warning: {exc}")
+
+    def _ensure_template_blocks(self) -> None:
+        """Shape cells are rendered from template geometry, not block refs."""
+        self._template_blocks_ready = True
+
+    @staticmethod
+    def _lisp_number(value: float) -> str:
+        """Fixed-point LISP real (avoids scientific notation in data files)."""
+        number = float(value)
+        if abs(number) < 5e-9:
+            return "0.0"
+        text = f"{number:.8f}".rstrip("0")
+        if text.endswith("."):
+            text += "0"
+        return text
+
+    @staticmethod
+    def _dxf_color(color: Any) -> str:
+        try:
+            value = int(color)
+        except (TypeError, ValueError):
+            return ""
+        return f" (62 . {value})" if value > 0 else ""
+
+    def _dxf_entity_list(self, etype: str, groups: list[str]) -> str:
+        layer = _lisp_string(self.layer)
+        body = " ".join([f'(0 . "{etype}")', f"(8 . {layer})", *groups])
+        return f"({body})"
+
+    def _line_entity(self, x1: float, y1: float, x2: float, y2: float,
+                     color: Any = None) -> str:
+        n = self._lisp_number
+        return self._dxf_entity_list("LINE", [
+            f"(10 {n(x1)} {n(y1)} 0.0)",
+            f"(11 {n(x2)} {n(y2)} 0.0)" + self._dxf_color(color),
+        ])
+
+    def _text_entity(self, text: str, x: float, y: float, height: float,
+                     color: Any = None, rotation_deg: float = 0.0,
+                     center: bool = False) -> str:
+        n = self._lisp_number
+        clean = str(text).replace("\r", " ").replace("\n", " ")
+        groups = [f"(10 {n(x)} {n(y)} 0.0)"]
+        if center:
+            groups.append(f"(11 {n(x)} {n(y)} 0.0)")
+        groups.append(f"(40 . {n(height)})")
+        groups.append(f"(1 . {_lisp_string(clean)})")
+        if abs(float(rotation_deg)) > 1e-9:
+            groups.append(f"(50 . {n(math.radians(float(rotation_deg)))})")
+        if center:
+            groups.extend(["(72 . 1)", "(73 . 2)"])
+        groups.append(self._dxf_color(color).strip())
+        return self._dxf_entity_list("TEXT", [g for g in groups if g])
+
+    def _arc_entity(self, cx: float, cy: float, radius: float,
+                    start_deg: float, end_deg: float, color: Any = None) -> str:
+        n = self._lisp_number
+        return self._dxf_entity_list("ARC", [
+            f"(10 {n(cx)} {n(cy)} 0.0)",
+            f"(40 . {n(radius)})",
+            f"(50 . {n(math.radians(float(start_deg)))})",
+            f"(51 . {n(math.radians(float(end_deg)))})"
+            + self._dxf_color(color),
+        ])
+
+    def _circle_entity(self, cx: float, cy: float, radius: float,
+                       color: Any = None) -> str:
+        n = self._lisp_number
+        return self._dxf_entity_list("CIRCLE", [
+            f"(10 {n(cx)} {n(cy)} 0.0)",
+            f"(40 . {n(radius)})" + self._dxf_color(color),
+        ])
+
+    def _template_shape_primitives(self, name: str) -> list[tuple[Any, ...]] | None:
+        """Geometry of a template shape block (LINE/ARC/CIRCLE/ATTDEF)."""
+        cache = getattr(self, "_fast_template_shapes", None)
+        if cache is None:
+            cache = {}
+            names = {n.lower() for n in self.TEMPLATE_BLOCK_NAMES}
+            if self.template_path and Path(self.template_path).exists():
+                try:
+                    ezdxf = self._get_ezdxf()
+                    readfile = getattr(ezdxf, "readfile", None)
+                    if readfile is None:
+                        from ezdxf import filemanagement
+
+                        readfile = filemanagement.readfile
+                    tdoc = readfile(str(self.template_path))
+                    for block in tdoc.blocks:
+                        key = str(block.name).lower()
+                        if key not in names:
+                            continue
+                        prims: list[tuple[Any, ...]] = []
+                        for ent in block:
+                            etype = ent.dxftype()
+                            color = self._entity_color(ent)
+                            if etype == "LINE":
+                                s, e = ent.dxf.start, ent.dxf.end
+                                prims.append((
+                                    "line", float(s.x), float(s.y),
+                                    float(e.x), float(e.y), color,
+                                ))
+                            elif etype == "ARC":
+                                c = ent.dxf.center
+                                prims.append((
+                                    "arc", float(c.x), float(c.y),
+                                    float(ent.dxf.radius),
+                                    float(ent.dxf.start_angle),
+                                    float(ent.dxf.end_angle), color,
+                                ))
+                            elif etype == "CIRCLE":
+                                c = ent.dxf.center
+                                prims.append((
+                                    "circle", float(c.x), float(c.y),
+                                    float(ent.dxf.radius), color,
+                                ))
+                            elif etype in ("TEXT", "ATTDEF"):
+                                ins = ent.dxf.insert
+                                tag = (
+                                    str(getattr(ent.dxf, "tag", "") or "").upper()
+                                    if etype == "ATTDEF" else ""
+                                )
+                                prims.append((
+                                    "text", tag,
+                                    str(getattr(ent.dxf, "text", "") or ""),
+                                    float(ins.x), float(ins.y),
+                                    float(getattr(ent.dxf, "height", 1.0) or 1.0),
+                                    float(getattr(ent.dxf, "rotation", 0.0) or 0.0),
+                                    color,
+                                ))
+                        cache[key] = prims
+                except Exception:
+                    pass
+            self._fast_template_shapes = cache
+        return cache.get(str(name).lower())
+
+    def _draw_shape_in_cell(
+        self,
+        rd: Any,
+        x: float,
+        y_top: float,
+        width: float,
+        height: float,
+        text_h: float,
+        scale: float = 1.0,
+    ) -> None:
+        """Render the shape from template geometry into the pending batch."""
+        if not getattr(self, "_collecting", False):
+            super()._draw_shape_in_cell(rd, x, y_top, width, height, text_h, scale)
+            return
+        name = self._shape_block_name(rd)
+        prims = self._template_shape_primitives(name)
+        if not prims:
+            return
+        ins_x, ins_y, bscale = self._shape_placement_for_cell(
+            name.lower(), x, y_top, width, height
+        )
+        attrs = self._shape_attr_values(rd)
+        for prim in prims:
+            kind = prim[0]
+            if kind == "line":
+                _, x1, y1, x2, y2, color = prim
+                self._pending_shapes.append((
+                    "line",
+                    ins_x + x1 * bscale, ins_y + y1 * bscale,
+                    ins_x + x2 * bscale, ins_y + y2 * bscale, color,
+                ))
+            elif kind == "arc":
+                _, cx, cy, radius, a0, a1, color = prim
+                self._pending_shapes.append((
+                    "arc", ins_x + cx * bscale, ins_y + cy * bscale,
+                    radius * bscale, a0, a1, color,
+                ))
+            elif kind == "circle":
+                _, cx, cy, radius, color = prim
+                self._pending_shapes.append((
+                    "circle", ins_x + cx * bscale, ins_y + cy * bscale,
+                    radius * bscale, color,
+                ))
+            elif kind == "text":
+                _, tag, default, tx, ty, th, rot, color = prim
+                value = attrs.get(tag, default) if tag else default
+                if not value:
+                    continue
+                self._pending_shapes.append((
+                    "text", str(value),
+                    ins_x + tx * bscale, ins_y + ty * bscale,
+                    th * bscale, rot, color,
+                ))
+
+    def _draw_entities_lisp(self, entity_lines: list[str]) -> bool:
+        """Create all entity DXF lists with one AutoLISP entmake command."""
+        send = getattr(self.doc, "SendCommand", None)
+        if send is None or not entity_lines:
+            return False
+        folder = Path(tempfile.gettempdir())
+        stem = f"civiltools_draw_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        target = folder / f"{stem}.txt"
+        marker = folder / f"{stem}.done"
+        lisp = _DRAW_ENTITIES_LISP.format(path=_fwd(target), marker=_fwd(marker))
+        try:
+            target.write_text(
+                "\n".join(entity_lines) + "\n", encoding="utf-8"
+            )
+            self.focus_autocad()
+            send(lisp + "\n")
+            return _wait_for_marker(marker, 60.0, LISP_POLL)
+        except Exception:
+            return False
+        finally:
+            _unlink_quietly(target)
+            _unlink_quietly(marker)
+
+    def _emit_shape_com(self, shape: tuple[Any, ...]) -> None:
+        """COM fallback for one shape primitive when LISP is unavailable."""
+        kind = shape[0]
+        try:
+            if kind == "line":
+                _, x1, y1, x2, y2, color = shape
+                self._add_line((x1, y1, 0.0), (x2, y2, 0.0), color=color)
+            elif kind == "arc":
+                _, cx, cy, radius, a0, a1, color = shape
+                self._add_arc(
+                    (cx, cy, 0.0), radius,
+                    math.radians(a0), math.radians(a1), color=color,
+                )
+            elif kind == "circle":
+                _, cx, cy, radius, color = shape
+                circle = self.doc.ModelSpace.AddCircle(
+                    _base._spoint3(cx, cy, 0.0), float(radius)
+                )
+                circle.Layer = self.layer
+                if color is not None:
+                    circle.Color = color
+            elif kind == "text":
+                _, text, x, y, height, rot, color = shape
+                txt = self.doc.ModelSpace.AddText(
+                    str(text), _base._spoint3(x, y, 0.0), float(height)
+                )
+                txt.Layer = self.layer
+                if rot:
+                    txt.Rotation = math.radians(float(rot))
+                if color is not None:
+                    txt.Color = color
+        except Exception:
+            pass
+
     def _draw_cell(self, x: float, y_top: float, width: float, height: float) -> None:
         """Collect a table cell while drawing; flush the merged grid later."""
         if getattr(self, "_collecting", False):
@@ -1246,11 +1515,13 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
             pass
 
     def _flush_pending(self) -> None:
-        """Emit the collected grid as merged lines and all texts in one pass."""
+        """Draw the collected grid, texts and shapes in one LISP batch."""
         cells = list(self._pending_cells)
         texts = list(self._pending_texts)
+        shapes = list(getattr(self, "_pending_shapes", []))
         self._pending_cells = []
         self._pending_texts = []
+        self._pending_shapes = []
         horizontal: list[tuple[float, float, float]] = []
         vertical: list[tuple[float, float, float]] = []
         for x, y_top, width, height in cells:
@@ -1261,14 +1532,49 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
             horizontal.append((bottom, x, x + width))
             vertical.append((x, bottom, y_top))
             vertical.append((x + width, bottom, y_top))
+        drawn_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
         for y, x0, x1 in self._merge_segments(horizontal):
             if x1 - x0 > 1e-9:
-                self._emit_line((x0, y), (x1, y))
+                drawn_lines.append(((x0, y), (x1, y)))
         for x, y0, y1 in self._merge_segments(vertical):
             if y1 - y0 > 1e-9:
-                self._emit_line((x, y0), (x, y1))
+                drawn_lines.append(((x, y0), (x, y1)))
+
+        entity_lines: list[str] = []
+        entity_lines.extend(
+            self._line_entity(p1[0], p1[1], p2[0], p2[1])
+            for p1, p2 in drawn_lines
+        )
+        entity_lines.extend(
+            self._text_entity(text, x, y, text_h, color, center=True)
+            for text, x, y, text_h, color in texts
+        )
+        for shape in shapes:
+            kind = shape[0]
+            if kind == "line":
+                _, x1, y1, x2, y2, color = shape
+                entity_lines.append(self._line_entity(x1, y1, x2, y2, color))
+            elif kind == "arc":
+                _, cx, cy, radius, a0, a1, color = shape
+                entity_lines.append(
+                    self._arc_entity(cx, cy, radius, a0, a1, color)
+                )
+            elif kind == "circle":
+                _, cx, cy, radius, color = shape
+                entity_lines.append(self._circle_entity(cx, cy, radius, color))
+            elif kind == "text":
+                _, text, x, y, height, rot, color = shape
+                entity_lines.append(
+                    self._text_entity(text, x, y, height, color, rotation_deg=rot)
+                )
+        if self._draw_entities_lisp(entity_lines):
+            return
+        for p1, p2 in drawn_lines:
+            self._emit_line(p1, p2)
         for text, x, y, text_h, color in texts:
             self._emit_text(text, x, y, text_h, color)
+        for shape in shapes:
+            self._emit_shape_com(shape)
 
     def draw_tables(
         self,
@@ -1295,6 +1601,7 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         self._show_table_summary = bool(summary)
         self._pending_cells: list[tuple[float, float, float, float]] = []
         self._pending_texts: list[tuple[str, float, float, float, int | None]] = []
+        self._pending_shapes: list[tuple[Any, ...]] = []
         self._collecting = True
         self._ensure_layer()
         x0, y0 = float(insert_point[0]), float(insert_point[1])
