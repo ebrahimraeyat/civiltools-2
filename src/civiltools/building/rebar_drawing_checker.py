@@ -633,6 +633,7 @@ def run(
         selected = checker.select_blocks_on_screen()
         pos_point = checker.ask_insertion_point()
 
+    checker.wait_for_document()
     checker.scan_document()
     issues = checker.check()
     rows = checker.u_rows()

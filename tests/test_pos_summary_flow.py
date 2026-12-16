@@ -90,6 +90,10 @@ def test_drawing_checker_asks_first_and_draws_after_checks(monkeypatch):
             events.append("point")
             return (5.0, 6.0)
 
+        def wait_for_document(self):
+            events.append("wait")
+            return True
+
         def scan_document(self):
             events.append("scan")
 
@@ -125,8 +129,8 @@ def test_drawing_checker_asks_first_and_draws_after_checks(monkeypatch):
     result = rebar_drawing_checker.run(verbose=False)
 
     assert events == [
-        "select", "point", "scan", "check", "u_rows", "to_rows", "circles",
-        "items", "draw",
+        "select", "point", "wait", "scan", "check", "u_rows", "to_rows",
+        "circles", "items", "draw",
     ]
     assert result["pos_point"] == (5.0, 6.0)
     assert len(result["pos_rows"]) == 1

@@ -169,28 +169,17 @@ class ColumnRebarExtractor(LongitudinalRebarExtractor):
     def wait_for_autocad(self, tries: int = 120, delay: float = 0.5) -> bool:
         """Block until AutoCAD accepts COM calls again.
 
-        AutoCAD rejects calls (``RPC_E_CALL_REJECTED``) while it is loading or
-        running a command, and the shared scanner swallows such an error per
-        entity - which would silently produce a partial listofer.  Waiting for
-        the application first is what keeps the result trustworthy.
+        AutoCAD rejects calls (``RPC_E_CALL_REJECTED``) or answers
+        ``AttributeError: <unknown>.ModelSpace`` while it is loading or running
+        a command; the shared scanner would swallow such an error per entity
+        and silently produce a partial listofer.  Waiting here keeps the
+        result trustworthy.
         """
-        for _ in range(tries):
-            try:
-                _ = self.doc.ModelSpace.Count
-                return True
-            except Exception as exc:  # noqa: BLE001
-                if getattr(exc, "hresult", None) != RPC_E_CALL_REJECTED:
-                    raise
-                try:
-                    import pythoncom
-
-                    pythoncom.PumpWaitingMessages()
-                except Exception:
-                    pass
-                time.sleep(delay)
-        self.scan_notes.append(
-            "AutoCAD never accepted a COM call; the scan may be incomplete")
-        return False
+        if not self.wait_for_document(tries=tries, delay=delay):
+            self.scan_notes.append(
+                "AutoCAD never accepted a COM call; the scan may be incomplete")
+            return False
+        return True
 
     def scan_document(self) -> None:
         """Scan the drawing, then read the column titles from its texts."""

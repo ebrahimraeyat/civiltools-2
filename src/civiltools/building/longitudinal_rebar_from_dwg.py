@@ -44,6 +44,7 @@ import math
 import os
 import re
 import shutil
+import time
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -112,6 +113,8 @@ DEFAULT_SHAPE_LAYER = "ListoferRebarShapes"
 #: Layer and ACI colour for the POS conflict warning circles/panel.
 POS_WARNING_LAYER = "ListoferWarnings"
 POS_WARNING_COLOR = 2
+#: AutoCAD rejects COM calls with this HRESULT while busy/loading.
+RPC_E_CALL_REJECTED = -2147418111
 # Fixed columns: Row, POS, Description, Shape (shared widths) + Cnt,
 # Len, Bend (longitudinal-specific) + UnitW (shared width)
 DEFAULT_LONGITUDINAL_TABLE_COL_WIDTHS = [
@@ -296,8 +299,15 @@ class LongitudinalRebarFromDwg:
     ) -> None:
         if doc is None:
             self.acad: Any = win32com.client.Dispatch("AutoCAD.Application")
-            self.acad.Visible = True
-            self.doc: Any = self.acad.ActiveDocument
+            try:
+                self.acad.Visible = True
+            except Exception:
+                pass
+            try:
+                self.doc: Any = self.acad.ActiveDocument
+            except Exception:
+                self.doc = None
+            self.wait_for_document(tries=40, delay=0.25)
         else:
             self.acad = getattr(doc, "Application", None)
             self.doc = doc
@@ -1592,6 +1602,43 @@ class LongitudinalRebarFromDwg:
         return total_rows
 
     # ------------------------------------------------ interactive POS listofer
+    def wait_for_document(self, tries: int = 120, delay: float = 0.25) -> bool:
+        """Wait until AutoCAD's active document answers COM calls.
+
+        While AutoCAD is loading a drawing or busy with a command, the COM
+        wrapper can raise ``RPC_E_CALL_REJECTED`` or ``AttributeError``
+        (``<unknown>.ModelSpace``).  Both are transient: pump the COM queue,
+        re-bind ``ActiveDocument`` and try again.
+        """
+        for _ in range(tries):
+            try:
+                if getattr(self, "doc", None) is None:
+                    acad = getattr(self, "acad", None)
+                    if acad is not None:
+                        self.doc = acad.ActiveDocument
+                _ = self.doc.ModelSpace.Count
+                return True
+            except Exception as exc:
+                hresult = getattr(exc, "hresult", None)
+                if not isinstance(exc, AttributeError) and hresult not in (
+                    RPC_E_CALL_REJECTED, -2147418111
+                ):
+                    raise
+                try:
+                    import pythoncom as _pythoncom
+
+                    _pythoncom.PumpWaitingMessages()
+                except Exception:
+                    pass
+                try:
+                    acad = getattr(self, "acad", None)
+                    if acad is not None:
+                        self.doc = acad.ActiveDocument
+                except Exception:
+                    pass
+                time.sleep(delay)
+        return False
+
     def _focus_autocad_window(self) -> None:
         """Bring the AutoCAD window forward before asking the user for input."""
         try:
@@ -1613,6 +1660,7 @@ class LongitudinalRebarFromDwg:
         Returns ``None`` when nothing was selected: the caller then uses every
         block.  The temporary selection set is deleted afterwards.
         """
+        self.wait_for_document()
         self._focus_autocad_window()
         ss_name = f"_ListoferSel_{uuid.uuid4().hex[:8]}"
         ids: set[int] = set()
@@ -1647,6 +1695,7 @@ class LongitudinalRebarFromDwg:
         prompt: str = "\nSpecify the insertion point of the POS table: ",
     ) -> tuple[float, float] | None:
         """Ask the user for the insertion point in AutoCAD (None on cancel)."""
+        self.wait_for_document()
         self._focus_autocad_window()
         try:
             self.doc.Utility.Prompt(prompt)
