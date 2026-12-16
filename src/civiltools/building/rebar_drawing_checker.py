@@ -617,13 +617,22 @@ def run(
     With ``mark`` the offending blocks are circled in the drawing itself: red
     for an error, yellow for a note (same as the listofer's warning pass).
 
-    With ``pos_listofer`` the user is then asked in AutoCAD to select the
-    rebar blocks for the listofer (Enter = all selected blocks) and to pick an
-    insertion point; a summary table of the bar positions (one row per POS,
-    counts added up) is drawn there.
+    With ``pos_listofer`` the user is asked in AutoCAD first thing to select
+    the rebar blocks for the listofer (Enter = all selected blocks) and to
+    pick the table insertion point; the check and the POS summary table (one
+    row per POS, counts added up) are done and drawn afterwards.
     """
     checker = RebarDrawingChecker(
         doc=doc, unit=unit, drawing_scale=drawing_scale)
+
+    # Ask the user first so the selection and the insertion point appear at
+    # once, before the (potentially long) ModelSpace scan and checks.
+    selected: set[int] | None = None
+    pos_point: tuple[float, float] | None = None
+    if pos_listofer:
+        selected = checker.select_blocks_on_screen()
+        pos_point = checker.ask_insertion_point()
+
     checker.scan_document()
     issues = checker.check()
     rows = checker.u_rows()
@@ -633,17 +642,13 @@ def run(
     circles = checker.draw_issue_circles(verbose=verbose) if mark else 0
 
     pos_rows: list[listofer_summary.PosSummaryRow] = []
-    pos_point: tuple[float, float] | None = None
-    if pos_listofer:
-        selected = checker.select_blocks_on_screen()
+    if pos_listofer and pos_point is not None:
         items = checker.pos_summary_items(rows, to_rows, selected)
         if not items:
             print("No rebar annotation block was selected; the POS table was not drawn.")
         else:
-            pos_point = checker.ask_insertion_point()
-            if pos_point is not None:
-                pos_rows = listofer_summary.summarize_pos_items(items)
-                checker.draw_pos_summary(pos_rows, pos_point, scale=pos_scale)
+            pos_rows = listofer_summary.summarize_pos_items(items)
+            checker.draw_pos_summary(pos_rows, pos_point, scale=pos_scale)
 
     return {
         "issues": issues,

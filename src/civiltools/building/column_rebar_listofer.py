@@ -885,23 +885,31 @@ def run(
     """Read the open drawing and write the Excel workbook and the DXF tables.
 
     With ``pos_listofer`` the user is asked in AutoCAD to select the rebar
-    blocks to include (Enter = all) before the listofer is built, and then to
-    pick an insertion point; a summary table of the bar positions (one row
-    per POS, counts added up) is drawn there.
+    blocks to include (Enter = all) and to pick the table insertion point
+    immediately, before the ModelSpace scan starts; the selection filters the
+    listofer and a summary table of the bar positions (one row per POS, counts
+    added up) is drawn at that point after the calculations finish.
     """
     extractor = ColumnRebarExtractor(
         doc=doc, unit=unit, drawing_scale=drawing_scale)
-    extractor.scan_document()
-    entries = extractor.build_entries()
+
+    # Ask the user first so the selection and the insertion point appear at
+    # once, before the (potentially long) ModelSpace scan and checks.
+    selected: set[int] | None = None
+    pos_point: tuple[float, float] | None = None
     if pos_listofer:
         selected = extractor.select_blocks_on_screen()
-        if selected is not None:
-            known = {int(e["id"]) for e in entries if e.get("id") is not None}
-            chosen = selected & known
-            if chosen:
-                entries = [e for e in entries if e.get("id") in chosen]
-            else:
-                print("No rebar annotation block was selected; using all blocks.")
+        pos_point = extractor.ask_insertion_point()
+
+    extractor.scan_document()
+    entries = extractor.build_entries()
+    if pos_listofer and selected is not None:
+        known = {int(e["id"]) for e in entries if e.get("id") is not None}
+        chosen = selected & known
+        if chosen:
+            entries = [e for e in entries if e.get("id") in chosen]
+        else:
+            print("No rebar annotation block was selected; using all blocks.")
     extractor.prepare(entries)
     if not extractor.rebars:
         raise ValueError(
@@ -913,13 +921,10 @@ def run(
     red, yellow = extractor.warning_counts()
 
     pos_rows: list[listofer_summary.PosSummaryRow] = []
-    pos_point: tuple[float, float] | None = None
-    if pos_listofer:
-        pos_point = extractor.ask_insertion_point()
-        if pos_point is not None:
-            items = listofer_summary.pos_items_from_rebar_data(extractor.rebars)
-            pos_rows = listofer_summary.summarize_pos_items(items)
-            extractor.draw_pos_summary(pos_rows, pos_point, scale=pos_scale)
+    if pos_listofer and pos_point is not None:
+        items = listofer_summary.pos_items_from_rebar_data(extractor.rebars)
+        pos_rows = listofer_summary.summarize_pos_items(items)
+        extractor.draw_pos_summary(pos_rows, pos_point, scale=pos_scale)
 
     if verbose:
         print(extractor.report_text())
