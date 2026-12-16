@@ -259,12 +259,34 @@ class TestLicenseManager:
         )
         calls = []
         import civiltools.licensing.dialogs as dialogs
+        import civiltools.licensing.license_manager as license_manager_module
 
+        monkeypatch.setattr(
+            license_manager_module, "DEV_BYPASS_LICENSE_CHECK", False
+        )
         monkeypatch.setattr(
             dialogs, "show_activation_dialog", lambda mgr: calls.append(mgr) or True
         )
         assert later.check_or_prompt() is True
         assert calls and calls[0] is later
+
+    def test_dev_bypass_skips_the_license_dialog(self, tmp_path, monkeypatch):
+        private_key, public_key = generate_keypair()
+        _manager(tmp_path, private_key, public_key).get_info()
+        later = _manager(
+            tmp_path,
+            private_key,
+            public_key,
+            now=T0 + timedelta(days=TRIAL_DAYS + 1),
+        )
+        calls = []
+        import civiltools.licensing.dialogs as dialogs
+
+        monkeypatch.setattr(
+            dialogs, "show_activation_dialog", lambda mgr: calls.append(mgr) or False
+        )
+        assert later.check_or_prompt() is True
+        assert calls == []
 
     def test_company_token_keeps_seats_and_expiry(self, tmp_path):
         private_key, public_key = generate_keypair()

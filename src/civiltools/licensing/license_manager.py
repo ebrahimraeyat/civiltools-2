@@ -42,6 +42,9 @@ from civiltools.licensing.token import (
 TRIAL_DAYS = 14
 LICENSE_FILENAME = "license.json"
 TRIAL_FILENAME = "trial.json"
+# TEMPORARY: skip the startup license gate while developing. Set to False
+# (or remove the early return in check_or_prompt) before releasing.
+DEV_BYPASS_LICENSE_CHECK = True
 
 
 class LicenseInfo(NamedTuple):
@@ -251,6 +254,8 @@ class LicenseManager:
 
         Returns True if the app should start, False to exit.
         """
+        if DEV_BYPASS_LICENSE_CHECK:
+            return True
         info = self.get_info()
         if info.is_licensed:
             return True
