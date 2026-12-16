@@ -99,12 +99,14 @@ _BLOCK_SCAN_LISP = (
 #: file, which means "use every block of the chosen types".
 _SELECT_BLOCKS_LISP = (
     "(progn (vl-load-com)"
-    ' (setq ss (ssget "Select the rebar blocks for the listofer (Enter to use all): "'
-    " '((0 . \"INSERT\"))) f (open \"{path}\" \"w\") i 0)"
-    " (if ss (repeat (sslength ss)"
-    "  (setq e (ssname ss i))"
-    "  (write-line (cdr (assoc 5 (entget e))) f)"
-    "  (setq i (1+ i))))"
+    " (vl-catch-all-apply '(lambda ()"
+    '  (prompt "\\nSelect the rebar blocks for the listofer (Enter to use all): ")'
+    "  (setq ss (ssget '((0 . \"INSERT\"))) f (open \"{path}\" \"w\") i 0)"
+    "  (if ss (repeat (sslength ss)"
+    "   (setq e (ssname ss i))"
+    "   (write-line (cdr (assoc 5 (entget e))) f)"
+    "   (setq i (1+ i))))"
+    "  (if f (close f))))"
     ' (if f (close f)) (close (open "{marker}" "w")) (princ))'
 )
 

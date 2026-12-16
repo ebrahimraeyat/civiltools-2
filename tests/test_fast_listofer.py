@@ -530,8 +530,12 @@ def test_select_blocks_lisp_returns_selected_block_handles():
     ex = FastListoferExtractor(doc=doc)
     assert ex.select_blocks_lisp(timeout=1.0, poll=0.01) == {"A1", "A2"}
     assert len(doc.commands) == 1
-    assert "Select the rebar blocks" in doc.commands[0]
-    assert '(0 . "INSERT")' in doc.commands[0]
+    command = doc.commands[0]
+    assert "Select the rebar blocks" in command
+    assert "(prompt " in command
+    # ssget must get the filter directly: a prompt string as its first
+    # argument is rejected by AutoCAD with "bad point argument".
+    assert "(ssget '((0 . \"INSERT\")))" in command
 
 
 def test_select_blocks_lisp_returns_empty_set_on_enter():
