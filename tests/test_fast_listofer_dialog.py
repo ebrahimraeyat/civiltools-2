@@ -1,0 +1,120 @@
+"""Tests for the fast listofer dialog and its command registration."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from civiltools.gui.dialogs.fast_listofer_dialog import FastListoferDialog
+
+
+class _FakeExtractor:
+    def __init__(self) -> None:
+        self.block_counts = {"REBAR-COL": 2, "POS": 1}
+        self.unit = "cm"
+        self.text_height = None
+        self.calls: list[tuple] = []
+        self.renumber_entries: list = []
+        self.renumber_start = None
+        self.parsed_entries: list = []
+        self.draw_args = None
+        self.summary_flags: list[bool] = []
+
+    def scan_blocks(self):
+        return [{"id": 1}, {"id": 2}, {"id": 3}]
+
+    def block_summary(self):
+        return [("REBAR-COL", 2), ("POS", 1)]
+
+    def entries_for_blocks(self, names):
+        self.calls.append(("entries_for_blocks", list(names)))
+        return [{"id": 1, "attrs": {"PO": "2"}}, {"id": 2, "attrs": {"PO": "5"}}]
+
+    def pick_point(self):
+        self.calls.append(("pick_point",))
+        return (10.0, 20.0)
+
+    def apply_renumber(self, entries, start=1):
+        self.calls.append(("apply_renumber", start))
+        self.renumber_entries = entries
+        self.renumber_start = start
+        return len(entries)
+
+    def parse_entries(self, entries):
+        self.calls.append(("parse_entries", len(entries)))
+        self.parsed_entries = entries
+        return entries
+
+    def draw_tables(self, point, summary=True, **kwargs):
+        self.calls.append(("draw_tables", point, summary))
+        self.draw_args = (point, summary)
+        return {"full_rows": 2, "pos_rows": 2}
+
+    def export_excel(self, summary=True):
+        self.calls.append(("export_excel", summary))
+        self.summary_flags.append(summary)
+        return Path("C:/drawings/Drawing1.xlsx")
+
+    def export_dxf(self, summary=True):
+        self.calls.append(("export_dxf", summary))
+        self.summary_flags.append(summary)
+        return Path("C:/drawings/Drawing1.dxf")
+
+
+def test_dialog_lists_found_block_types_and_selects_them(qapp):
+    fake = _FakeExtractor()
+    dlg = FastListoferDialog(extractor=fake)
+    assert "Found 3 valid position blocks in 2 different types" in dlg.lb_found.text()
+    assert dlg.lst_valid.count() == 2
+    assert dlg.selected_block_names() == []
+
+    dlg.btn_add_all.click()
+    assert dlg.selected_block_names() == ["REBAR-COL", "POS"]
+    dlg.lst_selected.setCurrentRow(1)
+    dlg.btn_remove.click()
+    assert dlg.selected_block_names() == ["REBAR-COL"]
+    dlg.btn_remove_all.click()
+    assert dlg.selected_block_names() == []
+
+
+def test_dialog_end_renumbers_draws_and_exports(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    fake = _FakeExtractor()
+    dlg = FastListoferDialog(extractor=fake)
+    dlg.btn_add_all.click()
+    dlg.rb_mm.setChecked(True)
+    dlg.cb_renumber.setChecked(True)
+    dlg.sp_start.setValue(10)
+    dlg.sp_text_height.setValue(0.35)
+    dlg.cb_summary.setChecked(False)
+
+    dlg._on_end()
+
+    assert dlg.result is not None and dlg.result.ok
+    assert fake.unit == "mm"
+    assert fake.text_height == 0.35
+    assert fake.renumber_start == 10
+    assert fake.draw_args == ((10.0, 20.0), False)
+    assert fake.summary_flags == [False, False]
+    assert [c[0] for c in fake.calls] == [
+        "entries_for_blocks", "pick_point", "apply_renumber", "parse_entries",
+        "draw_tables", "export_excel", "export_dxf",
+    ]
+
+
+def test_dialog_new_sequence_renumbers_even_without_checkbox(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    fake = _FakeExtractor()
+    dlg = FastListoferDialog(extractor=fake)
+    dlg.btn_add_all.click()
+    dlg.rb_new.setChecked(True)
+    dlg.sp_start.setValue(1)
+    dlg.cb_renumber.setChecked(False)
+
+    dlg._on_end()
+
+    assert ("apply_renumber", 1) in fake.calls
