@@ -405,6 +405,7 @@ class _FakeLispDoc(_FakeDoc):
         self.answer = answer
         self.selection_handles = list(selection_handles or [])
         self.draw_lines: list[str] = []
+        self.update_lines: list[str] = []
         self.commands: list[str] = []
         self.activated = 0
 
@@ -425,6 +426,13 @@ class _FakeLispDoc(_FakeDoc):
             return
         if "entmake" in command:
             self.draw_lines = (
+                _Path(target).read_text(encoding="utf-8").splitlines()
+                if _Path(target).exists() else []
+            )
+            _Path(marker).write_text("", encoding="utf-8")
+            return
+        if "handent" in command:
+            self.update_lines = (
                 _Path(target).read_text(encoding="utf-8").splitlines()
                 if _Path(target).exists() else []
             )
@@ -553,6 +561,7 @@ def test_lisp_expressions_have_balanced_parentheses():
         _DRAW_ENTITIES_LISP,
         _PICK_POINT_LISP,
         _SELECT_BLOCKS_LISP,
+        _UPDATE_POS_LISP,
         _lisp_string,
     )
 
@@ -560,6 +569,7 @@ def test_lisp_expressions_have_balanced_parentheses():
         _BLOCK_SCAN_LISP.format(path="C:/tmp/a.txt", marker="C:/tmp/a.done"),
         _DRAW_ENTITIES_LISP.format(path="C:/tmp/d.txt", marker="C:/tmp/d.done"),
         _SELECT_BLOCKS_LISP.format(path="C:/tmp/s.txt", marker="C:/tmp/s.done"),
+        _UPDATE_POS_LISP.format(path="C:/tmp/p.txt", marker="C:/tmp/p.done"),
         _PICK_POINT_LISP.format(
             prompt=_lisp_string("Pick: "), path="C:/tmp/b.txt", marker="C:/tmp/b.done"
         ),
@@ -711,3 +721,19 @@ def test_draw_tables_batches_entities_through_lisp_entmake():
             elif ch == ")":
                 depth -= 1
         assert depth == 0 and not in_string
+
+
+def test_apply_renumber_uses_lisp_batch_when_available():
+    doc = _FakeLispDoc(_blocks(), scan_lines=_lisp_scan_lines())
+    ex = FastListoferExtractor(doc=doc)
+    entries = ex.scan_blocks()
+    ex.parse_entries(entries)
+
+    updated = ex.apply_renumber(entries, start=1)
+
+    # A1 already had PO=2 and keeps it; only A2 changes from 5 to 1.
+    assert updated == 1
+    assert any("handent" in command for command in doc.commands)
+    assert doc.update_lines == ["A2|1"]
+    assert {e["handle"]: e["attrs"]["PO"] for e in entries} == {"A1": "2", "A2": "1"}
+    assert {rd.des1: rd.pos for rd in ex.rebars} == {"16T20": "2", "T12@12": "1"}

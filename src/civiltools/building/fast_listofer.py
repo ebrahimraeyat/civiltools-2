@@ -117,6 +117,27 @@ _DRAW_ENTITIES_LISP = (
     " (close f) (close (open \"{marker}\" \"w\")) (princ))"
 )
 
+#: LISP that rewrites the ``PO`` attribute of the blocks listed as
+#: ``handle|newPOS`` lines in the data file.
+_UPDATE_POS_LISP = (
+    "(progn (vl-load-com)"
+    ' (setq f (open "{path}" "r"))'
+    " (while (setq ln (read-line f))"
+    '  (setq p (vl-string-search "|" ln)'
+    "        h (substr ln 1 p) v (substr ln (+ p 2)))"
+    "  (vl-catch-all-apply '(lambda ()"
+    "   (setq e (handent h))"
+    "   (if e"
+    "    (progn"
+    '     (setq d (entget e) a (if (assoc 66 d) (entnext e) nil))'
+    '     (while (and a (/= (cdr (assoc 0 (entget a))) "SEQEND"))'
+    "      (setq ad (entget a))"
+    '      (if (= (strcase (cdr (assoc 2 ad))) "PO")'
+    "       (progn (entmod (subst (cons 1 v) (assoc 1 ad) ad)) (entupd a)))"
+    "      (setq a (entnext a))))))))"
+    ' (close f) (close (open "{marker}" "w")) (princ))'
+)
+
 #: LISP that asks for a point with AutoCAD's own getpoint prompt and writes
 #: ``OK|x|y`` or ``CANCELLED`` before closing the marker file.
 _PICK_POINT_LISP = (
@@ -748,13 +769,14 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         """
         source = self.entries if entries is None else entries
         pairs = plan_renumber(source, start)
-        updated = 0
+        changed: list[tuple[dict[str, Any], str]] = []
         for entry, new_pos in pairs:
             attrs = entry.setdefault("attrs", {})
             old_pos = str(attrs.get(POS_ATTRIBUTE, "") or "").strip()
             attrs[POS_ATTRIBUTE] = new_pos
-            if old_pos != new_pos and self._write_pos_attribute(entry, new_pos):
-                updated += 1
+            if old_pos != new_pos:
+                changed.append((entry, new_pos))
+        updated = self._write_pos_attributes(changed)
         pos_by_id: dict[Any, str] = {}
         pos_by_handle: dict[str, str] = {}
         for entry in source:
@@ -772,6 +794,48 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
             elif block_id is not None and block_id in pos_by_id:
                 rd.pos = pos_by_id[block_id]
         return updated
+
+    def _write_pos_attributes(
+        self, changed: list[tuple[dict[str, Any], str]]
+    ) -> int:
+        """Write all changed ``PO`` values, using one LISP batch if possible."""
+        with_handle = [
+            (entry, str(entry.get("handle") or ""), pos)
+            for entry, pos in changed
+        ]
+        batch = [(handle, pos) for _entry, handle, pos in with_handle if handle]
+        if batch and self._update_pos_lisp(batch):
+            touched = len(batch)
+        else:
+            touched = 0
+            for entry, _handle, pos in with_handle:
+                if self._write_pos_attribute(entry, pos):
+                    touched += 1
+        return touched
+
+    def _update_pos_lisp(self, batch: list[tuple[str, str]]) -> bool:
+        """Update PO attributes of *batch* ``(handle, POS)`` pairs by LISP."""
+        send = getattr(self.doc, "SendCommand", None)
+        if send is None or not batch:
+            return False
+        folder = Path(tempfile.gettempdir())
+        stem = f"civiltools_pos_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        target = folder / f"{stem}.txt"
+        marker = folder / f"{stem}.done"
+        lisp = _UPDATE_POS_LISP.format(path=_fwd(target), marker=_fwd(marker))
+        try:
+            target.write_text(
+                "\n".join(f"{handle}|{pos}" for handle, pos in batch) + "\n",
+                encoding="utf-8",
+            )
+            self.focus_autocad()
+            send(lisp + "\n")
+            return _wait_for_marker(marker, 30.0, LISP_POLL)
+        except Exception:
+            return False
+        finally:
+            _unlink_quietly(target)
+            _unlink_quietly(marker)
 
     def _write_pos_attribute(self, entry: dict[str, Any], value: str) -> bool:
         """Set the PO attribute of one cached block via its handle/object."""
