@@ -568,3 +568,76 @@ def test_lisp_entries_renumber_rows_by_handle():
 
     assert {e["handle"]: e["attrs"]["PO"] for e in entries} == {"A1": "2", "A2": "1"}
     assert {r.des1: r.pos for r in ex.rebars} == {"16T20": "2", "T12@12": "1"}
+
+
+class _BusyComError(Exception):
+    """Simulates AutoCAD's RPC_E_CALL_REJECTED while it is busy."""
+
+    def __init__(self) -> None:
+        super().__init__(-2147418111, "Call was rejected by callee.", None, None)
+        self.hresult = -2147418111
+
+
+def test_doc_paths_retry_while_autocad_rejects_com_calls(tmp_path, monkeypatch):
+    from civiltools.building import fast_listofer as mod
+
+    monkeypatch.setattr(mod, "DOC_RETRY_POLL", 0.0)
+
+    class _BusyDoc(_FakeDoc):
+        def __init__(self, entities, name_failures, full_failures):
+            self.name_failures = name_failures
+            self.full_failures = full_failures
+            super().__init__(entities)
+
+        @property
+        def Name(self):  # noqa: N802 - matches AutoCAD COM API
+            if self.name_failures > 0:
+                self.name_failures -= 1
+                raise _BusyComError()
+            return "plan.dwg"
+
+        @Name.setter
+        def Name(self, value):  # noqa: N802 - matches AutoCAD COM API
+            pass
+
+        @property
+        def FullName(self):  # noqa: N802 - matches AutoCAD COM API
+            if self.full_failures > 0:
+                self.full_failures -= 1
+                raise _BusyComError()
+            return str(tmp_path / "plan.dwg")
+
+        @FullName.setter
+        def FullName(self, value):  # noqa: N802 - matches AutoCAD COM API
+            pass
+
+    doc = _BusyDoc(_blocks(), name_failures=2, full_failures=1)
+    ex = FastListoferExtractor(doc=doc)
+
+    assert ex.default_excel_path() == tmp_path / "plan.xlsx"
+    assert ex.default_dxf_path() == tmp_path / "plan.dxf"
+    assert doc.name_failures == 0
+    assert doc.full_failures == 0
+
+
+def test_emit_line_retries_while_autocad_rejects_com_calls(monkeypatch):
+    from civiltools.building import fast_listofer as mod
+
+    monkeypatch.setattr(mod, "DOC_RETRY_POLL", 0.0)
+    doc = _FakeDoc(_blocks())
+    msp = doc.ModelSpace
+    original = msp.AddLine
+    attempts = {"n": 0}
+
+    def flaky_add_line(start, end):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise _BusyComError()
+        return original(start, end)
+
+    msp.AddLine = flaky_add_line
+    ex = FastListoferExtractor(doc=doc)
+    ex._emit_line((0.0, 0.0), (1.0, 0.0))
+
+    assert attempts["n"] == 2
+    assert len(msp.lines) == 1

@@ -27,6 +27,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,7 @@ from civiltools.building.column_rebar_parsing import (
 from civiltools.building.longitudinal_rebar_sheet_listofer import (
     LongitudinalRebarDataV2,
     LongitudinalRebarExtractor,
+    _is_transient_com_error,
 )
 from civiltools.building.rebar_block_parsing import (
     parse_bar_designation,
@@ -57,6 +59,10 @@ SCAN_TIMEOUT = 60.0
 PICK_TIMEOUT = 300.0
 #: Polling interval while waiting for a LISP marker file.
 LISP_POLL = 0.05
+#: Seconds to wait for a document property / drawing call after AutoCAD
+#: rejects a COM call while busy (e.g. right after drawing the table).
+DOC_RETRY_TIMEOUT = 30.0
+DOC_RETRY_POLL = 0.15
 
 #: LISP that writes every valid annotation block and its attributes.
 #: ``B|handle|name|layer|x|y|z|rotation`` starts a block;
@@ -298,6 +304,70 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
     def wait_for_document(self, tries: int = 120, delay: float = 0.25) -> bool:
         """Wait until AutoCAD accepts COM calls (same retry as the base)."""
         return super().wait_for_document(tries=tries, delay=delay)
+
+    @staticmethod
+    def _pump_com() -> None:
+        try:
+            import pythoncom
+
+            pythoncom.PumpWaitingMessages()
+        except Exception:
+            pass
+
+    def _rebind_document(self) -> None:
+        try:
+            acad = getattr(self, "acad", None)
+            if acad is not None:
+                self.doc = acad.ActiveDocument
+        except Exception:
+            pass
+
+    def _with_com_retry(
+        self, action: Callable[[], Any], timeout: float = DOC_RETRY_TIMEOUT
+    ) -> Any:
+        """Run *action*, waiting out transient AutoCAD COM rejections.
+
+        AutoCAD briefly rejects COM calls (``RPC_E_CALL_REJECTED``) while it
+        processes a batch of new entities.  Pump the COM queue, re-bind the
+        document and retry until it answers or *timeout* expires.
+        """
+        deadline = time.monotonic() + float(timeout)
+        while True:
+            try:
+                return action()
+            except Exception as exc:
+                if not _is_transient_com_error(exc) or time.monotonic() >= deadline:
+                    raise
+                self._pump_com()
+                time.sleep(DOC_RETRY_POLL)
+                self._rebind_document()
+
+    def _doc_property(self, name: str, default: str = "") -> str:
+        """Read an open-drawing property, retrying a busy AutoCAD.
+
+        ``getattr(self.doc, "Name", "")`` failed with "Call was rejected by
+        callee" right after the table entities were added, which aborted the
+        Excel export.
+        """
+        deadline = time.monotonic() + DOC_RETRY_TIMEOUT
+        while True:
+            try:
+                value = getattr(self.doc, name)
+                return str(value) if value is not None else default
+            except AttributeError:
+                # A plain fake object lacks the property; a real COM wrapper
+                # raising AttributeError is the transient "<unknown>.X" case.
+                if not hasattr(self.doc, "_oleobj_") or time.monotonic() >= deadline:
+                    return default
+                self._pump_com()
+                time.sleep(DOC_RETRY_POLL)
+                self._rebind_document()
+            except Exception as exc:
+                if not _is_transient_com_error(exc) or time.monotonic() >= deadline:
+                    raise
+                self._pump_com()
+                time.sleep(DOC_RETRY_POLL)
+                self._rebind_document()
 
     def _select_inserts(self) -> list[Any] | None:
         """All top-level INSERT references via an AutoCAD selection set.
@@ -656,9 +726,16 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         return False
 
     # -------------------------------------------------------------- paths
+    def _current_doc_dir(self, doc: Any = None) -> Path:
+        """Directory of the open drawing, with the same busy retry."""
+        full_name = self._doc_property("FullName", "").strip()
+        if full_name:
+            return Path(full_name).resolve().parent
+        return Path.cwd().resolve()
+
     def document_stem(self) -> str:
         """Open drawing name without extension (``Drawing1.dwg`` -> ``Drawing1``)."""
-        name = str(getattr(self.doc, "Name", "") or "drawing")
+        name = self._doc_property("Name", "") or "drawing"
         return Path(name).stem or "drawing"
 
     def default_excel_path(self) -> Path:
@@ -672,7 +749,7 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         overwrite the source drawing, so the output gets a ``_listofer`` suffix.
         """
         dir_path = self._current_doc_dir(self.doc)
-        name = str(getattr(self.doc, "Name", "") or "").lower()
+        name = self._doc_property("Name", "").lower()
         if name.endswith(".dxf"):
             return dir_path / f"{self.document_stem()}_listofer.dxf"
         return dir_path / f"{self.document_stem()}.dxf"
@@ -1066,12 +1143,15 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         return merged
 
     def _emit_line(self, p1: tuple[float, float], p2: tuple[float, float]) -> None:
-        try:
+        def add_line() -> None:
             line = self.doc.ModelSpace.AddLine(
                 _base._spoint3(p1[0], p1[1], 0.0),
                 _base._spoint3(p2[0], p2[1], 0.0),
             )
             line.Layer = self.layer
+
+        try:
+            self._with_com_retry(add_line)
         except Exception:
             self._add_line((p1[0], p1[1], 0.0), (p2[0], p2[1], 0.0))
 
@@ -1085,7 +1165,7 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
     ) -> None:
         if not text:
             return
-        try:
+        def add_text() -> None:
             txt = self.doc.ModelSpace.AddText(
                 str(text), _base._spoint3(x, y, 0.0), float(text_h)
             )
@@ -1094,6 +1174,9 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
             txt.Layer = self.layer
             if color is not None:
                 txt.Color = color
+
+        try:
+            self._with_com_retry(add_text)
         except Exception:
             pass
 
