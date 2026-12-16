@@ -48,6 +48,9 @@ from civiltools.building.longitudinal_rebar_sheet_listofer import (
 from civiltools.building.rebar_block_parsing import (
     parse_bar_designation,
     parse_length,
+    parse_shape,
+    shape_bends,
+    shape_block_name,
 )
 
 #: Temporary selection-set name used while scanning block references.
@@ -276,8 +279,16 @@ def pos_sort_key(pos: str | None) -> tuple[int, float, str]:
 
 
 
-def _entry_size_key(entry: dict[str, Any]) -> tuple[float, float] | None:
-    """``(diameter_mm, length_cm)`` of one cached block from its attributes."""
+def _entry_size_key(
+    entry: dict[str, Any],
+) -> tuple[float, float, str, tuple[float, ...]] | None:
+    """Grouping key of one cached block: diameter, length and shape.
+
+    A straight bar and a bent bar of the same diameter and total length
+    (e.g. ``TI`` 1200 cm vs ``TL40`` = 40 + 1160 cm) are different rebar
+    shapes and must not share a POS, so the shape code and its bend/leg
+    lengths are part of the key.
+    """
     attrs = entry.get("attrs") or {}
     designation = parse_bar_designation(str(attrs.get("DES1", "") or ""))
     diameter = designation.diameter
@@ -285,22 +296,30 @@ def _entry_size_key(entry: dict[str, Any]) -> tuple[float, float] | None:
     length_cm = length[0] if length else None
     if diameter is None or length_cm is None:
         return None
-    return (float(diameter), round(float(length_cm), 3))
+    code, params = parse_shape(str(attrs.get("DES3", "") or ""))
+    bends = tuple(round(float(bend), 3) for bend in shape_bends(code, params))
+    return (
+        float(diameter),
+        round(float(length_cm), 3),
+        shape_block_name(code),
+        bends,
+    )
 
 
 def plan_renumber(
     entries: list[dict[str, Any]],
     start: int = 1,
 ) -> list[tuple[dict[str, Any], str]]:
-    """Group the selected blocks by diameter and length and number them.
+    """Group the selected blocks by diameter, length and shape and number them.
 
-    Existing ``PO`` values are ignored: every block whose ``DES1`` diameter
-    and ``DES2`` length agree gets the same new number.  Groups are numbered
-    from *start* ordered by diameter, then length; blocks without a readable
-    diameter or length each receive their own number after the groups.  Pure
-    helper so the numbering rule can be tested without AutoCAD.
+    Existing ``PO`` values are ignored: every block whose ``DES1`` diameter,
+    ``DES2`` length and ``DES3`` shape agree gets the same new number.
+    Groups are numbered from *start* ordered by diameter, length, then
+    shape; blocks without a readable diameter or length each receive their
+    own number after the groups.  Pure helper so the numbering rule can be
+    tested without AutoCAD.
     """
-    groups: dict[tuple[float, float], list[dict[str, Any]]] = {}
+    groups: dict[tuple[float, float, str, tuple[float, ...]], list[dict[str, Any]]] = {}
     unreadable: list[dict[str, Any]] = []
     for entry in entries:
         key = _entry_size_key(entry)

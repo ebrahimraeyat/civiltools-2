@@ -222,6 +222,30 @@ def test_plan_renumber_groups_by_diameter_and_length_ignoring_old_pos():
     assert new_by_id[id(entries[4])] == "4"     # unreadable length gets its own
 
 
+def test_plan_renumber_splits_same_diameter_and_length_by_shape():
+    entries = [
+        {"attrs": {"DES1": "4T20", "DES2": "L=1200", "DES3": "TI"}},
+        {"attrs": {"DES1": "4T20", "DES2": "L=1200", "DES3": "TL40"}},
+        {"attrs": {"DES1": "2T20", "DES2": "L=1200", "DES3": "TL40"}},
+        {"attrs": {"DES1": "2T20", "DES2": "L=1200", "DES3": "TL60"}},
+        {"attrs": {"DES1": "2T20", "DES2": "L=1200", "DES3": "TU40"}},
+        {"attrs": {"DES1": "6T20", "DES2": "L=1200", "DES3": ""}},
+    ]
+    pairs = plan_renumber(entries, start=1)
+    new_by_id = {id(entry): new for entry, new in pairs}
+
+    # Straight (TI, also empty DES3) is not the L shape (TL40).
+    assert new_by_id[id(entries[0])] == new_by_id[id(entries[5])]
+    assert new_by_id[id(entries[1])] == new_by_id[id(entries[2])]
+    assert new_by_id[id(entries[0])] != new_by_id[id(entries[1])]
+    # A different bend length or shape code is a different POS too.
+    assert len({new_by_id[id(entry)] for entry in entries}) == 4
+    assert new_by_id[id(entries[0])] == "1"     # TI
+    assert new_by_id[id(entries[1])] == "2"     # TL, bend 40
+    assert new_by_id[id(entries[3])] == "3"     # TL, bend 60
+    assert new_by_id[id(entries[4])] == "4"     # TU
+
+
 def test_apply_renumber_writes_po_attribute_and_updates_rows():
     doc = _FakeDoc(_blocks())
     ex = FastListoferExtractor(doc=doc)
