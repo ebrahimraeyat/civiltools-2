@@ -182,3 +182,56 @@ def test_apply_renumber_writes_po_attribute_and_updates_rows():
                 pos_values[object_id] = att.TextString
     assert pos_values == {1: "10", 2: "11", 3: "10"}
     assert sorted(rd.pos for rd in ex.rebars) == ["10", "10", "11"]
+
+
+def test_output_paths_use_the_open_drawing_name_next_to_it(tmp_path):
+    doc = _FakeDoc(_blocks())
+    doc.Name = "plan.dwg"
+    doc.FullName = str(tmp_path / "plan.dwg")
+    ex = FastListoferExtractor(doc=doc)
+    assert ex.default_excel_path() == tmp_path / "plan.xlsx"
+    assert ex.default_dxf_path() == tmp_path / "plan.dxf"
+
+    doc.Name = "plan.dxf"
+    assert ex.default_dxf_path() == tmp_path / "plan_listofer.dxf"
+
+
+def test_export_excel_writes_full_listofer_and_pos_summary(tmp_path):
+    from openpyxl import load_workbook
+
+    doc = _FakeDoc(_blocks())
+    ex = FastListoferExtractor(doc=doc)
+    ex.scan_blocks()
+    ex.parse_entries()
+    target = ex.export_excel(tmp_path / "Drawing1.xlsx")
+
+    assert target.exists()
+    wb = load_workbook(target)
+    assert "POS Summary" in wb.sheetnames
+    ws = wb["POS Summary"]
+    headers = [ws.cell(row=1, column=c).value
+               for c in range(1, ws.max_column + 1)]
+    assert headers[:4] == ["Pos", "Spec.", "Description", "Shape"]
+    assert [ws.cell(row=r, column=1).value for r in (2, 3)] == [2, 5]
+    assert ws.cell(row=2, column=2).value == "T20"
+    assert ws.cell(row=3, column=2).value == "T12@12"
+    full = wb["grouped"]
+    assert full.cell(row=1, column=2).value == "POS"
+    assert [full.cell(row=r, column=2).value for r in (2, 3)] == [2, 5]
+
+
+def test_export_dxf_writes_both_tables(tmp_path):
+    import ezdxf
+
+    doc = _FakeDoc(_blocks())
+    ex = FastListoferExtractor(doc=doc)
+    ex.scan_blocks()
+    ex.parse_entries()
+    target = ex.export_dxf(tmp_path / "Drawing1.dxf")
+
+    assert target.exists()
+    drawing = ezdxf.readfile(str(target))
+    texts = [e.dxf.text for e in drawing.modelspace().query("TEXT")]
+    assert "LISTOFER" in texts
+    assert "POS SUMMARY" in texts
+    assert "TOTAL LENGTH (m)" in texts
