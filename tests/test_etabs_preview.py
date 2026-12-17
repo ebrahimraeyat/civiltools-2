@@ -173,7 +173,7 @@ def test_preview_panel_shows_thumbnail_and_falls_back_to_placeholder(
     panel.show()
     qtbot.waitUntil(lambda: panel.is_preview_active, timeout=2000)
     assert panel._stack.currentWidget() is panel._preview
-    assert "ETABS" in panel._lbl_title.text()
+    assert not hasattr(panel, "_lbl_title")
     assert panel._lbl_model.text() == "tower.edb"
     assert api.registered == [(int(panel.window().winId()), 0x1234, 10)]
 

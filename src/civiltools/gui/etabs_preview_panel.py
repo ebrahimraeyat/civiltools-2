@@ -28,7 +28,11 @@ from civiltools.gui.etabs_preview import EtabsPreviewWidget
 
 
 class EtabsPreviewPanel(QWidget):
-    """Header (software + model) over a live ETABS thumbnail or placeholder."""
+    """Model name over a live ETABS thumbnail or placeholder.
+
+    The dock title bar already names the panel ("ETABS Preview"), so the
+    panel header only shows the connected model file.
+    """
 
     def __init__(self, parent: QWidget | None = None, *, api=None):
         super().__init__(parent)
@@ -41,20 +45,13 @@ class EtabsPreviewPanel(QWidget):
         header.setContentsMargins(2, 0, 2, 0)
         header.setSpacing(6)
 
-        self._lbl_title = QLabel("ETABS Live Preview")
-        self._lbl_title.setObjectName("previewTitle")
-        self._lbl_title.setStyleSheet(
-            "QLabel#previewTitle { font-size: 12px; font-weight: 700; }"
-        )
-        header.addWidget(self._lbl_title)
-
         self._lbl_model = QLabel("")
         self._lbl_model.setObjectName("previewModel")
         self._lbl_model.setStyleSheet(
             "QLabel#previewModel { font-size: 11px; }"
         )
         self._lbl_model.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
         self._lbl_model.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
@@ -98,8 +95,6 @@ class EtabsPreviewPanel(QWidget):
 
     def set_context(self, software: str = "ETABS", model_name: str = "") -> None:
         """Update the header text for the current connection."""
-        software = (software or "ETABS").strip()
-        self._lbl_title.setText(f"{software} Live Preview")
         self._lbl_model.setText(model_name or "")
         self._lbl_model.setToolTip(model_name or "")
 
