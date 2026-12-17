@@ -123,6 +123,7 @@ class EtabsConnection:
                 except Exception:
                     self._model_path = ""
                 self._remember_connected_instance()
+                self._publish_window()
                 return True
             else:
                 self._error = (
@@ -143,6 +144,7 @@ class EtabsConnection:
         self._version = ""
         self._pid = None
         self._hwnd = 0
+        self._publish_window()
 
     # ------------------------------------------------------------------
     def list_instances(self, software: str = "ETABS") -> list[dict]:
@@ -229,6 +231,7 @@ class EtabsConnection:
                 except Exception:
                     self._model_path = ""
                 self._hwnd = self._find_window_for_pid(pid)
+                self._publish_window()
                 return True
             else:
                 self._error = f"Could not attach to {software} (PID {pid})."
@@ -271,6 +274,7 @@ class EtabsConnection:
                 self._pid = None
                 self._hwnd = 0
                 self._remember_connected_instance()
+                self._publish_window()
                 return True
 
             self._error = f"Could not open model file: {path}"
@@ -292,6 +296,9 @@ class EtabsConnection:
             return False
         try:
             self._model_path = self._etabs.SapModel.GetModelFilename()
+            if not self._hwnd and self._pid:
+                self._hwnd = self._find_window_for_pid(self._pid)
+                self._publish_window()
             return True
         except Exception:
             # COM handle is dead — ETABS was closed
@@ -301,7 +308,19 @@ class EtabsConnection:
             self._version = ""
             self._pid = None
             self._hwnd = 0
+            self._publish_window()
             return False
+
+    def _publish_window(self):
+        """Mirror the tracked window handle into the GUI preview registry."""
+        try:
+            from civiltools.etabs import window_tracker
+        except Exception:  # noqa: BLE001
+            return
+        if self._connected and self._hwnd:
+            window_tracker.set_window(self._hwnd, self._software)
+        else:
+            window_tracker.clear()
 
     @property
     def version(self) -> str:
@@ -345,6 +364,7 @@ class EtabsConnection:
                 win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
             win32gui.SetForegroundWindow(hwnd)
             self._hwnd = hwnd
+            self._publish_window()
             return True
         except Exception:
             return False
@@ -367,12 +387,14 @@ class EtabsConnection:
             for inst in instances:
                 if inst.get("pid") == self._pid:
                     self._hwnd = inst.get("hwnd", 0) or 0
+                    self._publish_window()
                     return
 
         if len(instances) == 1:
             inst = instances[0]
             self._pid = inst.get("pid")
             self._hwnd = inst.get("hwnd", 0) or 0
+            self._publish_window()
 
     def _find_window_for_pid(self, pid: int) -> int:
         """Return the first visible top-level window for *pid*."""
