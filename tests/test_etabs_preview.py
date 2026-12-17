@@ -173,3 +173,158 @@ def test_busy_dialog_shows_preview_when_etabs_connected(qtbot, monkeypatch):
     dlg.__enter__()
     assert dlg._preview_frame.isVisible()
     dlg.__exit__(None, None, None)
+
+
+# ── Floating permanent preview window ────────────────────────────────────
+
+
+def _ini_settings(tmp_path):
+    from PySide6.QtCore import QSettings
+
+    return QSettings(str(tmp_path / "preview.ini"), QSettings.Format.IniFormat)
+
+
+def _make_preview_window(qtbot, tmp_path, api):
+    from civiltools.gui.etabs_preview_window import EtabsPreviewWindow
+
+    win = EtabsPreviewWindow(qsettings=_ini_settings(tmp_path), api=api)
+    qtbot.addWidget(win)
+    return win
+
+
+def test_preview_window_shows_thumbnail_and_hides_on_target_loss(
+    qtbot, tmp_path, monkeypatch
+):
+    from civiltools.gui import etabs_preview
+
+    monkeypatch.setattr(etabs_preview, "_window_exists", lambda hwnd: bool(hwnd))
+    window_tracker.set_window(0x1234, "ETABS")
+    api = FakeDwmApi()
+    win = _make_preview_window(qtbot, tmp_path, api)
+    win.set_context("ETABS", "tower.edb")
+
+    win.show()
+    qtbot.waitUntil(lambda: win.is_preview_active, timeout=2000)
+    assert win._stack.currentWidget() is win._preview
+    assert "ETABS" in win._lbl_title.text()
+    assert win._lbl_model.text() == "tower.edb"
+    assert len(api.registered) == 1
+    assert api.registered[0][1] == 0x1234
+
+    # Target disappears: the 1 s tick hides the card and unregisters.
+    window_tracker.clear()
+    win._on_target_tick()
+    qtbot.waitUntil(lambda: not win.isVisible(), timeout=2000)
+    assert api.unregistered == [api.registered[0][2]]
+    assert not win.is_preview_active
+
+
+def test_preview_window_shows_placeholder_without_target(
+    qtbot, tmp_path, monkeypatch
+):
+    from civiltools.gui import etabs_preview
+
+    monkeypatch.setattr(etabs_preview, "_window_exists", lambda hwnd: bool(hwnd))
+    api = FakeDwmApi()
+    win = _make_preview_window(qtbot, tmp_path, api)
+    win.show()
+    qtbot.wait(50)
+    assert win._stack.currentWidget() is win._placeholder
+    assert not api.registered
+    assert not win.is_preview_active
+
+
+def test_preview_window_close_button_hides_and_signals(
+    qtbot, tmp_path, monkeypatch
+):
+    from civiltools.gui import etabs_preview
+
+    monkeypatch.setattr(etabs_preview, "_window_exists", lambda hwnd: bool(hwnd))
+    win = _make_preview_window(qtbot, tmp_path, FakeDwmApi())
+    closed: list[bool] = []
+    win.closed_by_user.connect(lambda: closed.append(True))
+    win.show()
+    qtbot.wait(30)
+    win._close_btn.click()
+    assert not win.isVisible()
+    assert closed == [True]
+
+
+def test_preview_window_pin_toggles_stay_on_top(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    from civiltools.gui import etabs_preview
+
+    monkeypatch.setattr(etabs_preview, "_window_exists", lambda hwnd: bool(hwnd))
+    win = _make_preview_window(qtbot, tmp_path, FakeDwmApi())
+    assert win._pin_btn.isChecked()
+    assert bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+
+    win._pin_btn.setChecked(False)
+    assert not bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+
+
+def test_mainwindow_shows_preview_when_connected_and_resets_on_disconnect(
+    qtbot, tmp_path, monkeypatch
+):
+    from PySide6.QtCore import QSettings as RealQSettings
+
+    from civiltools.config import Settings
+    from civiltools.gui import etabs_preview
+    from civiltools.gui import etabs_preview_window as epw
+    from civiltools.gui.main_window import MainWindow
+
+    monkeypatch.setattr(etabs_preview, "_window_exists", lambda hwnd: bool(hwnd))
+    monkeypatch.setattr(etabs_preview, "_get_api", lambda: FakeDwmApi())
+    monkeypatch.setattr(
+        epw,
+        "QSettings",
+        lambda *a, **k: RealQSettings(
+            str(tmp_path / "preview.ini"), RealQSettings.Format.IniFormat
+        ),
+    )
+    monkeypatch.setattr(
+        "civiltools.commands.optimization_settings.config_dir", lambda: tmp_path
+    )
+
+    window = MainWindow(settings=Settings(path=tmp_path / "settings.json"))
+    qtbot.addWidget(window)
+
+    conn = window._conn
+    conn._connected = True
+    conn._software = "ETABS"
+    conn._model_path = str(tmp_path / "tower.edb")
+    conn._hwnd = 0x2222
+    window_tracker.set_window(0x2222, "ETABS")
+
+    # Detection of a connected ETABS opens the floating preview at once.
+    window._update_conn_status()
+    qtbot.waitUntil(
+        lambda: window._preview_window is not None
+        and window._preview_window.isVisible(),
+        timeout=2000,
+    )
+    assert window._act_preview.isChecked()
+    assert window._preview_window._lbl_model.text() == "tower.edb"
+
+    # User closes it: it stays closed while the same connection persists.
+    window._preview_window._close_btn.click()
+    assert not window._preview_window.isVisible()
+    assert not window._act_preview.isChecked()
+    window._update_conn_status()
+    assert not window._preview_window.isVisible()
+
+    # Losing the connection resets suppression; reconnecting shows it again.
+    conn._connected = False
+    conn._hwnd = 0
+    window_tracker.clear()
+    window._update_conn_status()
+    assert not window._preview_window.isVisible()
+
+    conn._connected = True
+    conn._hwnd = 0x2222
+    window_tracker.set_window(0x2222, "ETABS")
+    window._update_conn_status()
+    qtbot.waitUntil(lambda: window._preview_window.isVisible(), timeout=2000)
+    assert window._act_preview.isChecked()
+

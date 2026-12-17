@@ -198,6 +198,9 @@ class MainWindow(QMainWindow):
         self._update_controller = None
         self._update_dialog = None
         self._conn = EtabsConnection()
+        self._preview_window = None
+        self._preview_suppressed = False
+        self._act_preview: QAction | None = None
 
         self._refresh_title()
         if (
@@ -480,11 +483,74 @@ class MainWindow(QMainWindow):
                 f"Connected to {self._conn.software}{ver_str} — {model}"
             )
             app_log.info(f"Connected to {self._conn.software}{ver_str}: {model}")
+            self._sync_preview_with_connection()
         else:
             self._conn_label.setText("  Not connected  ")
             self._conn_label.setStyleSheet(
                 "color: #888; font-weight: bold; padding: 2px 8px;"
             )
+            self._preview_suppressed = False
+            self._hide_preview_window()
+
+    # ── Floating ETABS preview ──────────────────────────────────────
+
+    def _ensure_preview_window(self):
+        if self._preview_window is None:
+            from civiltools.gui.etabs_preview_window import EtabsPreviewWindow
+
+            win = EtabsPreviewWindow(parent=self)
+            win.visibility_changed.connect(self._sync_preview_menu)
+            win.closed_by_user.connect(self._on_preview_closed_by_user)
+            self._preview_window = win
+        return self._preview_window
+
+    def _sync_preview_with_connection(self):
+        """Show the floating preview once ETABS is connected (unless closed)."""
+        if not self._conn.is_connected:
+            self._preview_suppressed = False
+            self._hide_preview_window()
+            return
+        if self._preview_suppressed:
+            return
+        self._show_preview_window()
+
+    def _show_preview_window(self):
+        win = self._ensure_preview_window()
+        model = Path(self._conn.model_path).name if self._conn.model_path else ""
+        win.set_context(self._conn.software, model)
+        win.show()
+        win.raise_()
+        self._sync_preview_menu(True)
+
+    def _hide_preview_window(self):
+        if self._preview_window is not None:
+            self._preview_window.hide()
+        self._sync_preview_menu(False)
+
+    def _on_preview_closed_by_user(self):
+        self._preview_suppressed = True
+        self._sync_preview_menu(False)
+
+    def _toggle_preview_window(self, checked: bool):
+        if checked:
+            if not self._conn.is_connected:
+                self.statusBar().showMessage(
+                    "Connect to ETABS first to preview its window"
+                )
+                self._sync_preview_menu(False)
+                return
+            self._preview_suppressed = False
+            self._show_preview_window()
+        else:
+            self._preview_suppressed = True
+            self._hide_preview_window()
+
+    def _sync_preview_menu(self, visible: bool):
+        if self._act_preview is None:
+            return
+        blocked = self._act_preview.blockSignals(True)
+        self._act_preview.setChecked(bool(visible))
+        self._act_preview.blockSignals(blocked)
 
     # ── Polling ───────────────────────────────────────────────
 
@@ -688,6 +754,15 @@ class MainWindow(QMainWindow):
         tools_menu = menus.get("Tools")
         if tools_menu is None:
             tools_menu = mb.addMenu("&Tools")
+        tools_menu.addSeparator()
+        act_preview = tools_menu.addAction("ETABS Live &Preview")
+        act_preview.setCheckable(True)
+        act_preview.setToolTip(
+            "Show a floating live view of the connected ETABS model window"
+        )
+        act_preview.toggled.connect(self._toggle_preview_window)
+        self._act_preview = act_preview
+
         tools_menu.addSeparator()
         act_report = tools_menu.addAction(icon(REPORT_ICON), "Generate &Report\u2026")
         act_report.setShortcut("Ctrl+R")
@@ -942,6 +1017,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):  # noqa: N802
         self._poll_timer.stop()
+        if self._preview_window is not None:
+            self._preview_window.hide()
         if self._company_keeper is not None:
             self._company_keeper.stop()
         super().closeEvent(event)
