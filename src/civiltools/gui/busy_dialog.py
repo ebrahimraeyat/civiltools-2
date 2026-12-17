@@ -19,6 +19,11 @@ The dialog shows:
   - Elapsed-time counter updated every second
   - processEvents() called each timer tick so the animation actually renders
 
+The window is currently disabled (``SHOW_WINDOW = False``): the docked
+ETABS preview and the Log dock are the live progress view, so callers keep
+using this context manager for background execution and event pumping
+without a popup.  Set ``SHOW_WINDOW = True`` to bring the window back.
+
 Because COM calls block the main thread, a real QThread is not used here.
 The animation relies on processEvents() between timer ticks — fine for
 commands that take > ~0.5 s.
@@ -41,7 +46,9 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 
-from civiltools.gui.etabs_preview import EtabsPreviewWidget, has_preview_target
+#: Show the busy window itself.  Disabled for now: the docked ETABS preview
+#: and the Log dock keep the user informed while commands run.
+SHOW_WINDOW = False
 
 
 class _CircularSpinner(QWidget):
@@ -187,11 +194,6 @@ class BusyDialog(QDialog):
                 color: #6a7a92;
                 font-size: 11px;
             }
-            QFrame#previewFrame {
-                background: #0d1b2e;
-                border: 1px solid #2a4a7a;
-                border-radius: 8px;
-            }
             """
         )
         lay.addWidget(card)
@@ -217,18 +219,6 @@ class BusyDialog(QDialog):
         self._lbl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._lbl_status.setWordWrap(True)
         card_lay.addWidget(self._lbl_status)
-
-        # Live ETABS window preview (DWM thumbnail).  Hidden unless a
-        # connected ETABS window is tracked (see etabs.window_tracker).
-        self._preview_frame = QFrame(card)
-        self._preview_frame.setObjectName("previewFrame")
-        preview_lay = QVBoxLayout(self._preview_frame)
-        preview_lay.setContentsMargins(2, 2, 2, 2)
-        self._preview = EtabsPreviewWidget(self._preview_frame)
-        self._preview.setFixedHeight(250)
-        preview_lay.addWidget(self._preview)
-        self._preview_frame.hide()
-        card_lay.addWidget(self._preview_frame)
 
         # Timer: update elapsed seconds inside spinner
         self._elapsed_timer.setInterval(1_000)    # every 1 s
@@ -294,7 +284,20 @@ class BusyDialog(QDialog):
     def __enter__(self):
         self._start_time = time.monotonic()
         self._set_disabled(True)
-        self._preview_frame.setVisible(has_preview_target())
+        self._log_hooked = False
+        self._silent_parent = None
+        if not SHOW_WINDOW:
+            # Silent mode: keep event pumping in run() but never show the
+            # busy window; the docked preview + Log dock are the progress view.
+            # Disable a modal parent dialog so the user cannot start a second
+            # operation while this one is still using COM.
+            parent = self.parentWidget()
+            if parent is not None and parent.isModal():
+                self._silent_parent = parent
+                self._silent_parent_was_enabled = parent.isEnabled()
+                parent.setEnabled(False)
+            QApplication.processEvents()
+            return self
         self.show()
         self._center_on_parent()
         self.raise_()
@@ -302,8 +305,6 @@ class BusyDialog(QDialog):
         self.repaint()
         QApplication.processEvents()
         self._spinner.start()
-        if self._preview_frame.isVisible():
-            self._preview.start()
         self._elapsed_timer.start()
         # Clear the live output panel for this command
         self._live_log.clear()
@@ -319,7 +320,6 @@ class BusyDialog(QDialog):
     def __exit__(self, *_):
         self._spinner.stop()
         self._elapsed_timer.stop()
-        self._preview.stop()
         # Unhook from app_log
         if getattr(self, "_log_hooked", False):
             try:
@@ -328,6 +328,9 @@ class BusyDialog(QDialog):
             except Exception:   # noqa: BLE001
                 pass
         self._set_disabled(False)
+        if self._silent_parent is not None:
+            self._silent_parent.setEnabled(self._silent_parent_was_enabled)
+            self._silent_parent = None
         self.hide()
         self.deleteLater()
 

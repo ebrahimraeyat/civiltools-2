@@ -198,9 +198,9 @@ class MainWindow(QMainWindow):
         self._update_controller = None
         self._update_dialog = None
         self._conn = EtabsConnection()
-        self._preview_window = None
-        self._preview_suppressed = False
         self._act_preview: QAction | None = None
+        self._toolbar = None
+        self._command_running = False
 
         self._refresh_title()
         if (
@@ -240,7 +240,22 @@ class MainWindow(QMainWindow):
         welcome.setStyleSheet("padding: 40px; font-size: 14px;")
         self._tabs.addTab(welcome, "Welcome")
 
-        # ── Log panel (bottom dock) ─────────────────────────────────
+        # ── Right dock column: ETABS preview above the Log dock ─────
+        from civiltools.gui.etabs_preview_panel import EtabsPreviewPanel
+
+        self._preview_panel = EtabsPreviewPanel(self)
+        self._preview_dock = QDockWidget("ETABS Preview", self)
+        self._preview_dock.setObjectName("EtabsPreviewDock")
+        self._preview_dock.setWidget(self._preview_panel)
+        self._preview_dock.setAllowedAreas(
+            Qt.DockWidgetArea.RightDockWidgetArea
+            | Qt.DockWidgetArea.LeftDockWidgetArea
+            | Qt.DockWidgetArea.BottomDockWidgetArea
+        )
+        self.addDockWidget(
+            Qt.DockWidgetArea.RightDockWidgetArea, self._preview_dock
+        )
+
         self._log_widget = LogWidget(settings=self._settings, parent=self)
         log_dock = QDockWidget("Log", self)
         log_dock.setObjectName("LogDock")
@@ -248,8 +263,20 @@ class MainWindow(QMainWindow):
         log_dock.setAllowedAreas(
             Qt.DockWidgetArea.BottomDockWidgetArea
             | Qt.DockWidgetArea.TopDockWidgetArea
+            | Qt.DockWidgetArea.RightDockWidgetArea
+            | Qt.DockWidgetArea.LeftDockWidgetArea
         )
-        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, log_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, log_dock)
+        self.splitDockWidget(
+            self._preview_dock, log_dock, Qt.Orientation.Vertical
+        )
+        self.resizeDocks(
+            [self._preview_dock, log_dock], [420, 280], Qt.Orientation.Vertical
+        )
+        self.resizeDocks(
+            [self._preview_dock], [360], Qt.Orientation.Horizontal
+        )
+        self._preview_dock.visibilityChanged.connect(self._sync_preview_menu)
         app_log.attach(self._log_widget)
         app_log.info(f"{__app_name__} {__version__} started")
 
@@ -483,67 +510,27 @@ class MainWindow(QMainWindow):
                 f"Connected to {self._conn.software}{ver_str} — {model}"
             )
             app_log.info(f"Connected to {self._conn.software}{ver_str}: {model}")
-            self._sync_preview_with_connection()
+            self._update_preview_panel(model)
         else:
             self._conn_label.setText("  Not connected  ")
             self._conn_label.setStyleSheet(
                 "color: #888; font-weight: bold; padding: 2px 8px;"
             )
-            self._preview_suppressed = False
-            self._hide_preview_window()
+            self._update_preview_panel("")
 
-    # ── Floating ETABS preview ──────────────────────────────────────
+    # ── Docked ETABS preview ────────────────────────────────────────
 
-    def _ensure_preview_window(self):
-        if self._preview_window is None:
-            from civiltools.gui.etabs_preview_window import EtabsPreviewWindow
+    def _update_preview_panel(self, model: str) -> None:
+        """Point the docked preview at the current connection state."""
+        if self._conn.is_connected:
+            self._preview_panel.set_context(self._conn.software, model)
+        self._preview_panel.sync_target()
 
-            win = EtabsPreviewWindow(parent=self)
-            win.visibility_changed.connect(self._sync_preview_menu)
-            win.closed_by_user.connect(self._on_preview_closed_by_user)
-            self._preview_window = win
-        return self._preview_window
-
-    def _sync_preview_with_connection(self):
-        """Show the floating preview once ETABS is connected (unless closed)."""
-        if not self._conn.is_connected:
-            self._preview_suppressed = False
-            self._hide_preview_window()
-            return
-        if self._preview_suppressed:
-            return
-        self._show_preview_window()
-
-    def _show_preview_window(self):
-        win = self._ensure_preview_window()
-        model = Path(self._conn.model_path).name if self._conn.model_path else ""
-        win.set_context(self._conn.software, model)
-        win.show()
-        win.raise_()
-        self._sync_preview_menu(True)
-
-    def _hide_preview_window(self):
-        if self._preview_window is not None:
-            self._preview_window.hide()
-        self._sync_preview_menu(False)
-
-    def _on_preview_closed_by_user(self):
-        self._preview_suppressed = True
-        self._sync_preview_menu(False)
-
-    def _toggle_preview_window(self, checked: bool):
-        if checked:
-            if not self._conn.is_connected:
-                self.statusBar().showMessage(
-                    "Connect to ETABS first to preview its window"
-                )
-                self._sync_preview_menu(False)
-                return
-            self._preview_suppressed = False
-            self._show_preview_window()
-        else:
-            self._preview_suppressed = True
-            self._hide_preview_window()
+    def _toggle_preview_dock(self, checked: bool):
+        dock = getattr(self, "_preview_dock", None)
+        set_visible = getattr(dock, "setVisible", None)
+        if callable(set_visible):
+            set_visible(bool(checked))
 
     def _sync_preview_menu(self, visible: bool):
         if self._act_preview is None:
@@ -586,6 +573,8 @@ class MainWindow(QMainWindow):
 
     def _run_command(self, command_id: str):
         """Execute a registered command and display results."""
+        if self._command_running:
+            return
         cmd_class = REGISTRY.get(command_id)
         if not cmd_class:
             QMessageBox.critical(
@@ -611,6 +600,7 @@ class MainWindow(QMainWindow):
         # ── Dialog-based command (loads .ui file) ───────────────────
         # A deferred table selection must not fire while this command drives COM.
         frame_selection.flush_pending_selection()
+        self._command_running = True
         self._poll_busy = True   # prevent COM re-entrancy from the 10s timer
         try:
             if cmd_class.dialog_class:
@@ -633,7 +623,11 @@ class MainWindow(QMainWindow):
                 app_log.info(f"Running: {cmd_class.label}")
 
                 try:
-                    with BusyDialog(cmd_class.label, parent=self) as dlg:
+                    with BusyDialog(
+                        cmd_class.label,
+                        parent=self,
+                        disable_widgets=[self._tabs, self.menuBar(), self._toolbar],
+                    ) as dlg:
                         with app_log.capture_output(cmd_class.label):
                             result = dlg.run(lambda: cmd_class.execute(self._conn.etabs, user_params))
                 except Exception as exc:
@@ -648,6 +642,7 @@ class MainWindow(QMainWindow):
                 result.params = user_params
         finally:
             self._poll_busy = False
+            self._command_running = False
 
         # Display result
         self._add_result_tab(result, cmd_class)
@@ -757,10 +752,13 @@ class MainWindow(QMainWindow):
         tools_menu.addSeparator()
         act_preview = tools_menu.addAction("ETABS Live &Preview")
         act_preview.setCheckable(True)
+        preview_dock = getattr(self, "_preview_dock", None)
+        is_hidden = getattr(preview_dock, "isHidden", None)
+        act_preview.setChecked(not is_hidden() if callable(is_hidden) else True)
         act_preview.setToolTip(
-            "Show a floating live view of the connected ETABS model window"
+            "Show the docked live view of the connected ETABS model window"
         )
-        act_preview.toggled.connect(self._toggle_preview_window)
+        act_preview.toggled.connect(self._toggle_preview_dock)
         self._act_preview = act_preview
 
         tools_menu.addSeparator()
@@ -800,6 +798,7 @@ class MainWindow(QMainWindow):
         tb.setObjectName("CommandsToolbar")
         tb.setMovable(False)
         self.addToolBar(tb)
+        self._toolbar = tb
 
         tb.setIconSize(tb.iconSize() * 1.2)  # slightly larger icons
 
@@ -1017,8 +1016,6 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):  # noqa: N802
         self._poll_timer.stop()
-        if self._preview_window is not None:
-            self._preview_window.hide()
         if self._company_keeper is not None:
             self._company_keeper.stop()
         super().closeEvent(event)
