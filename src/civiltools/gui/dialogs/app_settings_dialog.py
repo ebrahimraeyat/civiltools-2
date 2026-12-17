@@ -199,6 +199,22 @@ class AppSettingsDialog(QDialog):
         self._language_combo.addItem("Persian", "fa")
         form.addRow("Application language:", self._language_combo)
         layout.addWidget(appearance_group)
+
+        progress_group = QGroupBox("Progress display")
+        progress_form = QFormLayout(progress_group)
+        self._busy_dialog_combo = QComboBox()
+        self._busy_dialog_combo.addItem(
+            "Docked preview and log (no busy window)", False
+        )
+        self._busy_dialog_combo.addItem(
+            "Busy dialog window (spinner + live log)", True
+        )
+        self._busy_dialog_combo.setToolTip(
+            "How long-running commands show progress.\n"
+            "The docked ETABS preview and Log dock stay visible in both modes."
+        )
+        progress_form.addRow("While a command runs:", self._busy_dialog_combo)
+        layout.addWidget(progress_group)
         layout.addStretch()
         return tab
 
@@ -708,6 +724,10 @@ class AppSettingsDialog(QDialog):
     def _load(self) -> None:
         self._set_combo_data(self._appearance_combo, bool(self._settings.get("dark_theme", False)))
         self._set_combo_data(self._language_combo, self._settings.get("language", "en"))
+        self._set_combo_data(
+            self._busy_dialog_combo,
+            bool(self._settings.get("show_busy_dialog", False)),
+        )
         report = self._settings.get("report") or default_report_preferences()
         drawing = self._settings.get("drawing") or default_drawing_preferences()
         self._load_report(copy.deepcopy(report))
@@ -1144,6 +1164,7 @@ class AppSettingsDialog(QDialog):
             {
                 "dark_theme": self._appearance_combo.currentData(),
                 "language": self._language_combo.currentData(),
+                "show_busy_dialog": bool(self._busy_dialog_combo.currentData()),
                 "report": report,
                 "drawing": self._drawing_values(),
             }

@@ -203,7 +203,7 @@ def test_preview_panel_shows_placeholder_without_target(qtbot, monkeypatch):
 def test_busy_dialog_window_is_not_shown_by_default(qtbot):
     from civiltools.gui import busy_dialog as bd
 
-    dlg = bd.BusyDialog("Test")
+    dlg = bd.BusyDialog("Test", show_window=False)
     qtbot.addWidget(dlg)
     with dlg as entered:
         assert entered is dlg
@@ -276,7 +276,7 @@ def test_mainwindow_docks_preview_above_log_and_updates_on_connection(
 def test_busy_dialog_run_returns_result_without_showing(qtbot):
     from civiltools.gui import busy_dialog as bd
 
-    dlg = bd.BusyDialog("Test")
+    dlg = bd.BusyDialog("Test", show_window=False)
     qtbot.addWidget(dlg)
     with dlg as entered:
         assert not entered.isVisible()
@@ -292,6 +292,45 @@ def test_busy_dialog_disables_modal_parent_in_silent_mode(qtbot):
     parent = QDialog()
     parent.setModal(True)
     qtbot.addWidget(parent)
-    with bd.BusyDialog("Test", parent=parent):
+    with bd.BusyDialog("Test", parent=parent, show_window=False):
         assert not parent.isEnabled()
     assert parent.isEnabled()
+
+
+def test_busy_dialog_window_shown_when_enabled(qtbot):
+    from civiltools.gui import busy_dialog as bd
+
+    dlg = bd.BusyDialog("Test", show_window=True)
+    qtbot.addWidget(dlg)
+    with dlg as entered:
+        assert entered.isVisible()
+        assert entered.run(lambda: 7) == 7
+    assert not dlg.isVisible()
+
+
+def test_busy_dialog_reads_show_setting(qtbot, monkeypatch):
+    import civiltools.config as config
+    from civiltools.gui import busy_dialog as bd
+
+    class FakeSettings:
+        values: dict = {}
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get(self, key, default=None):
+            return self.values.get(key, default)
+
+    monkeypatch.setattr(config, "Settings", FakeSettings)
+
+    FakeSettings.values = {}
+    hidden = bd.BusyDialog("Test")
+    qtbot.addWidget(hidden)
+    with hidden:
+        assert not hidden.isVisible()
+
+    FakeSettings.values = {"show_busy_dialog": True}
+    shown = bd.BusyDialog("Test")
+    qtbot.addWidget(shown)
+    with shown:
+        assert shown.isVisible()

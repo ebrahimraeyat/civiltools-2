@@ -141,6 +141,7 @@ def _default_settings() -> dict:
         "language": "fa",
         "theme": "fusion",
         "dark_theme": False,
+        "show_busy_dialog": False,
         "last_etabs_path": "",
         "report_format": "docx",
         "font_name": "B Nazanin",
@@ -409,6 +410,7 @@ def _normalize_settings(raw_data) -> dict:
     defaults = _default_settings()
     raw = copy.deepcopy(raw_data) if isinstance(raw_data, dict) else {}
     normalized = {**defaults, **raw}
+    normalized["show_busy_dialog"] = bool(normalized.get("show_busy_dialog", False))
     normalized["report"] = _normalize_report(raw.get("report"))
     normalized["drawing"] = _normalize_drawing(raw.get("drawing"))
     normalized["settings_schema_version"] = SETTINGS_SCHEMA_VERSION

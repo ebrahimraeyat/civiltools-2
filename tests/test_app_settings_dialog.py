@@ -271,3 +271,22 @@ def test_settings_dialog_manages_and_saves_slab_rebar_sets(qtbot, tmp_path, monk
     restored = Settings(path=tmp_path / "settings.json").get("drawing")
     assert all(item["name"] != "Mahanit Office" for item in restored["slab_rebar_sets"])
 
+
+
+def test_settings_dialog_saves_busy_dialog_mode(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
+    settings = Settings(path=tmp_path / "settings.json")
+    assert settings.get("show_busy_dialog") is False
+    dialog = AppSettingsDialog(settings)
+    qtbot.addWidget(dialog)
+    assert dialog._busy_dialog_combo.currentData() is False
+
+    dialog._busy_dialog_combo.setCurrentIndex(
+        dialog._busy_dialog_combo.findData(True)
+    )
+    assert dialog._apply() is True
+    assert Settings(path=tmp_path / "settings.json").get("show_busy_dialog") is True
+
+    reloaded = AppSettingsDialog(Settings(path=tmp_path / "settings.json"))
+    qtbot.addWidget(reloaded)
+    assert reloaded._busy_dialog_combo.currentData() is True

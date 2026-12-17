@@ -19,10 +19,12 @@ The dialog shows:
   - Elapsed-time counter updated every second
   - processEvents() called each timer tick so the animation actually renders
 
-The window is currently disabled (``SHOW_WINDOW = False``): the docked
-ETABS preview and the Log dock are the live progress view, so callers keep
+Whether the window is actually shown is controlled by the application
+setting ``show_busy_dialog`` (default ``False``): the docked ETABS preview
+and the Log dock are the live progress view by default, so callers keep
 using this context manager for background execution and event pumping
-without a popup.  Set ``SHOW_WINDOW = True`` to bring the window back.
+without a popup.  Enabling the setting in Settings → General brings the
+window back.
 
 Because COM calls block the main thread, a real QThread is not used here.
 The animation relies on processEvents() between timer ticks — fine for
@@ -46,9 +48,19 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 
-#: Show the busy window itself.  Disabled for now: the docked ETABS preview
-#: and the Log dock keep the user informed while commands run.
-SHOW_WINDOW = False
+#: Settings key that selects the busy window instead of the default
+#: docked-preview/log progress view.
+SETTING_KEY = "show_busy_dialog"
+
+
+def _window_enabled() -> bool:
+    """Whether the busy window is enabled in the application settings."""
+    try:
+        from civiltools.config import Settings
+
+        return bool(Settings().get(SETTING_KEY, False))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class _CircularSpinner(QWidget):
@@ -148,8 +160,10 @@ class BusyDialog(QDialog):
         status_text: str = "Working with ETABS…",
         parent=None,
         disable_widgets: list[QWidget] | tuple[QWidget, ...] | None = None,
+        show_window: bool | None = None,
     ):
         super().__init__(parent)
+        self._show_window_override = show_window
         self._start_time = 0.0
         self._elapsed_timer = QTimer(self)
         self._disable_widgets = [w for w in (disable_widgets or []) if w is not None]
@@ -281,12 +295,17 @@ class BusyDialog(QDialog):
 
     # ── Context-manager interface ────────────────────────────────────────────
 
+    def _show_window_enabled(self) -> bool:
+        if self._show_window_override is not None:
+            return bool(self._show_window_override)
+        return _window_enabled()
+
     def __enter__(self):
         self._start_time = time.monotonic()
         self._set_disabled(True)
         self._log_hooked = False
         self._silent_parent = None
-        if not SHOW_WINDOW:
+        if not self._show_window_enabled():
             # Silent mode: keep event pumping in run() but never show the
             # busy window; the docked preview + Log dock are the progress view.
             # Disable a modal parent dialog so the user cannot start a second
