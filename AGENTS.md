@@ -76,6 +76,23 @@ Commands are auto-registered. To add one ([example](src/civiltools/commands/tors
 - Keep `core/` free of Qt/COM imports so it stays unit-testable headless.
 - Note: the directory tree in [README.md](README.md) is partly aspirational — trust the actual `src/civiltools/` layout above.
 
+### AutoCAD / ETABS interaction helpers (keep these centralized)
+
+We use AutoCAD and ETABS heavily, and the same interaction bugs recur across commands
+(DWG→PDF plotting, object window/crossing selection, point picking, COM busy retries,
+locked-file handling). Fixes for these interactions must live in **one shared,
+headless-testable module** (e.g. `civiltools/dxf/autocad_plot.py`'s `com_retry`,
+`output_file_problem`, `free_output_file`, or a future `autocad_ops.py`) instead of being
+copied into each dialog or written only as AutoLISP inside one command (such as the
+listofer block/point selection). When fixing one of these problems:
+1. put the reusable logic in the shared module, without Qt GUI imports, and unit-test it
+   with fakes (no running AutoCAD needed);
+2. make every command (fast listofer, DWG→PDF, numbering, future tools) call that helper;
+3. keep LISP snippets as thin wrappers around the shared helpers, not one-off solutions.
+
+The same idea applies to ETABS: shared COM/wrapper behaviour belongs in `etabs_api` / the
+`etabs/` wrapper, not duplicated in individual commands.
+
 ## Working rules (porting from the FreeCAD original)
 
 The original FreeCAD addon lives at `C:\Users\ebrahim\AppData\Roaming\FreeCAD\Mod\civilTools`
