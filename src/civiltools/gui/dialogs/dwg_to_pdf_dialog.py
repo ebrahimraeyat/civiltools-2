@@ -362,6 +362,56 @@ class DwgToPdfDialog(QDialog):
             f"{autocad_plot.sheet_label(count, count, bool(reverse_digits), width)}.",
         )
 
+    def _check_output_pdf(self, plotter: AutocadPlotter) -> bool:
+        """Check the same-name PDF before plotting; offer to free it if locked."""
+        resolver = getattr(plotter, "output_pdf_path", None)
+        if not callable(resolver):
+            return True
+        try:
+            target = resolver()
+        except Exception as exc:
+            QMessageBox.critical(self, "DWG to PDF", str(exc))
+            return False
+        problem = autocad_plot.output_file_problem(target)
+        if problem is None:
+            return True
+        if problem == "folder":
+            QMessageBox.critical(
+                self,
+                "DWG to PDF",
+                f"Cannot write to the drawing folder:\n{target.parent}",
+            )
+            return False
+        if problem == "readonly":
+            message = (
+                f"The output PDF is read-only:\n{target}\n\n"
+                "Make it writable and overwrite it?"
+            )
+        else:
+            holders = autocad_plot.file_holders(target)
+            names = ", ".join(
+                sorted({holder.name for holder in holders if holder.name})
+            ) or "another program"
+            message = (
+                f"The output PDF is open or locked by {names}:\n{target}\n\n"
+                "Close it and overwrite the PDF?"
+            )
+        answer = QMessageBox.question(
+            self,
+            "DWG to PDF",
+            message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        try:
+            autocad_plot.free_output_file(target)
+        except (PlotError, OSError) as exc:
+            QMessageBox.critical(self, "DWG to PDF", str(exc))
+            return False
+        return True
+
     def _export(self) -> None:
         plotter = self._require_plotter()
         if plotter is None:
@@ -370,6 +420,8 @@ class DwgToPdfDialog(QDialog):
             QMessageBox.warning(
                 self, "Selection", "Please select some blocks in the AutoCAD file."
             )
+            return
+        if not self._check_output_pdf(plotter):
             return
 
         horizontal, vertical, prefer_dir = selected_order(self.ui)

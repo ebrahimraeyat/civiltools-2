@@ -741,3 +741,181 @@ class _ThreadedBusy(_InstantBusy):
         if errors:
             raise errors[0]
         return result[0]
+
+
+# ── output PDF pre-check ───────────────────────────────────────────────
+class _PdfPlotter(_ThreadBoundPlotter):
+    """Plotter whose output PDF path is known before plotting starts."""
+
+    def __init__(self, target, block_ids=(1, 2)):
+        super().__init__(block_ids=block_ids)
+        self.target = target
+
+    def output_pdf_path(self):
+        return self.target
+
+
+def _dialog_for_export(qtbot, monkeypatch, plotter):
+    from civiltools.gui.dialogs import dwg_to_pdf_dialog as module
+    from civiltools.gui.dialogs.dwg_to_pdf_dialog import DwgToPdfDialog
+
+    created = []
+
+    def make(*_args, **_kwargs):
+        created.append(plotter)
+        return plotter
+
+    monkeypatch.setattr(module, "AutocadPlotter", make)
+    monkeypatch.setattr(module, "BusyDialog", _ThreadedBusy)
+    dlg = DwgToPdfDialog()
+    qtbot.addWidget(dlg)
+    return dlg, created
+
+
+def test_export_asks_before_plotting_when_the_pdf_is_locked(
+    qtbot, monkeypatch, tmp_path
+):
+    from PySide6.QtWidgets import QMessageBox
+
+    from civiltools.dxf import autocad_plot
+
+    target = tmp_path / "plan.pdf"
+    target.write_bytes(b"%PDF-1.4\n")
+    plotter = _PdfPlotter(target)
+    dlg, _created = _dialog_for_export(qtbot, monkeypatch, plotter)
+    monkeypatch.setattr(autocad_plot, "output_file_problem", lambda _p: "locked")
+    monkeypatch.setattr(
+        autocad_plot,
+        "file_holders",
+        lambda _p: [autocad_plot.FileHolder(77, "Acrobat.exe")],
+    )
+    freed = []
+    monkeypatch.setattr(
+        autocad_plot, "free_output_file", lambda p: freed.append(p)
+    )
+    questions = []
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.question",
+        lambda *args, **kwargs: (
+            questions.append(args),
+            QMessageBox.StandardButton.No,
+        )[1],
+    )
+    errors = []
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.critical",
+        lambda *args, **kwargs: errors.append(args[2]),
+    )
+
+    dlg._export()
+
+    assert len(questions) == 1
+    text = questions[0][2]
+    assert "Acrobat.exe" in text
+    assert str(target) in text
+    assert freed == []
+    assert errors == []
+    assert plotter.calls == []
+    assert "export" not in [call[0] for call in plotter.calls]
+
+
+def test_export_frees_the_pdf_and_continues_after_confirmation(
+    qtbot, monkeypatch, tmp_path
+):
+    from PySide6.QtWidgets import QMessageBox
+
+    from civiltools.dxf import autocad_plot
+
+    target = tmp_path / "plan.pdf"
+    target.write_bytes(b"%PDF-1.4\n")
+    plotter = _PdfPlotter(target)
+    dlg, _created = _dialog_for_export(qtbot, monkeypatch, plotter)
+    monkeypatch.setattr(autocad_plot, "output_file_problem", lambda _p: "locked")
+    monkeypatch.setattr(
+        autocad_plot,
+        "file_holders",
+        lambda _p: [autocad_plot.FileHolder(77, "Acrobat.exe")],
+    )
+    freed = []
+    monkeypatch.setattr(
+        autocad_plot, "free_output_file", lambda p: freed.append(p)
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.question",
+        lambda *args, **kwargs: QMessageBox.StandardButton.Yes,
+    )
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.information",
+        lambda *args, **kwargs: None,
+    )
+    errors = []
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.critical",
+        lambda *args, **kwargs: errors.append(args[2]),
+    )
+
+    dlg._export()
+
+    assert freed == [target]
+    assert errors == []
+    assert [call[0] for call in plotter.worker.calls] == ["export"]
+    assert dlg.result is not None and dlg.result.ok
+
+
+def test_export_asks_to_make_a_readonly_pdf_writable(
+    qtbot, monkeypatch, tmp_path
+):
+    from PySide6.QtWidgets import QMessageBox
+
+    from civiltools.dxf import autocad_plot
+
+    target = tmp_path / "plan.pdf"
+    target.write_bytes(b"%PDF-1.4\n")
+    plotter = _PdfPlotter(target)
+    dlg, _created = _dialog_for_export(qtbot, monkeypatch, plotter)
+    monkeypatch.setattr(
+        autocad_plot, "output_file_problem", lambda _p: "readonly"
+    )
+    freed = []
+    monkeypatch.setattr(
+        autocad_plot, "free_output_file", lambda p: freed.append(p)
+    )
+    questions = []
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.question",
+        lambda *args, **kwargs: (
+            questions.append(args),
+            QMessageBox.StandardButton.No,
+        )[1],
+    )
+
+    dlg._export()
+
+    assert len(questions) == 1
+    assert "read-only" in questions[0][2]
+    assert freed == []
+    assert plotter.calls == []
+
+
+def test_export_reports_a_missing_output_folder_before_plotting(
+    qtbot, monkeypatch, tmp_path
+):
+    from civiltools.dxf import autocad_plot
+
+    target = tmp_path / "missing" / "plan.pdf"
+    plotter = _PdfPlotter(target)
+    dlg, _created = _dialog_for_export(qtbot, monkeypatch, plotter)
+    monkeypatch.setattr(
+        autocad_plot, "output_file_problem", lambda _p: "folder"
+    )
+    errors = []
+    monkeypatch.setattr(
+        "civiltools.gui.dialogs.dwg_to_pdf_dialog.QMessageBox.critical",
+        lambda *args, **kwargs: errors.append(args[2]),
+    )
+
+    dlg._export()
+
+    assert len(errors) == 1
+    assert str(target.parent) in errors[0]
+    assert plotter.calls == []

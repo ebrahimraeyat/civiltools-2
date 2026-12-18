@@ -1712,3 +1712,139 @@ def test_export_reports_a_real_error_without_retrying(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="object was deleted"):
         plotter.export()
     assert calls == ["b1"]
+
+
+# ── output PDF availability ────────────────────────────────────────────
+def test_output_file_problem_reports_a_missing_folder(tmp_path):
+    from civiltools.dxf.autocad_plot import output_file_problem
+
+    assert output_file_problem(tmp_path / "missing" / "plan.pdf") == "folder"
+
+
+def test_output_file_problem_accepts_a_new_file_in_a_writable_folder(tmp_path):
+    from civiltools.dxf.autocad_plot import output_file_problem
+
+    assert output_file_problem(tmp_path / "plan.pdf") is None
+
+
+def test_output_file_problem_accepts_an_existing_writable_file(tmp_path):
+    from civiltools.dxf.autocad_plot import output_file_problem
+
+    path = tmp_path / "plan.pdf"
+    path.write_bytes(b"%PDF-1.4\n")
+    assert output_file_problem(path) is None
+
+
+def test_output_file_problem_reports_and_clears_a_readonly_file(tmp_path):
+    import stat
+
+    from civiltools.dxf.autocad_plot import free_output_file, output_file_problem
+
+    path = tmp_path / "plan.pdf"
+    path.write_bytes(b"%PDF-1.4\n")
+    path.chmod(stat.S_IREAD)
+    try:
+        assert output_file_problem(path) == "readonly"
+        free_output_file(path)
+        assert output_file_problem(path) is None
+    finally:
+        path.chmod(stat.S_IWRITE | stat.S_IREAD)
+
+
+def _exclusive_lock(path: Path):
+    """Hold *path* open exclusively on Windows; return (handle, close)."""
+    import ctypes
+    import os
+    from ctypes import wintypes
+
+    if os.name != "nt":
+        pytest.skip("Windows file locking test")
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel32.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    close = kernel32.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    handle = create(str(path), 0x80000000, 0, None, 3, 0, None)
+    assert handle not in (wintypes.HANDLE(-1).value, 0, None)
+
+    def release():
+        close(wintypes.HANDLE(handle))
+
+    return handle, release
+
+
+def test_output_file_problem_reports_a_locked_file(tmp_path):
+    from civiltools.dxf.autocad_plot import output_file_problem
+
+    path = tmp_path / "plan.pdf"
+    path.write_bytes(b"%PDF-1.4\n")
+    _handle, release = _exclusive_lock(path)
+    try:
+        assert output_file_problem(path) == "locked"
+    finally:
+        release()
+    assert output_file_problem(path) is None
+
+
+def test_free_output_file_closes_the_holder_and_waits_for_unlock(
+    tmp_path, monkeypatch
+):
+    from civiltools.dxf import autocad_plot
+
+    path = tmp_path / "plan.pdf"
+    path.write_bytes(b"%PDF-1.4\n")
+    _handle, release = _exclusive_lock(path)
+    closed: list[int] = []
+    monkeypatch.setattr(
+        autocad_plot,
+        "file_holders",
+        lambda _path: [autocad_plot.FileHolder(4242, "Acrobat.exe")],
+    )
+
+    def close(pid):
+        closed.append(pid)
+        release()
+
+    monkeypatch.setattr(autocad_plot, "_post_close_to_pid", close)
+    try:
+        autocad_plot.free_output_file(path, timeout=0.2)
+    finally:
+        # release() is idempotent enough for the assertion below; guard anyway.
+        pass
+    assert closed == [4242]
+    assert autocad_plot.output_file_problem(path) is None
+
+
+def test_free_output_file_raises_when_the_holder_does_not_close(
+    tmp_path, monkeypatch
+):
+    from civiltools.dxf import autocad_plot
+
+    path = tmp_path / "plan.pdf"
+    path.write_bytes(b"%PDF-1.4\n")
+    _handle, release = _exclusive_lock(path)
+    monkeypatch.setattr(
+        autocad_plot,
+        "file_holders",
+        lambda _path: [autocad_plot.FileHolder(4242, "Acrobat.exe")],
+    )
+    monkeypatch.setattr(autocad_plot, "_post_close_to_pid", lambda _pid: None)
+    try:
+        with pytest.raises(PlotError, match="still in use by Acrobat.exe"):
+            autocad_plot.free_output_file(path, timeout=0.05)
+    finally:
+        release()
+
+
+def test_output_pdf_path_is_the_drawing_name_next_to_the_drawing(tmp_path):
+    plotter, _doc = _plotter(tmp_path, {})
+    assert plotter.output_pdf_path() == tmp_path / "plan.pdf"

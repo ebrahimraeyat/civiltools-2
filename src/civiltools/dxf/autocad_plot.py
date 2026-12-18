@@ -30,6 +30,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import stat
 import tempfile
 import time
 import uuid
@@ -52,6 +53,9 @@ CENSUS_TIMEOUT = 20.0
 
 #: Seconds to wait for ``_-ATTSYNC`` to reach the block inserts.
 ATTRIBUTE_SYNC_TIMEOUT = 10.0
+
+#: Seconds to wait for a PDF viewer to release the output file after closing.
+FILE_CLOSE_TIMEOUT = 3.0
 
 #: Where the SHEET_NO attribute definition is placed in the block, measured
 #: from the block base point (the original's offset).
@@ -163,6 +167,293 @@ def com_retry(
             except Exception:
                 pass
             sleep(poll)
+
+
+class FileHolder(NamedTuple):
+    """A process that has a file open, as Restart Manager reports it."""
+
+    pid: int
+    name: str
+
+
+def _file_locked(path: Path | str) -> bool:
+    """Whether another process holds *path* open without sharing delete."""
+    path = Path(path)
+    if os.name != "nt":
+        try:
+            with path.open("r+b"):
+                return False
+        except OSError:
+            return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel32.CreateFileW
+        create.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        create.restype = wintypes.HANDLE
+        ctypes.set_last_error(0)
+        handle = create(
+            str(path),
+            0x00010000,  # DELETE
+            0x00000001 | 0x00000002 | 0x00000004,  # share read/write/delete
+            None,
+            3,  # OPEN_EXISTING
+            0,
+            None,
+        )
+        invalid = wintypes.HANDLE(-1).value
+        if handle in (invalid, 0, None):
+            return ctypes.get_last_error() == 32  # ERROR_SHARING_VIOLATION
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        return False
+    except Exception:
+        return False
+
+
+def output_file_problem(path: Path | str) -> str | None:
+    """Why *path* cannot be overwritten before plotting, or ``None`` if it can.
+
+    Returns ``"locked"`` (open in another program), ``"readonly"`` (read-only
+    attribute), ``"folder"`` (cannot create files in the folder), or ``None``.
+    """
+    path = Path(path)
+    if path.exists():
+        try:
+            mode = path.stat().st_mode
+        except OSError:
+            return "folder"
+        if not mode & stat.S_IWRITE:
+            return "readonly"
+        if _file_locked(path):
+            return "locked"
+        try:
+            with path.open("r+b"):
+                pass
+        except OSError:
+            return "locked"
+        return None
+    parent = path.parent
+    if not parent.is_dir() or not os.access(parent, os.W_OK):
+        return "folder"
+    probe = parent / f".civiltools-write-{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        probe.write_bytes(b"")
+    except OSError:
+        return "folder"
+    finally:
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+    return None
+
+
+def file_holders(path: Path | str) -> list[FileHolder]:
+    """Processes using *path*, via Windows Restart Manager (best effort)."""
+    if os.name != "nt":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [
+            ("dwLowDateTime", wintypes.DWORD),
+            ("dwHighDateTime", wintypes.DWORD),
+        ]
+
+    class _RmUniqueProcess(ctypes.Structure):
+        _fields_ = [
+            ("dwProcessId", wintypes.DWORD),
+            ("ProcessStartTime", _FileTime),
+        ]
+
+    class _RmProcessInfo(ctypes.Structure):
+        _fields_ = [
+            ("Process", _RmUniqueProcess),
+            ("strAppName", wintypes.WCHAR * 256),
+            ("strServiceShortName", wintypes.WCHAR * 64),
+            ("ApplicationType", wintypes.DWORD),
+            ("AppStatus", wintypes.ULONG),
+            ("TSSessionId", wintypes.DWORD),
+            ("bRestartable", wintypes.BOOL),
+        ]
+
+    try:
+        rm = ctypes.WinDLL("rstrtmgr", use_last_error=True)
+        rm.RmStartSession.argtypes = [
+            ctypes.POINTER(wintypes.DWORD),
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+        ]
+        rm.RmStartSession.restype = wintypes.DWORD
+        rm.RmRegisterResources.argtypes = [
+            wintypes.DWORD,
+            wintypes.UINT,
+            ctypes.POINTER(wintypes.LPCWSTR),
+            wintypes.UINT,
+            ctypes.c_void_p,
+            wintypes.UINT,
+            ctypes.c_void_p,
+        ]
+        rm.RmRegisterResources.restype = wintypes.DWORD
+        rm.RmGetList.argtypes = [
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.POINTER(_RmProcessInfo),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        rm.RmGetList.restype = wintypes.DWORD
+        rm.RmEndSession.argtypes = [wintypes.DWORD]
+        rm.RmEndSession.restype = wintypes.DWORD
+
+        session = wintypes.DWORD()
+        key = ctypes.create_unicode_buffer(33)
+        if rm.RmStartSession(ctypes.byref(session), 0, key) != 0:
+            return []
+        try:
+            resources = (wintypes.LPCWSTR * 1)(str(Path(path)))
+            if (
+                rm.RmRegisterResources(
+                    session.value, 1, resources, 0, None, 0, None
+                )
+                != 0
+            ):
+                return []
+            needed = wintypes.UINT(0)
+            count = wintypes.UINT(0)
+            reasons = wintypes.DWORD(0)
+            result = rm.RmGetList(
+                session.value,
+                ctypes.byref(needed),
+                ctypes.byref(count),
+                None,
+                ctypes.byref(reasons),
+            )
+            if result != 234:  # ERROR_MORE_DATA
+                return []
+            if not needed.value:
+                return []
+            infos = (_RmProcessInfo * needed.value)()
+            count = wintypes.UINT(needed.value)
+            if (
+                rm.RmGetList(
+                    session.value,
+                    ctypes.byref(needed),
+                    ctypes.byref(count),
+                    infos,
+                    ctypes.byref(reasons),
+                )
+                != 0
+            ):
+                return []
+            holders: list[FileHolder] = []
+            for index in range(count.value):
+                info = infos[index]
+                pid = int(info.Process.dwProcessId)
+                if pid <= 0:
+                    continue
+                holders.append(
+                    FileHolder(pid=pid, name=str(info.strAppName or ""))
+                )
+            return holders
+        finally:
+            rm.RmEndSession(session.value)
+    except Exception:
+        return []
+
+
+def _post_close_to_pid(pid: int) -> None:
+    """Ask the visible windows of *pid* to close (WM_CLOSE, no force kill)."""
+    if os.name != "nt" or pid <= 0:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        callback_type = ctypes.WINFUNCTYPE(
+            wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
+        )
+        user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+        user32.GetWindowThreadProcessId.argtypes = [
+            wintypes.HWND,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.PostMessageW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        ]
+        window_pid = wintypes.DWORD(0)
+
+        def callback(hwnd, _lparam):
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(window_pid))
+            if window_pid.value == pid and user32.IsWindowVisible(hwnd):
+                user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+            return True
+
+        user32.EnumWindows(callback_type(callback), 0)
+    except Exception:
+        pass
+
+
+def free_output_file(
+    path: Path | str, *, timeout: float = FILE_CLOSE_TIMEOUT
+) -> None:
+    """Close the program holding *path* and make it writable, or raise PlotError."""
+    path = Path(path)
+    problem = output_file_problem(path)
+    if problem is None:
+        return
+    if problem == "folder":
+        raise PlotError(f"Cannot write to the folder: {path.parent}")
+    if problem == "readonly":
+        try:
+            path.chmod(path.stat().st_mode | stat.S_IWRITE | stat.S_IREAD)
+        except OSError as exc:
+            raise PlotError(
+                f"Cannot make {path.name} writable: {exc}"
+            ) from exc
+        if output_file_problem(path) is None:
+            return
+    if output_file_problem(path) == "locked":
+        holders = file_holders(path)
+        for holder in holders:
+            _post_close_to_pid(holder.pid)
+        if holders:
+            deadline = time.monotonic() + float(timeout)
+            while time.monotonic() < deadline:
+                if output_file_problem(path) is None:
+                    return
+                time.sleep(0.1)
+    if output_file_problem(path) is None:
+        return
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    if not path.exists():
+        return
+    names = ", ".join(sorted({h.name for h in file_holders(path) if h.name}))
+    by = names or "another program"
+    raise PlotError(
+        f"The PDF {path.name} is still in use by {by}. "
+        "Close it and try again."
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -769,6 +1060,11 @@ class AutocadPlotter:
     def drawing_path(self) -> Path:
         return Path(com_retry(lambda: self.doc.Path or ""))
 
+    def output_pdf_path(self) -> Path:
+        """The merged PDF next to the drawing (same name as the drawing)."""
+        full_name = com_retry(lambda: self.doc.FullName)
+        return merged_pdf_name(full_name, self.drawing_path)
+
     def open_drawing_names(self) -> list[str]:
         return com_retry(lambda: [doc.Name for doc in self.acad.Documents])
 
@@ -1052,8 +1348,7 @@ class AutocadPlotter:
                 except Exception:
                     pass
 
-        full_name = com_retry(lambda: self.doc.FullName)
-        output = merged_pdf_name(full_name, folder)
+        output = self.output_pdf_path()
         if output.exists():
             output.unlink()
         merge_pdfs(pages, output)
