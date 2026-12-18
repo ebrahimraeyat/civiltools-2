@@ -122,6 +122,8 @@ class EtabsConnection:
                     self._model_path = etabs.SapModel.GetModelFilename()
                 except Exception:
                     self._model_path = ""
+                target_pid = getattr(etabs, "_target_pid", None)
+                self._pid = int(target_pid) if target_pid else None
                 self._remember_connected_instance()
                 self._publish_window()
                 return True
@@ -273,6 +275,9 @@ class EtabsConnection:
                 self._model_path = str(path)
                 self._pid = None
                 self._hwnd = 0
+                target_pid = getattr(etabs, "_target_pid", None)
+                if target_pid:
+                    self._pid = int(target_pid)
                 self._remember_connected_instance()
                 self._publish_window()
                 return True
@@ -387,6 +392,8 @@ class EtabsConnection:
             for inst in instances:
                 if inst.get("pid") == self._pid:
                     self._hwnd = inst.get("hwnd", 0) or 0
+                    if not self._hwnd:
+                        self._hwnd = self._find_window_for_pid(self._pid)
                     self._publish_window()
                     return
 

@@ -334,3 +334,43 @@ def test_busy_dialog_reads_show_setting(qtbot, monkeypatch):
     qtbot.addWidget(shown)
     with shown:
         assert shown.isVisible()
+
+
+def test_connect_uses_model_target_pid_with_multiple_instances(monkeypatch):
+    """Generic attach must track the chosen ETABS window even with 2+ instances."""
+    import sys
+    import types
+
+    from civiltools.etabs.connection import EtabsConnection
+
+    class FakeSapModel:
+        def GetModelFilename(self):  # noqa: N802
+            return "tower.edb"
+
+    class FakeModel:
+        success = True
+        SapModel = FakeSapModel()
+        _target_pid = 4321
+
+    fake_pkg = types.ModuleType("etabs_api")
+    fake_pkg.etabs_obj = types.SimpleNamespace(
+        EtabsModel=lambda **kwargs: FakeModel()
+    )
+    monkeypatch.setitem(sys.modules, "etabs_api", fake_pkg)
+
+    conn = EtabsConnection()
+    monkeypatch.setattr(
+        conn,
+        "list_instances",
+        lambda software="ETABS": [
+            {"pid": 4321, "hwnd": 0x7777, "title": "ETABS A"},
+            {"pid": 9999, "hwnd": 0x8888, "title": "ETABS B"},
+        ],
+    )
+    assert conn.connect("ETABS") is True
+    assert conn._pid == 4321
+    assert conn._hwnd == 0x7777
+    assert window_tracker.current_hwnd() == 0x7777
+
+    conn.disconnect()
+    assert window_tracker.current_hwnd() == 0
