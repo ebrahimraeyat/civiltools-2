@@ -263,12 +263,11 @@ class LogWidget(QWidget):
         root.setContentsMargins(2, 2, 2, 2)
         root.setSpacing(2)
 
-        # Toolbar row
+        # Toolbar row.  The dock title bar already reads "Log", so the panel
+        # itself only carries the action buttons.
         toolbar = QHBoxLayout()
         toolbar.setSpacing(4)
 
-        lbl = QLabel("<b>Log</b>")
-        toolbar.addWidget(lbl)
         toolbar.addStretch()
 
         self._btn_send = QPushButton("📤  Send Log…")
