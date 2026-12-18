@@ -55,6 +55,16 @@ def _manager(tmp_path: Path, private_key: str, public_key: str, now=T0):
     )
 
 
+def _seed_trial(tmp_path: Path, installed_at: datetime = T0) -> None:
+    """Record a trial start time independent of the real clock."""
+    (tmp_path / "trial.json").write_text(
+        json.dumps(
+            {"install_ts": installed_at.timestamp(), "machine_id": DEVICE}
+        ),
+        encoding="utf-8",
+    )
+
+
 class TestMachineId:
     def test_returns_hex_string(self):
         mid = get_machine_id()
@@ -133,7 +143,7 @@ class TestLicenseManager:
 
     def test_expired_trial_after_trial_days(self, tmp_path):
         private_key, public_key = generate_keypair()
-        _manager(tmp_path, private_key, public_key).get_info()
+        _seed_trial(tmp_path)
         later = T0 + timedelta(days=TRIAL_DAYS + 1)
         mgr = _manager(tmp_path, private_key, public_key, now=later)
         info = mgr.get_info()
@@ -143,7 +153,7 @@ class TestLicenseManager:
 
     def test_trial_does_not_reset_on_copy_from_another_machine(self, tmp_path):
         private_key, public_key = generate_keypair()
-        _manager(tmp_path, private_key, public_key).get_info()
+        _seed_trial(tmp_path)
         mgr = LicenseManager(
             data_dir=tmp_path,
             public_key=public_key,
@@ -250,7 +260,7 @@ class TestLicenseManager:
         self, tmp_path, monkeypatch
     ):
         private_key, public_key = generate_keypair()
-        _manager(tmp_path, private_key, public_key).get_info()
+        _seed_trial(tmp_path)
         later = _manager(
             tmp_path,
             private_key,
@@ -272,7 +282,7 @@ class TestLicenseManager:
 
     def test_dev_bypass_skips_the_license_dialog(self, tmp_path, monkeypatch):
         private_key, public_key = generate_keypair()
-        _manager(tmp_path, private_key, public_key).get_info()
+        _seed_trial(tmp_path)
         later = _manager(
             tmp_path,
             private_key,
