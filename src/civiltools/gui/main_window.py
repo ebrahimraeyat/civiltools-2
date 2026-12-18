@@ -336,6 +336,7 @@ class MainWindow(QMainWindow):
         self._poll_timer.timeout.connect(self._poll_etabs_status)
         self._poll_timer.start()
         self._tabs.currentChanged.connect(self._sync_poll_with_current_tab)
+        self._restore_window_state()
 
     # ── Tab management ──────────────────────────────────────────────
 
@@ -1023,7 +1024,28 @@ class MainWindow(QMainWindow):
             app.setStyleSheet("")
         self._settings.set("dark_theme", dark)
 
+    def _restore_window_state(self) -> None:
+        """Restore size, position, dock layout and maximized state."""
+        from civiltools.gui.window_state import WINDOW_STATE_KEY, apply_window_state
+
+        try:
+            saved = self._settings.get(WINDOW_STATE_KEY)
+            if saved:
+                apply_window_state(self, saved)
+        except Exception:
+            pass
+
+    def _save_window_state(self) -> None:
+        """Persist the current window and widget layout before closing."""
+        from civiltools.gui.window_state import WINDOW_STATE_KEY, capture_window_state
+
+        try:
+            self._settings.set(WINDOW_STATE_KEY, capture_window_state(self))
+        except Exception:
+            pass
+
     def closeEvent(self, event):  # noqa: N802
+        self._save_window_state()
         self._poll_timer.stop()
         if self._company_keeper is not None:
             self._company_keeper.stop()
