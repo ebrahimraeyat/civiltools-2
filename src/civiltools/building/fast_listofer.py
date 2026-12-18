@@ -43,7 +43,6 @@ from civiltools.building.column_rebar_parsing import (
 from civiltools.building.longitudinal_rebar_sheet_listofer import (
     LongitudinalRebarDataV2,
     LongitudinalRebarExtractor,
-    _is_transient_com_error,
 )
 from civiltools.building.rebar_block_parsing import (
     parse_bar_designation,
@@ -52,6 +51,32 @@ from civiltools.building.rebar_block_parsing import (
     shape_bends,
     shape_block_name,
 )
+from civiltools.dxf import autocad_selection
+from civiltools.dxf.autocad_selection import (
+    LISP_POLL,
+    PICK_POINT_LISP,
+    PICK_TIMEOUT,
+    SELECT_BLOCKS_LISP,
+    SELECT_BLOCKS_PROMPT,
+)
+from civiltools.dxf.autocad_selection import (
+    fwd_path as _fwd,
+)
+from civiltools.dxf.autocad_selection import (
+    is_transient_com_error as _is_transient_com_error,
+)
+from civiltools.dxf.autocad_selection import (
+    lisp_string as _lisp_string,
+)
+from civiltools.dxf.autocad_selection import (
+    parse_float as _parse_float,
+)
+from civiltools.dxf.autocad_selection import (
+    unlink_quietly as _unlink_quietly,
+)
+from civiltools.dxf.autocad_selection import (
+    wait_for_marker as _wait_for_marker,
+)
 
 #: Temporary selection-set name used while scanning block references.
 SCAN_SELECTION_SET = "CIVILTOOLS_FAST_LISTOFER_SCAN"
@@ -59,10 +84,6 @@ SCAN_SELECTION_SET = "CIVILTOOLS_FAST_LISTOFER_SCAN"
 POS_ATTRIBUTE = "PO"
 #: Seconds to wait for AutoCAD's LISP scan to answer.
 SCAN_TIMEOUT = 60.0
-#: Seconds to wait for the insertion-point pick (user may take a while).
-PICK_TIMEOUT = 300.0
-#: Polling interval while waiting for a LISP marker file.
-LISP_POLL = 0.05
 #: Seconds to wait for a document property / drawing call after AutoCAD
 #: rejects a COM call while busy (e.g. right after drawing the table).
 DOC_RETRY_TIMEOUT = 30.0
@@ -97,20 +118,10 @@ _BLOCK_SCAN_LISP = (
     ' (if f (close f)) (close (open "{marker}" "w")) (princ))'
 )
 
-#: LISP that lets the user select rebar blocks in AutoCAD and writes their
-#: handles (one per line).  Pressing Enter returns nil and writes an empty
-#: file, which means "use every block of the chosen types".
-_SELECT_BLOCKS_LISP = (
-    "(progn (vl-load-com)"
-    " (vl-catch-all-apply '(lambda ()"
-    '  (prompt "\\nSelect the rebar blocks for the listofer (Enter to use all): ")'
-    "  (setq ss (ssget '((0 . \"INSERT\"))) f (open \"{path}\" \"w\") i 0)"
-    "  (if ss (repeat (sslength ss)"
-    "   (setq e (ssname ss i))"
-    "   (write-line (cdr (assoc 5 (entget e))) f)"
-    "   (setq i (1+ i))))"
-    "  (if f (close f))))"
-    ' (if f (close f)) (close (open "{marker}" "w")) (princ))'
+#: Kept as module-level templates for callers/tests that format them with
+#: only ``path``/``marker``.  The shared module owns the real implementations.
+_SELECT_BLOCKS_LISP = SELECT_BLOCKS_LISP.replace(
+    "{prompt}", _lisp_string(SELECT_BLOCKS_PROMPT)
 )
 
 #: LISP that creates every entity of a data file (one DXF list per line).
@@ -143,68 +154,8 @@ _UPDATE_POS_LISP = (
     ' (close f) (close (open "{marker}" "w")) (princ))'
 )
 
-#: LISP that asks for a point with AutoCAD's own getpoint prompt and writes
-#: ``OK|x|y`` or ``CANCELLED`` before closing the marker file.
-_PICK_POINT_LISP = (
-    "(progn (vl-load-com)"
-    ' (setq p (getpoint {prompt}) f (open "{path}" "w"))'
-    ' (if p'
-    '  (write-line (strcat "OK|" (rtos (car p) 2 8) "|" (rtos (cadr p) 2 8)) f)'
-    '  (write-line "CANCELLED" f))'
-    ' (if f (close f))'
-    ' (close (open "{marker}" "w"))'
-    " (princ))"
-)
-
-
-def _lisp_string(text: str) -> str:
-    """Quote *text* as an AutoLISP string literal."""
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-def _fwd(path: Path) -> str:
-    """AutoLISP reads a backslash inside a string as an escape."""
-    return str(path).replace("\\", "/")
-
-
-def _unlink_quietly(path: Path) -> None:
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
-def _parse_float(text: str) -> float:
-    return float(str(text).strip().replace(",", "."))
-
-
-def _read_pick_result(path: Path) -> tuple[float, float] | None:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return None
-    if not text.startswith("OK|"):
-        return None
-    parts = text.split("|")
-    if len(parts) < 3:
-        return None
-    try:
-        return _parse_float(parts[1]), _parse_float(parts[2])
-    except ValueError:
-        return None
-
-
-def _wait_for_marker(marker: Path, timeout: float, poll: float) -> bool:
-    deadline = time.monotonic() + max(float(timeout), 0.0)
-    while time.monotonic() < deadline and not marker.exists():
-        try:
-            import pythoncom
-
-            pythoncom.PumpWaitingMessages()
-        except Exception:
-            pass
-        time.sleep(poll)
-    return marker.exists()
+_PICK_POINT_LISP = PICK_POINT_LISP
+_read_pick_result = autocad_selection.read_pick_result
 
 
 def _read_scan_file(path: Path) -> list[dict[str, Any]]:
@@ -442,39 +393,21 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         caller can fall back to the ModelSpace loop.
         """
         try:
-            ssets = self.doc.SelectionSets
+            if self.doc.SelectionSets is None:
+                return None
         except Exception:
             return None
         try:
-            import pythoncom
-            import win32com.client
+            return autocad_selection.select_by_filter(
+                self.doc,
+                [0],
+                ["INSERT"],
+                name=SCAN_SELECTION_SET,
+                int_array_builder=autocad_selection.win32_int_array,
+                variant_array_builder=autocad_selection.win32_variant_array,
+            )
         except Exception:
             return None
-
-        ss = None
-        try:
-            try:
-                old = ssets.Item(SCAN_SELECTION_SET)
-                old.Delete()
-            except Exception:
-                pass
-            ss = ssets.Add(SCAN_SELECTION_SET)
-            filter_type = win32com.client.VARIANT(
-                pythoncom.VT_ARRAY | pythoncom.VT_I2, (0,)
-            )
-            filter_data = win32com.client.VARIANT(
-                pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, ("INSERT",)
-            )
-            ss.Select(5, None, None, filter_type, filter_data)  # acSelectionSetAll
-            return [ss.Item(i) for i in range(ss.Count)]
-        except Exception:
-            return None
-        finally:
-            if ss is not None:
-                try:
-                    ss.Delete()
-                except Exception:
-                    pass
 
     def _iter_block_references(self):
         """Yield every top-level block reference with the fewest COM calls."""
@@ -611,45 +544,13 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         presses Enter (use all of the types chosen in the dialog), or
         ``None`` when the selection could not be completed.
         """
-        if not self.wait_for_document():
-            return None
-        send = getattr(self.doc, "SendCommand", None)
-        if send is None:
-            return set()
-        folder = Path(tempfile.gettempdir())
-        stem = f"civiltools_sel_{os.getpid()}_{uuid.uuid4().hex[:8]}"
-        target = folder / f"{stem}.txt"
-        marker = folder / f"{stem}.done"
-        lisp = _SELECT_BLOCKS_LISP.format(path=_fwd(target), marker=_fwd(marker))
-        sent = False
-        for attempt in range(2):
-            try:
-                self.focus_autocad()
-                send(lisp + "\n")
-                sent = True
-                break
-            except Exception:
-                if attempt == 0:
-                    self.wait_for_document(tries=4, delay=0.1)
-        if not sent:
-            _unlink_quietly(target)
-            _unlink_quietly(marker)
-            return None
-        try:
-            if not _wait_for_marker(marker, timeout, poll):
-                return None
-            try:
-                text = target.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                text = ""
-            return {
-                line.strip().upper()
-                for line in text.splitlines()
-                if line.strip()
-            }
-        finally:
-            _unlink_quietly(target)
-            _unlink_quietly(marker)
+        return autocad_selection.select_blocks_lisp(
+            self.doc,
+            timeout=timeout,
+            poll=poll,
+            focus=self.focus_autocad,
+            wait_ready=self.wait_for_document,
+        )
 
     def pick_point(
         self,
@@ -662,41 +563,13 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         with COM input state and cancels immediately on Enter/Esc (returning
         ``None``) instead of leaving the dialog waiting on a rejected COM call.
         """
-        if not self.wait_for_document():
-            return None
-        send = getattr(self.doc, "SendCommand", None)
-        if send is None:
-            return None
-        folder = Path(tempfile.gettempdir())
-        stem = f"civiltools_pick_{os.getpid()}_{uuid.uuid4().hex[:8]}"
-        target = folder / f"{stem}.txt"
-        marker = folder / f"{stem}.done"
-        lisp = _PICK_POINT_LISP.format(
-            prompt=_lisp_string("Specify insertion point of the listofer: "),
-            path=_fwd(target),
-            marker=_fwd(marker),
+        return autocad_selection.pick_point_lisp(
+            self.doc,
+            timeout=timeout,
+            poll=poll,
+            focus=self.focus_autocad,
+            wait_ready=self.wait_for_document,
         )
-        sent = False
-        for attempt in range(2):
-            try:
-                self.focus_autocad()
-                send(lisp + "\n")
-                sent = True
-                break
-            except Exception:
-                if attempt == 0:
-                    self.wait_for_document(tries=4, delay=0.1)
-        if not sent:
-            _unlink_quietly(target)
-            _unlink_quietly(marker)
-            return None
-        try:
-            if not _wait_for_marker(marker, timeout, poll):
-                return None
-            return _read_pick_result(target)
-        finally:
-            _unlink_quietly(target)
-            _unlink_quietly(marker)
 
     def entries_for_blocks(
         self, block_names: set[str] | list[str] | tuple[str, ...] | None

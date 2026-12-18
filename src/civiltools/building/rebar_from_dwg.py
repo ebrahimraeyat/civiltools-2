@@ -35,8 +35,10 @@ if os.path.isdir(_pywin32_system32):
     if _pywin32_system32 not in os.environ.get("PATH", ""):
         os.environ["PATH"] = _pywin32_system32 + os.pathsep + os.environ.get("PATH", "")
 
+import pythoncom  # noqa: E402
 import win32com.client  # noqa: E402
-import pythoncom        # noqa: E402
+
+from civiltools.dxf import autocad_selection  # noqa: E402
 
 # ---------------------------------------------------------------------------
 #  Regex helpers
@@ -190,26 +192,16 @@ class RebarFromDwg:
         """Prompt the user to select objects; keep only Text / MText."""
         texts: list[RebarTextInfo] = []
         ss_name = f"_RebarSel_{int(time.time())}"
+        print("Select rebar texts in AutoCAD and press Enter …")
         try:
-            ss_col = self.doc.SelectionSets
-            for i in range(ss_col.Count):
-                if ss_col.Item(i).Name == ss_name:
-                    ss_col.Item(i).Delete()
-                    break
-            ss = ss_col.Add(ss_name)
-            print("Select rebar texts in AutoCAD and press Enter …")
-            ss.SelectOnScreen()
-            for i in range(ss.Count):
-                info = self._read_text_obj(ss.Item(i))
-                if info:
-                    texts.append(info)
-            ss.Delete()
+            objects = autocad_selection.select_on_screen(self.doc, name=ss_name)
         except Exception as exc:
             print(f"Selection error: {exc}")
-            try:
-                self.doc.SelectionSets.Item(ss_name).Delete()
-            except Exception:
-                pass
+            objects = []
+        for obj in objects:
+            info = self._read_text_obj(obj)
+            if info:
+                texts.append(info)
         self.text_objects = texts
         return texts
 
@@ -218,29 +210,21 @@ class RebarFromDwg:
         texts: list[RebarTextInfo] = []
         ss_name = f"_RebarAll_{int(time.time())}"
         try:
-            ss_col = self.doc.SelectionSets
-            for i in range(ss_col.Count):
-                if ss_col.Item(i).Name == ss_name:
-                    ss_col.Item(i).Delete()
-                    break
-            ss = ss_col.Add(ss_name)
-            ft = win32com.client.VARIANT(
-                pythoncom.VT_ARRAY | pythoncom.VT_I2, (-4, 0, 0, -4))
-            fv = win32com.client.VARIANT(
-                pythoncom.VT_ARRAY | pythoncom.VT_VARIANT,
-                ("<OR", "TEXT", "MTEXT", "OR>"))
-            ss.Select(5, None, None, ft, fv)  # 5 = acSelectionSetAll
-            for i in range(ss.Count):
-                info = self._read_text_obj(ss.Item(i))
-                if info:
-                    texts.append(info)
-            ss.Delete()
+            objects = autocad_selection.select_by_filter(
+                self.doc,
+                [-4, 0, 0, -4],
+                ["<OR", "TEXT", "MTEXT", "OR>"],
+                name=ss_name,
+                int_array_builder=autocad_selection.win32_int_array,
+                variant_array_builder=autocad_selection.win32_variant_array,
+            )
         except Exception as exc:
             print(f"Select-all error: {exc}")
-            try:
-                self.doc.SelectionSets.Item(ss_name).Delete()
-            except Exception:
-                pass
+            objects = []
+        for obj in objects:
+            info = self._read_text_obj(obj)
+            if info:
+                texts.append(info)
         self.text_objects = texts
         return texts
 

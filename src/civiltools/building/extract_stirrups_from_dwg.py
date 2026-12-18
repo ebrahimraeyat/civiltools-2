@@ -66,6 +66,7 @@ from civiltools.building.listofer_style import (  # noqa: E402
     resolve_text_height,
 )
 from civiltools.building.rebar_from_dwg import calculate_length_with_hooks  # noqa: E402
+from civiltools.dxf import autocad_selection  # noqa: E402
 
 # ---------------------------------------------------------------------------
 #  Constants
@@ -443,36 +444,21 @@ class StirrupFromDwg:
                 pass
             time.sleep(0.5)
 
-            ss_col = self.doc.SelectionSets
-            # Clean up old selection set
-            for i in range(ss_col.Count):
-                try:
-                    if ss_col.Item(i).Name == ss_name:
-                        ss_col.Item(i).Delete()
-                        break
-                except Exception:
-                    pass
-
-            ss = ss_col.Add(ss_name)
-
-            try:
-                self.acad.Activate()
-            except Exception:
-                pass
-
             print("Select stirrup texts in AutoCAD and press Enter …")
             print("  (Make sure AutoCAD window is active)")
 
             try:
-                ss.SelectOnScreen()
+                objects = autocad_selection.select_on_screen(
+                    self.doc,
+                    name=ss_name,
+                    focus=lambda: autocad_selection.focus_autocad(self.doc, self.acad),
+                )
             except Exception as exc:
                 print(f"SelectOnScreen failed: {exc}")
                 print("Falling back to selecting all text objects...")
-                ss.Delete()
                 return self.get_all_text_objects()
 
-            for i in range(ss.Count):
-                obj = ss.Item(i)
+            for obj in objects:
                 obj_name = obj.ObjectName
 
                 if obj_name in ("AcDbText", "AcDbMText"):
@@ -486,14 +472,8 @@ class StirrupFromDwg:
                 elif obj_name == "AcDbBlockReference":
                     texts.extend(self._read_block_attributes(obj))
 
-            ss.Delete()
-
         except Exception as exc:
             print(f"Selection error: {exc}")
-            try:
-                self.doc.SelectionSets.Item(ss_name).Delete()
-            except Exception:
-                pass
 
         self.text_objects = texts
         print(f"Selected {len(texts)} text/dimension/attribute objects")

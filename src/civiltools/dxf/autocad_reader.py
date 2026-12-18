@@ -14,8 +14,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from civiltools.dxf.dxf_reader import DxfContent, DxfLine, DxfCircle, DxfRect, Vec2
-
+from civiltools.dxf import autocad_selection
+from civiltools.dxf.dxf_reader import DxfCircle, DxfContent, DxfLine, DxfRect, Vec2
 
 _UNIT_SCALES: dict[str, float] = {"m": 1000.0, "cm": 10.0, "mm": 1.0}
 
@@ -66,25 +66,16 @@ def prompt_selection(doc=None) -> Any:
     if doc is None:
         doc = get_active_document()
 
-    sset_name = "_CivilToolsSel"
-    _delete_selection_set(doc, sset_name)
-
     try:
-        sset = doc.SelectionSets.Add(sset_name)
+        sset = autocad_selection.prompt_selection_set(doc, name="_CivilToolsSel")
     except Exception as exc:
-        raise RuntimeError("Failed to create AutoCAD selection set.") from exc
-
-    try:
-        sset.SelectOnScreen()
-    except Exception as exc:
-        _safe_delete(sset)
         raise RuntimeError(
             "Selection cancelled or failed.  "
             "Please select objects in AutoCAD and try again."
         ) from exc
 
     if sset.Count == 0:
-        _safe_delete(sset)
+        autocad_selection.delete_selection_set(sset)
         raise RuntimeError("No objects were selected in AutoCAD.")
 
     return sset
@@ -150,7 +141,7 @@ def read_autocad_selection(unit: str = "mm") -> DxfContent:
     try:
         return read_selection_set(sset, scale)
     finally:
-        _safe_delete(sset)
+        autocad_selection.delete_selection_set(sset)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -333,19 +324,3 @@ def _bounding_rect(
         layer=_layer(entity),
         source=source, source_name=source_name,
     )
-
-
-def _delete_selection_set(doc: Any, name: str) -> None:
-    """Delete a named selection set if it exists."""
-    try:
-        doc.SelectionSets.Item(name).Delete()
-    except Exception:
-        pass
-
-
-def _safe_delete(sset: Any) -> None:
-    """Delete a selection set without raising."""
-    try:
-        sset.Delete()
-    except Exception:
-        pass

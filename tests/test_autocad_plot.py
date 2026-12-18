@@ -1080,8 +1080,10 @@ def test_the_filter_arrays_are_built_for_the_comtypes_connection():
     """
     from comtypes.automation import VT_I2, VT_VARIANT
 
-    types = AutocadPlotter._int_array([2, 0])
-    values = AutocadPlotter._variant_array(["KADR-A1", "INSERT"])
+    from civiltools.dxf import autocad_selection
+
+    types = autocad_selection.int_array([2, 0])
+    values = autocad_selection.variant_array(["KADR-A1", "INSERT"])
 
     assert types._vartype_ == VT_I2
     assert values._vartype_ == VT_VARIANT
@@ -1095,7 +1097,9 @@ def test_the_filter_values_stay_plain_strings():
     Wrapping them by hand (``VARIANT(VT_BSTR, ...)``) produced empty variants;
     AutoCAD then matched nothing and reported no error at all.
     """
-    values = AutocadPlotter._variant_array(["KADR-A1", "INSERT"])
+    from civiltools.dxf import autocad_selection
+
+    values = autocad_selection.variant_array(["KADR-A1", "INSERT"])
 
     assert [type(value) for value in values.unpack()] == [str, str]
 

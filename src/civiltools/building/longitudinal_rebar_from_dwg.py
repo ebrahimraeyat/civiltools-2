@@ -68,6 +68,7 @@ import pythoncom  # noqa: E402,I001
 import win32com.client  # noqa: E402
 
 from civiltools.building import listofer_summary as _listofer_summary  # noqa: E402
+from civiltools.dxf import autocad_selection  # noqa: E402
 from civiltools.building.listofer_style import (  # noqa: E402
     CELL_HEIGHT as DEFAULT_LONGITUDINAL_TABLE_CELL_H,
     COUNT_COL_WIDTH,
@@ -1645,14 +1646,10 @@ class LongitudinalRebarFromDwg:
 
     def _focus_autocad_window(self) -> None:
         """Bring the AutoCAD window forward before asking the user for input."""
-        try:
-            import ctypes
-
-            hwnd = getattr(self.acad, "HWND", None)
-            if hwnd:
-                ctypes.windll.user32.SetForegroundWindow(hwnd)
-        except Exception:
-            pass
+        autocad_selection.focus_autocad(
+            getattr(self, "doc", None),
+            getattr(self, "acad", None),
+        )
 
     def select_blocks_on_screen(
         self,
@@ -1665,33 +1662,25 @@ class LongitudinalRebarFromDwg:
         block.  The temporary selection set is deleted afterwards.
         """
         self.wait_for_document()
-        self._focus_autocad_window()
-        ss_name = f"_ListoferSel_{uuid.uuid4().hex[:8]}"
-        ids: set[int] = set()
         try:
-            selection_set = self.doc.SelectionSets.Add(ss_name)
-        except Exception as exc:
-            print(f"Selection prompt failed: {exc}")
-            return None
-        try:
-            try:
-                self.doc.Utility.Prompt(prompt)
-            except Exception:
-                pass
-            selection_set.SelectOnScreen()
-            for i in range(selection_set.Count):
-                try:
-                    ids.add(int(selection_set.Item(i).ObjectID))
-                except Exception:
-                    continue
+            sset = autocad_selection.prompt_selection_set(
+                self.doc,
+                name=f"_ListoferSel_{uuid.uuid4().hex[:8]}",
+                prompt=prompt,
+                focus=self._focus_autocad_window,
+            )
         except Exception as exc:
             print(f"Selection cancelled: {exc}")
-            ids = set()
+            return None
+        try:
+            ids: set[int] = set()
+            for i in range(int(sset.Count)):
+                try:
+                    ids.add(int(sset.Item(i).ObjectID))
+                except Exception:
+                    continue
         finally:
-            try:
-                selection_set.Delete()
-            except Exception:
-                pass
+            autocad_selection.delete_selection_set(sset)
         return ids or None
 
     def ask_insertion_point(
@@ -1699,14 +1688,12 @@ class LongitudinalRebarFromDwg:
         prompt: str = "\nSpecify the insertion point of the POS table: ",
     ) -> tuple[float, float] | None:
         """Ask the user for the insertion point in AutoCAD (None on cancel)."""
-        self.wait_for_document()
-        self._focus_autocad_window()
-        try:
-            self.doc.Utility.Prompt(prompt)
-            point = self.doc.Utility.GetPoint()
-            return float(point[0]), float(point[1])
-        except Exception:
-            return None
+        return autocad_selection.pick_point_com(
+            self.doc,
+            prompt,
+            focus=self._focus_autocad_window,
+            wait_ready=self.wait_for_document,
+        )
 
     @staticmethod
     def _pos_shape_row(row: _listofer_summary.PosSummaryRow) -> Any:

@@ -31,7 +31,6 @@ from civiltools.building.longitudinal_rebar_from_dwg import (
     LongitudinalRebarData,
     LongitudinalRebarFromDwg,
 )
-
 from civiltools.building.rebar_block_parsing import (
     KNOWN_BEND_SHAPES,
     axial_diff,
@@ -44,8 +43,9 @@ from civiltools.building.rebar_block_parsing import (
     shape_layout,
     shape_type_from_code,
 )
+from civiltools.dxf import autocad_selection
+from civiltools.dxf.autocad_selection import CURVE_TYPES
 
-CURVE_TYPES = ("AcDbLine", "AcDbPolyline", "AcDb2dPolyline")
 WARNING_LAYER = "ListoferWarnings"
 RED = 1
 
@@ -144,41 +144,21 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
 
     def read_pickfirst(self) -> tuple[set[int], set[str]]:
         """Return (selected block ObjectIDs, layers of selected lines/polylines)."""
-        ids: set[int] = set()
-        layers: set[str] = set()
-        try:
-            ss = self.doc.PickfirstSelectionSet
-            n = ss.Count
-        except Exception:
-            return ids, layers
-        for i in range(n):
-            try:
-                obj = ss.Item(i)
-                oname = obj.ObjectName
-                if oname == "AcDbBlockReference":
-                    ids.add(obj.ObjectID)
-                elif oname in CURVE_TYPES:
-                    layers.add(str(obj.Layer))
-            except Exception:
-                continue
-        return ids, layers
+        return autocad_selection.read_pickfirst(self.doc)
 
     def focus_autocad(self) -> None:
-        try:
-            import ctypes
-            ctypes.windll.user32.SetForegroundWindow(self.acad.HWND)
-        except Exception:
-            pass
+        autocad_selection.focus_autocad(
+            getattr(self, "doc", None),
+            getattr(self, "acad", None),
+        )
 
     def pick_point(self) -> tuple[float, float] | None:
         """Ask for the table insertion point in AutoCAD (None on cancel)."""
-        self.focus_autocad()
-        try:
-            self.doc.Utility.Prompt("\nSpecify insertion point of the listofer: ")
-            p = self.doc.Utility.GetPoint()
-            return float(p[0]), float(p[1])
-        except Exception:
-            return None
+        return autocad_selection.pick_point_com(
+            self.doc,
+            "\nSpecify insertion point of the listofer: ",
+            focus=self.focus_autocad,
+        )
 
     # ------------------------------------------------------------- parsing
     @staticmethod

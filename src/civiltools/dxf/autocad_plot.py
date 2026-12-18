@@ -39,6 +39,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from civiltools.dxf import autocad_selection
+
 DEFAULT_CONFIG = "DWG To PDF.pc3"
 DEFAULT_STYLE = "monochrome.ctb"
 DEFAULT_PAPER = "ISO full bleed A3 (420.00 x 297.00 MM)"
@@ -1151,29 +1153,29 @@ class AutocadPlotter:
 
     def select_blocks_by_name(self, block_name: str) -> list[Any]:
         """Every insert of *block_name* in the current space."""
-        sset = self._new_selection_set()
-        try:
-            filter_types = self._int_array([2, 0])
-            filter_values = self._variant_array([block_name, "INSERT"])
-            sset.Select(5, None, None, filter_types, filter_values)
-            self.block_ids = [sset.Item(i).ObjectID for i in range(sset.Count)]
-        finally:
-            self._delete_selection_set(sset)
+        self.block_ids = autocad_selection.select_blocks_by_name(
+            self.doc, block_name, name="_CivilToolsPlot"
+        )
         return self.block_ids
 
     def select_blocks_on_screen(self) -> list[Any]:
         """Ask the user to pick blocks in AutoCAD."""
-        from civiltools.dxf.autocad_reader import prompt_selection
-
-        sset = prompt_selection(self.doc)
         try:
-            self.block_ids = [
-                sset.Item(i).ObjectID
-                for i in range(sset.Count)
-                if sset.Item(i).ObjectName == "AcDbBlockReference"
-            ]
-        finally:
-            self._delete_selection_set(sset)
+            selected = autocad_selection.select_on_screen(
+                self.doc, name="_CivilToolsSel"
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                "Selection cancelled or failed.  "
+                "Please select objects in AutoCAD and try again."
+            ) from exc
+        if not selected:
+            raise RuntimeError("No objects were selected in AutoCAD.")
+        self.block_ids = [
+            item.ObjectID
+            for item in selected
+            if getattr(item, "ObjectName", None) == "AcDbBlockReference"
+        ]
         return self.block_ids
 
     # ── plotting ────────────────────────────────────────────────────────
@@ -1415,21 +1417,14 @@ class AutocadPlotter:
         ``None`` if the pick is cancelled and raises :class:`PlotError` when
         the point falls outside every selected block.
         """
-        self.doc.Activate()
-        try:
-            import ctypes
-
-            ctypes.windll.user32.SetForegroundWindow(self.acad.HWND)
-        except Exception:
-            pass
-        try:
-            self.doc.Utility.Prompt(prompt)
-            point = self.doc.Utility.GetPoint()
-        except Exception:
-            return None  # Enter or Esc cancels the pick
+        point = autocad_selection.pick_point_com(
+            self.doc,
+            prompt,
+            focus=lambda: autocad_selection.focus_autocad(self.doc, self.acad),
+        )
         if point is None:
-            return None
-        offset = self.attribute_offset_at((float(point[0]), float(point[1])))
+            return None  # Enter or Esc cancels the pick
+        offset = self.attribute_offset_at(point)
         if offset is None:
             raise PlotError(
                 "The picked point is not inside any of the selected blocks."
@@ -1710,49 +1705,3 @@ class AutocadPlotter:
         except Exception:
             return False
         return looks_rtl(font)
-
-    # ── selection-set plumbing ──────────────────────────────────────────
-    def _new_selection_set(self):
-        name = "_CivilToolsPlot"
-        self._delete_named(name)
-        return self.doc.SelectionSets.Add(name)
-
-    def _delete_selection_set(self, sset) -> None:
-        try:
-            sset.Delete()
-        except Exception:
-            pass
-
-    def _delete_named(self, name: str) -> None:
-        sets = self.doc.SelectionSets
-        for index in range(sets.Count):
-            if sets.Item(index).Name == name:
-                sets.Item(index).Delete()
-                return
-
-    @staticmethod
-    def _int_array(values: list[int]):
-        """A ``SAFEARRAY`` of ``short`` — the type an AutoCAD filter expects.
-
-        Built with comtypes, the library ``get_autocad_app`` connects with. A
-        win32com ``VARIANT`` cannot be passed to a comtypes object at all
-        ("Cannot put win32com.client.VARIANT ... in VARIANT").
-        """
-        from ctypes import c_short
-
-        from comtypes.safearray import _midlSAFEARRAY
-
-        return _midlSAFEARRAY(c_short).create(list(values))
-
-    @staticmethod
-    def _variant_array(values: list[str]):
-        """A ``SAFEARRAY`` of ``VARIANT`` holding strings.
-
-        The values must be plain ``str``: comtypes wraps them itself. Passing
-        ready-made ``VARIANT(VT_BSTR, ...)`` objects produces empty variants,
-        and AutoCAD then matches nothing while reporting no error.
-        """
-        from comtypes.automation import VARIANT
-        from comtypes.safearray import _midlSAFEARRAY
-
-        return _midlSAFEARRAY(VARIANT).create(list(values))
