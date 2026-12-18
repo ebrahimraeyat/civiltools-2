@@ -1498,3 +1498,217 @@ def test_block_census_survives_a_file_autocad_still_holds(tmp_path, monkeypatch)
     monkeypatch.setattr(Path, "unlink", _locked, raising=False)
 
     assert plotter.block_census()["T"].count == 1
+
+
+# ── busy AutoCAD retries ───────────────────────────────────────────────
+class _BusyComError(Exception):
+    """What AutoCAD raises while it is busy: RPC_E_CALL_REJECTED."""
+
+    def __init__(self, hresult: int = -2147418111) -> None:
+        super().__init__(hresult, "Call was rejected by callee.", None, None)
+        self.hresult = hresult
+
+
+def test_is_com_busy_error_recognises_rejected_and_retry_later():
+    from civiltools.dxf.autocad_plot import is_com_busy_error
+
+    assert is_com_busy_error(_BusyComError(-2147418111))
+    assert is_com_busy_error(_BusyComError(-2147417846))
+    assert not is_com_busy_error(RuntimeError("PlotToFile failed"))
+    assert not is_com_busy_error(AttributeError("Missing"))
+
+    class _ArgsOnlyError(Exception):
+        def __init__(self) -> None:
+            super().__init__(-2147418111, "Call was rejected by callee.", None, None)
+
+    assert is_com_busy_error(_ArgsOnlyError())
+
+
+def test_com_retry_waits_until_autocad_answers(monkeypatch):
+    from civiltools.dxf import autocad_plot
+
+    monkeypatch.setattr(autocad_plot, "COM_RETRY_POLL", 0.0)
+    attempts = []
+
+    def flaky():
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise _BusyComError()
+        return "ok"
+
+    assert autocad_plot.com_retry(flaky, timeout=5.0) == "ok"
+    assert len(attempts) == 3
+
+
+def test_com_retry_does_not_retry_other_errors(monkeypatch):
+    from civiltools.dxf import autocad_plot
+
+    monkeypatch.setattr(autocad_plot, "COM_RETRY_POLL", 0.0)
+    attempts = []
+
+    def broken():
+        attempts.append(1)
+        raise RuntimeError("not a COM busy error")
+
+    with pytest.raises(RuntimeError, match="not a COM busy error"):
+        autocad_plot.com_retry(broken, timeout=5.0)
+    assert len(attempts) == 1
+
+
+def test_com_retry_gives_up_when_autocad_stays_busy():
+    from civiltools.dxf.autocad_plot import com_retry
+
+    ticks = iter([0.0, 0.0, 5.0])
+
+    with pytest.raises(_BusyComError):
+        com_retry(
+            lambda: (_ for _ in ()).throw(_BusyComError()),
+            timeout=1.0,
+            poll=0.0,
+            sleep=lambda _seconds: None,
+            clock=lambda: next(ticks, 5.0),
+        )
+
+
+def test_plotter_waits_for_a_busy_autocad_while_connecting(tmp_path, monkeypatch):
+    from civiltools.dxf import autocad_plot
+
+    monkeypatch.setattr(autocad_plot, "COM_RETRY_POLL", 0.0)
+    doc = _Doc(tmp_path, {})
+
+    class _BusyAcad:
+        def __init__(self):
+            self.calls = 0
+
+        @property
+        def ActiveDocument(self):  # noqa: N802 - matches AutoCAD COM API
+            self.calls += 1
+            if self.calls == 1:
+                raise _BusyComError()
+            return doc
+
+    acad = _BusyAcad()
+    plotter = AutocadPlotter(acad=acad)
+
+    assert plotter.doc is doc
+    assert acad.calls == 2
+
+
+def test_drawing_properties_retry_while_autocad_is_busy(tmp_path, monkeypatch):
+    from civiltools.dxf import autocad_plot
+
+    monkeypatch.setattr(autocad_plot, "COM_RETRY_POLL", 0.0)
+    failures = {"name": 1, "path": 1, "full": 1}
+
+    class _FlakyDoc:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+
+        def __getattr__(self, item):
+            return getattr(self._wrapped, item)
+
+        @property
+        def Name(self):  # noqa: N802 - matches AutoCAD COM API
+            if failures["name"]:
+                failures["name"] -= 1
+                raise _BusyComError()
+            return "plan.dwg"
+
+        @property
+        def Path(self):  # noqa: N802 - matches AutoCAD COM API
+            if failures["path"]:
+                failures["path"] -= 1
+                raise _BusyComError()
+            return str(tmp_path)
+
+        @property
+        def FullName(self):  # noqa: N802 - matches AutoCAD COM API
+            if failures["full"]:
+                failures["full"] -= 1
+                raise _BusyComError()
+            return str(tmp_path / "plan.dwg")
+
+    plotter, real_doc = _plotter(tmp_path, {"b1": _Block((0.0, 0.0, 1.0, 1.0))})
+    plotter.doc = _FlakyDoc(real_doc)
+
+    assert plotter.drawing_name == "plan.dwg"
+    assert plotter.drawing_path == tmp_path
+    plotter.block_ids = ["b1"]
+    # The merged PDF is named from FullName, which was also busy once.
+    assert plotter.export(remove_pdfs=True) == tmp_path / "plan.pdf"
+    assert failures == {"name": 0, "path": 0, "full": 0}
+    assert len(real_doc.commands) == 1
+
+
+def test_export_retries_busy_com_calls_between_pages(tmp_path, monkeypatch):
+    from pypdf import PdfReader
+
+    from civiltools.dxf import autocad_plot
+
+    monkeypatch.setattr(autocad_plot, "COM_RETRY_POLL", 0.0)
+    blocks = {
+        "b1": _Block((0.0, 0.0, 10.0, 10.0)),
+        "b2": _Block((0.0, 100.0, 10.0, 110.0)),
+    }
+    plotter, doc = _plotter(tmp_path, blocks)
+    plotter.block_ids = ["b1", "b2"]
+
+    original_object = doc.ObjectIdToObject
+    original_send = doc.SendCommand
+    original_get = doc.GetVariable
+    original_set = doc.SetVariable
+    busy = {"object": 1, "send": 1, "get": 1, "set": 1}
+
+    def flaky_object(block_id):
+        if block_id == "b2" and busy["object"]:
+            busy["object"] -= 1
+            raise _BusyComError()
+        return original_object(block_id)
+
+    def flaky_send(command):
+        if command.startswith("-plot") and busy["send"]:
+            busy["send"] -= 1
+            raise _BusyComError()
+        return original_send(command)
+
+    def flaky_get(name):
+        if busy["get"]:
+            busy["get"] -= 1
+            raise _BusyComError()
+        return original_get(name)
+
+    def flaky_set(name, value):
+        if value == 0 and busy["set"]:
+            busy["set"] -= 1
+            raise _BusyComError()
+        return original_set(name, value)
+
+    doc.ObjectIdToObject = flaky_object
+    doc.SendCommand = flaky_send
+    doc.GetVariable = flaky_get
+    doc.SetVariable = flaky_set
+
+    output = plotter.export(remove_pdfs=True)
+
+    assert output == tmp_path / "plan.pdf"
+    assert len(PdfReader(str(output)).pages) == 2
+    assert busy == {"object": 0, "send": 0, "get": 0, "set": 0}
+    assert doc.variables["FILEDIA"] == 1
+
+
+def test_export_reports_a_real_error_without_retrying(tmp_path, monkeypatch):
+    from civiltools.dxf import autocad_plot
+
+    monkeypatch.setattr(autocad_plot, "COM_RETRY_POLL", 0.0)
+    plotter, doc = _plotter(tmp_path, {"b1": _Block((0.0, 0.0, 1.0, 1.0))})
+    plotter.block_ids = ["b1"]
+    calls = []
+
+    def broken_object(block_id):
+        calls.append(block_id)
+        raise RuntimeError("object was deleted")
+
+    doc.ObjectIdToObject = broken_object
+    with pytest.raises(RuntimeError, match="object was deleted"):
+        plotter.export()
+    assert calls == ["b1"]

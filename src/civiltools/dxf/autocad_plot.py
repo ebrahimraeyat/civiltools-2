@@ -57,6 +57,15 @@ ATTRIBUTE_SYNC_TIMEOUT = 10.0
 #: from the block base point (the original's offset).
 DEFAULT_ATTRIBUTE_OFFSET = (5.0, 5.0)
 
+#: HRESULTs AutoCAD returns while it is busy with a command (for example the
+#: previous plot still finishing). The call never ran, so it is safe to retry.
+RPC_E_CALL_REJECTED = -2147418111
+RPC_E_SERVERCALL_RETRYLATER = -2147417846
+#: Seconds to keep retrying a busy AutoCAD before giving up.
+COM_RETRY_TIMEOUT = 60.0
+#: Delay between two retries of a rejected COM call.
+COM_RETRY_POLL = 0.15
+
 #: LISP that writes one line per block reference:
 #: ``name|has-attributes|width|height``.
 #: ``ssget "_X"`` searches every space, so layout title blocks are included.
@@ -102,6 +111,58 @@ def _unlink_quietly(path: Path) -> None:
 
 class PlotError(RuntimeError):
     """A sheet could not be plotted to PDF."""
+
+
+def _com_hresult(exc: BaseException) -> int | None:
+    """The HRESULT carried by a pywin32/comtypes COM error, if any."""
+    value = getattr(exc, "hresult", None)
+    if value is None and getattr(exc, "args", None) and isinstance(exc.args[0], int):
+        value = exc.args[0]
+    return int(value) if isinstance(value, int) else None
+
+
+def is_com_busy_error(exc: BaseException) -> bool:
+    """Whether *exc* is COM's "call rejected while busy" response."""
+    hresult = _com_hresult(exc)
+    if hresult is None:
+        return False
+    return (hresult & 0xFFFFFFFF) in (
+        RPC_E_CALL_REJECTED & 0xFFFFFFFF,
+        RPC_E_SERVERCALL_RETRYLATER & 0xFFFFFFFF,
+    )
+
+
+def com_retry(
+    call: Callable[[], Any],
+    *,
+    timeout: float = COM_RETRY_TIMEOUT,
+    poll: float = COM_RETRY_POLL,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> Any:
+    """Run *call*, retrying while AutoCAD rejects it because it is busy.
+
+    ``SendCommand`` is asynchronous: after a sheet is queued AutoCAD keeps
+    running the ``-plot`` command, and the next COM call (reading the next
+    block's bounding box, sending the next plot or reading a document
+    variable) is answered with ``RPC_E_CALL_REJECTED``. The call was not
+    executed, so pumping the message queue and trying again once AutoCAD is
+    idle yields the result instead of aborting the whole export halfway.
+    """
+    deadline = clock() + float(timeout)
+    while True:
+        try:
+            return call()
+        except Exception as exc:
+            if not is_com_busy_error(exc) or clock() >= deadline:
+                raise
+            try:
+                import pythoncom
+
+                pythoncom.PumpWaitingMessages()
+            except Exception:
+                pass
+            sleep(poll)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -692,7 +753,7 @@ class AutocadPlotter:
             raise PlotError(
                 "AutoCAD is not running. Open the drawing in AutoCAD first."
             )
-        self.doc = self.acad.ActiveDocument
+        self.doc = com_retry(lambda: self.acad.ActiveDocument)
         self.block_ids: list[Any] = []
         #: How long one page may take before it counts as failed.
         self.plot_timeout = PLOT_TIMEOUT
@@ -702,19 +763,19 @@ class AutocadPlotter:
     # ── document and block discovery ────────────────────────────────────
     @property
     def drawing_name(self) -> str:
-        return self.doc.Name
+        return com_retry(lambda: self.doc.Name)
 
     @property
     def drawing_path(self) -> Path:
-        return Path(self.doc.Path or "")
+        return Path(com_retry(lambda: self.doc.Path or ""))
 
     def open_drawing_names(self) -> list[str]:
-        return [doc.Name for doc in self.acad.Documents]
+        return com_retry(lambda: [doc.Name for doc in self.acad.Documents])
 
     def activate_drawing(self, name: str) -> None:
         for doc in self.acad.Documents:
             if doc.Name == name:
-                doc.Activate()
+                com_retry(doc.Activate)
                 self.doc = doc
                 return
         raise PlotError(f"Drawing {name!r} is not open in AutoCAD.")
@@ -820,11 +881,19 @@ class AutocadPlotter:
         return self.block_ids
 
     # ── plotting ────────────────────────────────────────────────────────
+    def _block_bounds(self, block_id: Any) -> tuple[Any, Any]:
+        """The block's two bounding-box corners, retrying a busy AutoCAD."""
+
+        def read():
+            block = self.doc.ObjectIdToObject(block_id)
+            return block.GetBoundingBox()
+
+        return com_retry(read)
+
     def bounding_boxes(self) -> dict[Any, tuple[float, float, float, float]]:
         boxes = {}
         for block_id in self.block_ids:
-            block = self.doc.ObjectIdToObject(block_id)
-            min_point, max_point = block.GetBoundingBox()
+            min_point, max_point = self._block_bounds(block_id)
             boxes[block_id] = (
                 float(min_point[0]),
                 float(min_point[1]),
@@ -851,8 +920,8 @@ class AutocadPlotter:
         *fallback*, a method that produces no page is retried with the other
         one before giving up — AutoCAD versions differ in which one works.
         """
-        block = self.doc.ObjectIdToObject(block_id)
-        min_point, max_point = block.GetBoundingBox()
+        block = com_retry(lambda: self.doc.ObjectIdToObject(block_id))
+        min_point, max_point = com_retry(block.GetBoundingBox)
         methods = [way, 2 if way == 1 else 1] if fallback else [way]
         errors: list[str] = []
         for method in methods:
@@ -885,15 +954,17 @@ class AutocadPlotter:
                 config_name, paper_size, orientation, stylesheet,
             )
             return
-        self.doc.SendCommand(
-            plot_command(
-                min_point=(min_point[0], min_point[1]),
-                max_point=(max_point[0], max_point[1]),
-                pdf_path=pdf_path,
-                config_name=config_name,
-                paper_size=paper_size,
-                orientation=orientation,
-                stylesheet=stylesheet,
+        com_retry(
+            lambda: self.doc.SendCommand(
+                plot_command(
+                    min_point=(min_point[0], min_point[1]),
+                    max_point=(max_point[0], max_point[1]),
+                    pdf_path=pdf_path,
+                    config_name=config_name,
+                    paper_size=paper_size,
+                    orientation=orientation,
+                    stylesheet=stylesheet,
+                )
             )
         )
 
@@ -901,22 +972,25 @@ class AutocadPlotter:
         self, min_point, max_point, pdf_path, config_name, paper_size,
         orientation, stylesheet,
     ) -> None:
-        layout = self.doc.ActiveLayout
-        layout.ConfigName = config_name
-        layout.CanonicalMediaName = paper_size
-        layout.PaperUnits = 1
-        layout.UseStandardScale = False
-        layout.SetCustomScale(1, 1)
-        layout.CenterPlot = True
-        layout.PlotRotation = 0 if orientation == "Landscape" else 1
-        layout.StyleSheet = stylesheet
-        layout.PlotType = 4
-        layout.StandardScale = 0
-        layout.SetWindowToPlot(
-            _point_variant(min_point[0], min_point[1]),
-            _point_variant(max_point[0], max_point[1]),
-        )
-        self.doc.Plot.PlotToFile(str(pdf_path))
+        def apply():
+            layout = self.doc.ActiveLayout
+            layout.ConfigName = config_name
+            layout.CanonicalMediaName = paper_size
+            layout.PaperUnits = 1
+            layout.UseStandardScale = False
+            layout.SetCustomScale(1, 1)
+            layout.CenterPlot = True
+            layout.PlotRotation = 0 if orientation == "Landscape" else 1
+            layout.StyleSheet = stylesheet
+            layout.PlotType = 4
+            layout.StandardScale = 0
+            layout.SetWindowToPlot(
+                _point_variant(min_point[0], min_point[1]),
+                _point_variant(max_point[0], max_point[1]),
+            )
+            self.doc.Plot.PlotToFile(str(pdf_path))
+
+        com_retry(apply)
 
     # ── the whole run ───────────────────────────────────────────────────
     def export(
@@ -950,10 +1024,10 @@ class AutocadPlotter:
         previous_filedia = None
         try:
             try:
-                previous_filedia = self.doc.GetVariable("FILEDIA")
+                previous_filedia = com_retry(lambda: self.doc.GetVariable("FILEDIA"))
             except Exception:
                 previous_filedia = None
-            self.doc.SetVariable("FILEDIA", 0)
+            com_retry(lambda: self.doc.SetVariable("FILEDIA", 0))
             for index, (block_id, page) in enumerate(zip(order, pages), start=1):
                 if progress is not None:
                     progress(index, len(order))
@@ -969,16 +1043,17 @@ class AutocadPlotter:
         finally:
             if previous_filedia is not None:
                 try:
-                    self.doc.SetVariable("FILEDIA", previous_filedia)
+                    com_retry(lambda: self.doc.SetVariable("FILEDIA", previous_filedia))
                 except Exception:
                     pass
             elif previous_filedia is None:
                 try:
-                    self.doc.SetVariable("FILEDIA", 1)
+                    com_retry(lambda: self.doc.SetVariable("FILEDIA", 1))
                 except Exception:
                     pass
 
-        output = merged_pdf_name(self.doc.FullName, folder)
+        full_name = com_retry(lambda: self.doc.FullName)
+        output = merged_pdf_name(full_name, folder)
         if output.exists():
             output.unlink()
         merge_pdfs(pages, output)
