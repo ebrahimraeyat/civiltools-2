@@ -39,5 +39,8 @@ def run_app(license_info: LicenseInfo | None = None, manager=None):
 
     win = MainWindow(license_info=license_info, settings=settings, manager=manager)
     win.show()
+    # Detect an already-running ETABS during startup instead of waiting up
+    # to 10 s for the first poll tick.
+    win.schedule_initial_connect()
 
     sys.exit(app.exec())

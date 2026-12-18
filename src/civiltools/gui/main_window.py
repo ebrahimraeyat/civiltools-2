@@ -541,6 +541,15 @@ class MainWindow(QMainWindow):
 
     # ── Polling ───────────────────────────────────────────────
 
+    def schedule_initial_connect(self, delay_ms: int = 0) -> None:
+        """Detect a running ETABS right after startup.
+
+        Without this, the first silent auto-connect only happened on the
+        first 10-second poll tick, so an already-open ETABS stayed
+        undetected (and the preview empty) for up to 10 seconds.
+        """
+        QTimer.singleShot(delay_ms, self._poll_etabs_status)
+
     def _poll_etabs_status(self):
         """Called every 10 s by QTimer. Probes ETABS COM without blocking UI."""
         if self._poll_busy:
