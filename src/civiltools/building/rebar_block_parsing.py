@@ -125,6 +125,59 @@ def parse_length(text: str | None) -> tuple[float, float, float, str] | None:
     return a, a, a, fmt_num(a)
 
 
+@dataclass(frozen=True)
+class RebarTextDesignation:
+    """One plain Text/MText rebar annotation read from the drawing.
+
+    It carries the same fields a listofer ``DES1``/``DES2`` block does, so
+    every command reads the drawing text with one rule.  ``count`` is the
+    total number of bars (a ``2x`` repeat prefix is already applied),
+    ``length_cm`` the mean length in centimetres.
+    """
+
+    count: int | None = None
+    diameter: int | None = None
+    spacing: float | None = None
+    length_cm: float | None = None
+
+    @property
+    def has_designation(self) -> bool:
+        """True when the text names a rebar diameter."""
+        return self.diameter is not None
+
+    @property
+    def has_rebar(self) -> bool:
+        """True when the text names both a count and a diameter."""
+        return self.count is not None and self.diameter is not None
+
+    @property
+    def has_length(self) -> bool:
+        """True when the text carries an ``L=...`` length."""
+        return self.length_cm is not None
+
+
+def parse_rebar_text(text: str | None) -> RebarTextDesignation:
+    """Parse a plain Text/MText rebar annotation.
+
+    Examples:
+    ``4∅20@25`` -> count 4, diameter 20, spacing 25;
+    ``1Ø20(TOP)`` -> count 1, diameter 20 (parenthesized notes are ignored);
+    ``L=2.8m`` -> length 280 cm;
+    ``1Ø20(TOP) L=2.8m`` -> both parts from one text.
+    The designation and the length reuse :func:`parse_bar_designation` and
+    :func:`parse_length`, the same helpers the listofer block annotations use.
+    """
+    source = str(text or "")
+    designation = parse_bar_designation(source)
+    length = parse_length(source)
+    return RebarTextDesignation(
+        count=designation.total_count,
+        diameter=designation.diameter,
+        spacing=designation.spacing,
+        length_cm=length[0] if length else None,
+    )
+
+
 def parse_shape(text: str | None) -> tuple[str, list[float]]:
     """Parse Des3 -> ``(CODE, [numbers])``.
 

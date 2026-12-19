@@ -176,7 +176,8 @@ class ExtractRebarsDialog(QDialog):
                 "a rebar format.\n\n"
                 "Expected formats:\n"
                 "  Main:  4∅20@25  +  L=1200cm  (two texts)\n"
-                "  Additional:  1∅25  L=440  (one text)")
+                "  Additional:  1∅25  L=440  (one text) or "
+                "1Ø20(TOP)  +  L=2.8m  (two texts)")
             return
 
         self._rebar_data = rebars

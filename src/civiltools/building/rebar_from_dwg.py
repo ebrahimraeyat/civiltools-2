@@ -6,10 +6,14 @@ Supported text formats
     Count / Size / Spacing :  ``4∅20@25``
     Length                 :  ``L=1200cm``
 
-**Additional rebars** (single text):
-    ``1∅25  L=440``
+**Additional rebars** (one or two texts):
+    ``1∅25  L=440``  or  ``1Ø20(TOP)`` + ``L=2.8m``
 
-The diameter symbol can be any of: ``%%c  %%C  ∅  Ø  ⌀  ø  φ  Φ``
+The diameter symbol can be any of: ``%%c  %%C  ∅  Ø  ⌀  ø  φ  Φ  T``.
+Parenthesized notes such as ``(TOP)``/``(BOT)`` are ignored and a length may
+be given in cm or m (``L=2.8m`` = 280 cm).  The text parsing itself lives in
+:mod:`civiltools.building.rebar_block_parsing` (``parse_rebar_text``), the
+same helper the listofer annotation blocks use.
 """
 
 from __future__ import annotations
@@ -38,53 +42,19 @@ if os.path.isdir(_pywin32_system32):
 import pythoncom  # noqa: E402
 import win32com.client  # noqa: E402
 
+from civiltools.building.rebar_block_parsing import parse_rebar_text  # noqa: E402
 from civiltools.dxf import autocad_selection  # noqa: E402
-
-# ---------------------------------------------------------------------------
-#  Regex helpers
-# ---------------------------------------------------------------------------
-
-# All AutoCAD representations of the diameter symbol
-_DIA = r'(?:%%[cC]|[∅Ø⌀øφΦ~T])'
-
-# Combined main rebar in one text:  4∅20@25 … L=1200cm
-RE_COMBINED_MAIN = re.compile(
-    rf'(\d+)\s*{_DIA}\s*(\d+)\s*@\s*(\d+).*?L\s*=\s*(\d+)\s*(cm|m)?',
-    re.IGNORECASE | re.DOTALL,
-)
-
-# Combined additional rebar in one text:  1∅25  L=440  (no @spacing)
-RE_COMBINED_ADDITIONAL = re.compile(
-    rf'(\d+)\s*{_DIA}\s*(\d+)\s+L\s*=\s*(\d+)\s*(cm|m)?',
-    re.IGNORECASE,
-)
-
-# Standalone count / size / spacing:  4∅20@25
-RE_STANDALONE_MAIN = re.compile(
-    rf'(\d+)\s*{_DIA}\s*(\d+)\s*@\s*(\d+)',
-    re.IGNORECASE,
-)
-
-# Standalone count / size only:  3∅28
-RE_STANDALONE_COUNT = re.compile(
-    rf'^\s*(\d+)\s*{_DIA}\s*(\d+)\s*$',
-    re.IGNORECASE,
-)
-
-# Standalone length text:  L=1200cm  or  L=1200
-RE_STANDALONE_LENGTH = re.compile(
-    r'^\s*L\s*=\s*(\d+)\s*(cm|m)?\s*$',
-    re.IGNORECASE,
-)
 
 STEEL_DENSITY = 7850.0  # kg/m³
 
 
-def _length_cm(value: int, unit: str | None) -> int:
-    """Convert a parsed length *value* with *unit* to centimetres."""
-    if unit and unit.lower() == 'm':
-        return value * 100
-    return value  # default = cm
+def _plain_number(value: float | None) -> int | float | None:
+    """Keep integral cm values as int so the table shows ``1200``, not ``1200.0``."""
+    if value is None:
+        return None
+    if float(value).is_integer():
+        return int(value)
+    return float(value)
 
 
 def _spoint(x: float, y: float):
@@ -112,9 +82,9 @@ class RebarData:
     """One logical rebar entry (may combine multiple text objects)."""
 
     count: int | None = None
-    diameter: int | None = None   # mm
-    spacing: int | None = None    # cm  (main rebars only)
-    length: int | None = None     # cm
+    diameter: int | None = None        # mm
+    spacing: float | None = None      # cm  (main rebars only)
+    length: float | None = None       # cm
     rebar_type: str = "unknown"   # 'main' | 'additional' | 'unknown'
     text_ids: list[int] = field(default_factory=list)
     raw_texts: list[str] = field(default_factory=list)
@@ -238,23 +208,28 @@ class RebarFromDwg:
     def parse_rebars(self) -> list[RebarData]:
         """Classify collected text objects into RebarData entries."""
         self.rebar_data = []
-        partial_mains: list[tuple[RebarTextInfo, int, int, int]] = []
+        partial_mains: list[tuple[RebarTextInfo, int, int, int | float]] = []
         partial_counts: list[tuple[RebarTextInfo, int, int]] = []  # standalone N∅D (no @)
-        lengths: list[tuple[RebarTextInfo, int]] = []
+        lengths: list[tuple[RebarTextInfo, float]] = []
         used_ids: set[int] = set()
 
         for ti in self.text_objects:
             txt = ti.text_string.strip()
+            parsed = parse_rebar_text(txt)
 
-            # 1) Combined main  (N∅D@S … L=…)
-            m = RE_COMBINED_MAIN.search(txt)
-            if m:
+            # A text naming a diameter but no count (T12@15 ...) is a stirrup
+            # or spacing note, not a main/additional bar.
+            if parsed.has_designation and not parsed.has_rebar:
+                continue
+
+            # 1) Combined rebar (designation + L=...) in one text
+            if parsed.has_rebar and parsed.has_length:
                 rd = RebarData(
-                    count=int(m.group(1)),
-                    diameter=int(m.group(2)),
-                    spacing=int(m.group(3)),
-                    length=_length_cm(int(m.group(4)), m.group(5)),
-                    rebar_type='main',
+                    count=parsed.count,
+                    diameter=parsed.diameter,
+                    spacing=_plain_number(parsed.spacing),
+                    length=_plain_number(parsed.length_cm),
+                    rebar_type='main' if parsed.spacing is not None else 'additional',
                     text_ids=[ti.obj_id],
                     raw_texts=[txt],
                 )
@@ -263,46 +238,27 @@ class RebarFromDwg:
                 used_ids.add(ti.obj_id)
                 continue
 
-            # 2) Combined additional  (N∅D  L=…, no @)
-            m = RE_COMBINED_ADDITIONAL.search(txt)
-            if m:
-                rd = RebarData(
-                    count=int(m.group(1)),
-                    diameter=int(m.group(2)),
-                    length=_length_cm(int(m.group(3)), m.group(4)),
-                    rebar_type='additional',
-                    text_ids=[ti.obj_id],
-                    raw_texts=[txt],
-                )
-                rd.check_completeness()
-                self.rebar_data.append(rd)
-                used_ids.add(ti.obj_id)
-                continue
-
-            # 3) Standalone main count/size/spacing  (N∅D@S)
-            m = RE_STANDALONE_MAIN.search(txt)
-            if m:
+            # 2) Standalone main count/size/spacing  (N∅D@S)
+            if parsed.has_rebar and parsed.spacing is not None:
                 partial_mains.append(
-                    (ti, int(m.group(1)), int(m.group(2)), int(m.group(3))))
+                    (ti, parsed.count, parsed.diameter, _plain_number(parsed.spacing)))
                 used_ids.add(ti.obj_id)
                 continue
 
-            # 4) Standalone length  (L=…)
-            m = RE_STANDALONE_LENGTH.search(txt)
-            if m:
-                lengths.append((ti, _length_cm(int(m.group(1)), m.group(2))))
+            # 3) Standalone length  (L=1200cm / L=2.8m)
+            if not parsed.has_designation and parsed.has_length:
+                lengths.append((ti, parsed.length_cm))
                 used_ids.add(ti.obj_id)
                 continue
 
-            # 5) Standalone count/size only  (N∅D, no @, no L=)
-            m = RE_STANDALONE_COUNT.search(txt)
-            if m:
+            # 4) Standalone count/size only  (1Ø20(TOP), N∅D with no @ and no L=)
+            if parsed.has_rebar:
                 partial_counts.append(
-                    (ti, int(m.group(1)), int(m.group(2))))
+                    (ti, parsed.count, parsed.diameter))
                 used_ids.add(ti.obj_id)
                 continue
 
-            # 6) Not a rebar text → skip
+            # 5) Not a rebar text → skip
 
         # ---- Match partial mains (N∅D@S) with nearest unused length ----
         used_length_ids: set[int] = set()
