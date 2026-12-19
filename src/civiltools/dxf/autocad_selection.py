@@ -14,6 +14,11 @@ made once and can be unit-tested with fake documents:
   AutoCAD window to the foreground (:func:`focus_autocad`,
   :func:`win32_foreground`).
 
+Every interactive selection and point pick brings AutoCAD to the foreground
+before asking the user for input (``bring_to_front=True``, the default), so
+the prompt is never behind the civilTools window.  Pass ``bring_to_front=False``
+or an explicit ``focus`` callback to change that.
+
 The module has no Qt imports and imports COM libraries lazily, so it can be
 imported and tested without AutoCAD running.
 """
@@ -206,6 +211,7 @@ def select_blocks_lisp(
     timeout: float = PICK_TIMEOUT,
     poll: float = LISP_POLL,
     focus: Callable[[], None] | None = None,
+    bring_to_front: bool = True,
     wait_ready: Callable[..., Any] | None = None,
 ) -> set[str] | None:
     """Let the user select rebar blocks in AutoCAD with LISP ``ssget``.
@@ -214,8 +220,12 @@ def select_blocks_lisp(
     presses Enter (use every block of the chosen types), or ``set()`` when
     the document has no ``SendCommand`` (caller falls back to COM).  ``None``
     means the selection could not be completed (AutoCAD not ready, cancelled
-    command or timeout).
+    command or timeout).  With ``bring_to_front`` (default) AutoCAD is shown
+    before waiting for it or sending the prompt.
     """
+    focus_fn = _resolve_focus(doc, focus, bring_to_front)
+    if focus_fn is not None:
+        focus_fn()
     if wait_ready is not None and not wait_ready():
         return None
     if getattr(doc, "SendCommand", None) is None:
@@ -230,7 +240,7 @@ def select_blocks_lisp(
         ),
         timeout=timeout,
         poll=poll,
-        focus=focus,
+        focus=None,
         wait_ready=wait_ready,
     )
     if text is None:
@@ -249,6 +259,7 @@ def pick_point_lisp(
     timeout: float = PICK_TIMEOUT,
     poll: float = LISP_POLL,
     focus: Callable[[], None] | None = None,
+    bring_to_front: bool = True,
     wait_ready: Callable[..., Any] | None = None,
 ) -> tuple[float, float] | None:
     """Ask for a point using AutoCAD's own LISP ``getpoint``.
@@ -257,6 +268,9 @@ def pick_point_lisp(
     with COM input state and cancels immediately on Enter/Esc (returning
     ``None``) instead of leaving the caller waiting on a rejected COM call.
     """
+    focus_fn = _resolve_focus(doc, focus, bring_to_front)
+    if focus_fn is not None:
+        focus_fn()
     if wait_ready is not None and not wait_ready():
         return None
     if getattr(doc, "SendCommand", None) is None:
@@ -271,7 +285,7 @@ def pick_point_lisp(
         ),
         timeout=timeout,
         poll=poll,
-        focus=focus,
+        focus=None,
         wait_ready=wait_ready,
     )
     if text is None:
@@ -339,15 +353,45 @@ def win32_foreground(hwnd: Any) -> None:
 
 
 def focus_autocad(doc: Any = None, acad: Any = None) -> None:
-    """Activate the AutoCAD document and bring its window to the foreground."""
+    """Activate the AutoCAD document and bring its window to the foreground.
+
+    When *acad* is omitted it is taken from ``doc.Application``, so a helper
+    that only holds the document can still raise the AutoCAD window.
+    """
+    if acad is None and doc is not None:
+        try:
+            acad = doc.Application
+        except Exception:
+            acad = None
     try:
         if doc is not None:
             doc.Activate()
     except Exception:
         pass
-    hwnd = getattr(acad, "HWND", None) if acad is not None else None
+    try:
+        hwnd = getattr(acad, "HWND", None) if acad is not None else None
+    except Exception:
+        hwnd = None
     if hwnd:
         win32_foreground(hwnd)
+
+
+def _resolve_focus(
+    doc: Any,
+    focus: Callable[[], None] | None,
+    bring_to_front: bool,
+) -> Callable[[], None] | None:
+    """Callback that brings AutoCAD forward for a selection or point pick.
+
+    An explicit *focus* callback wins; otherwise, with *bring_to_front* true
+    (the default), :func:`focus_autocad` activates the document and raises
+    its window so the user sees the prompt.
+    """
+    if focus is not None:
+        return focus
+    if not bring_to_front:
+        return None
+    return lambda: focus_autocad(doc)
 
 
 def pick_point_com(
@@ -356,6 +400,7 @@ def pick_point_com(
     *,
     activate: bool = False,
     focus: Callable[[], None] | None = None,
+    bring_to_front: bool = True,
     wait_ready: Callable[..., Any] | None = None,
     attempts: int = 1,
     retry_delay: float = 0.2,
@@ -364,8 +409,13 @@ def pick_point_com(
     """Ask for a point through AutoCAD's COM ``Utility.GetPoint``.
 
     Returns ``None`` on Enter/Esc (or any non-retryable COM failure).  A
-    busy-AutoCAD rejection is retried up to *attempts* times.
+    busy-AutoCAD rejection is retried up to *attempts* times.  AutoCAD is
+    brought to the foreground before waiting or prompting unless
+    ``bring_to_front=False`` (and no explicit *focus* callback is given).
     """
+    focus_fn = _resolve_focus(doc, focus, bring_to_front)
+    if focus_fn is not None:
+        focus_fn()
     if wait_ready is not None and not wait_ready():
         return None
     tries = max(1, int(attempts))
@@ -375,8 +425,6 @@ def pick_point_com(
                 doc.Activate()
             except Exception:
                 pass
-        if focus is not None:
-            focus()
         try:
             doc.Utility.Prompt(prompt)
             point = doc.Utility.GetPoint()
@@ -431,6 +479,7 @@ def prompt_selection_set(
     name: str = "_CivilToolsSel",
     prompt: str | None = None,
     focus: Callable[[], None] | None = None,
+    bring_to_front: bool = True,
     activate: bool = False,
     wait_ready: Callable[..., Any] | None = None,
 ) -> Any:
@@ -439,17 +488,20 @@ def prompt_selection_set(
     The returned SelectionSet is *not* deleted; the caller owns it and must
     call :func:`delete_selection_set`.  Raises on creation failure or when
     the on-screen selection is cancelled/fails.  An empty selection returns an
-    empty set (``Count == 0``).
+    empty set (``Count == 0``).  AutoCAD is brought to the foreground before
+    waiting or prompting unless ``bring_to_front=False`` (and no explicit
+    *focus* callback is given).
     """
-    if wait_ready is not None and not wait_ready():
-        raise RuntimeError("AutoCAD is not ready for a selection.")
-    if focus is not None:
-        focus()
+    focus_fn = _resolve_focus(doc, focus, bring_to_front)
+    if focus_fn is not None:
+        focus_fn()
     elif activate:
         try:
             doc.Activate()
         except Exception:
             pass
+    if wait_ready is not None and not wait_ready():
+        raise RuntimeError("AutoCAD is not ready for a selection.")
     sset = new_selection_set(doc, name)
     try:
         if prompt is not None:
@@ -470,6 +522,7 @@ def select_on_screen(
     name: str = "_CivilToolsSel",
     prompt: str | None = None,
     focus: Callable[[], None] | None = None,
+    bring_to_front: bool = True,
     activate: bool = False,
     wait_ready: Callable[..., Any] | None = None,
     filter_fn: Callable[[Any], bool] | None = None,
@@ -484,6 +537,7 @@ def select_on_screen(
         name=name,
         prompt=prompt,
         focus=focus,
+        bring_to_front=bring_to_front,
         activate=activate,
         wait_ready=wait_ready,
     )
@@ -593,6 +647,7 @@ def select_blocks_on_screen(
     name: str = "_CivilToolsSel",
     prompt: str | None = None,
     focus: Callable[[], None] | None = None,
+    bring_to_front: bool = True,
     activate: bool = False,
     wait_ready: Callable[..., Any] | None = None,
 ) -> list[Any]:
@@ -602,6 +657,7 @@ def select_blocks_on_screen(
         name=name,
         prompt=prompt,
         focus=focus,
+        bring_to_front=bring_to_front,
         activate=activate,
         wait_ready=wait_ready,
         filter_fn=lambda obj: str(getattr(obj, "ObjectName", "")) == "AcDbBlockReference",

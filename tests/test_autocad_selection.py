@@ -551,3 +551,132 @@ def test_from_dwg_extractor_select_blocks_returns_none_on_cancel(monkeypatch):
     monkeypatch.setattr(extractor, "wait_for_document", lambda *a, **k: True)
 
     assert extractor.select_blocks_on_screen() is None
+
+
+# ── bringing AutoCAD to the foreground before a selection ───────────────
+def _record_focuses(monkeypatch):
+    calls: list[tuple[object, object]] = []
+
+    def fake_focus(doc=None, acad=None):
+        calls.append((doc, acad))
+
+    monkeypatch.setattr(autocad_selection, "focus_autocad", fake_focus)
+    return calls
+
+
+def test_focus_autocad_reads_the_window_handle_from_doc_application(monkeypatch):
+    foreground: list[object] = []
+    monkeypatch.setattr(autocad_selection, "win32_foreground", foreground.append)
+
+    class _App:
+        HWND = 4321
+
+    doc = _SelectionDoc()
+    doc.Application = _App()
+    autocad_selection.focus_autocad(doc)
+    assert doc.activated == 1
+    assert foreground == [4321]
+
+
+def test_focus_autocad_survives_a_failing_application_lookup(monkeypatch):
+    foreground: list[object] = []
+    monkeypatch.setattr(autocad_selection, "win32_foreground", foreground.append)
+
+    class _Doc(_SelectionDoc):
+        @property
+        def Application(self):  # noqa: N802 - AutoCAD COM API
+            raise RuntimeError("AutoCAD is busy")
+
+    doc = _Doc()
+    autocad_selection.focus_autocad(doc)
+    assert doc.activated == 1
+    assert foreground == []
+
+
+def test_select_on_screen_brings_autocad_to_front_by_default(monkeypatch):
+    calls = _record_focuses(monkeypatch)
+    doc = _SelectionDoc(on_screen=[_Entity(1, "AcDbBlockReference")])
+    autocad_selection.select_on_screen(doc)
+    assert calls == [(doc, None)]
+
+
+def test_select_on_screen_can_skip_bringing_autocad_to_front(monkeypatch):
+    calls = _record_focuses(monkeypatch)
+    doc = _SelectionDoc(on_screen=[_Entity(1, "AcDbBlockReference")])
+    autocad_selection.select_on_screen(doc, bring_to_front=False)
+    assert calls == []
+    assert doc.activated == 0
+
+
+def test_prompt_selection_set_focuses_before_waiting_for_autocad(monkeypatch):
+    calls: list[tuple[object, object]] = []
+
+    def fake_focus(doc=None, acad=None):
+        calls.append((doc, acad))
+
+    monkeypatch.setattr(autocad_selection, "focus_autocad", fake_focus)
+    doc = _SelectionDoc(on_screen=[_Entity(1, "AcDbBlockReference")])
+
+    def not_ready():
+        calls.append(("wait_ready", None))
+        return False
+
+    with pytest.raises(RuntimeError, match="not ready"):
+        autocad_selection.prompt_selection_set(doc, wait_ready=not_ready)
+    assert calls == [(doc, None), ("wait_ready", None)]
+
+
+def test_lisp_selection_focuses_autocad_before_waiting(monkeypatch):
+    calls = _record_focuses(monkeypatch)
+    doc = _LispDoc("A1")
+    assert autocad_selection.select_blocks_lisp(
+        doc, timeout=0.05, poll=0.01, wait_ready=lambda: False
+    ) is None
+    assert calls == [(doc, None)]
+
+
+def test_lisp_point_pick_brings_autocad_to_front_by_default(monkeypatch):
+    calls = _record_focuses(monkeypatch)
+    doc = _LispDoc("OK|1|2")
+    assert autocad_selection.pick_point_lisp(
+        doc, timeout=1.0, poll=0.01
+    ) == (1.0, 2.0)
+    assert calls == [(doc, None)]
+
+
+def test_lisp_point_pick_can_skip_bringing_autocad_to_front(monkeypatch):
+    calls = _record_focuses(monkeypatch)
+    doc = _LispDoc("OK|1|2")
+    assert autocad_selection.pick_point_lisp(
+        doc, timeout=1.0, poll=0.01, bring_to_front=False
+    ) == (1.0, 2.0)
+    assert calls == []
+
+
+def test_pick_point_com_brings_autocad_to_front_by_default(monkeypatch):
+    calls = _record_focuses(monkeypatch)
+    doc = _SelectionDoc()
+    doc.Utility = _Utility([(1.0, 2.0, 0.0)])
+    assert autocad_selection.pick_point_com(doc, "Pick") == (1.0, 2.0)
+    assert calls == [(doc, None)]
+
+
+def test_pick_point_com_can_skip_bringing_autocad_to_front(monkeypatch):
+    calls = _record_focuses(monkeypatch)
+    doc = _SelectionDoc()
+    doc.Utility = _Utility([(1.0, 2.0, 0.0)])
+    assert autocad_selection.pick_point_com(
+        doc, "Pick", bring_to_front=False
+    ) == (1.0, 2.0)
+    assert calls == []
+
+
+def test_extract_rebars_selection_brings_autocad_to_front(monkeypatch):
+    from civiltools.building.rebar_from_dwg import RebarFromDwg
+
+    calls = _record_focuses(monkeypatch)
+    doc = _SelectionDoc(on_screen=[])
+    engine = RebarFromDwg.__new__(RebarFromDwg)
+    engine.doc = doc
+    assert engine.get_text_objects_from_selection() == []
+    assert calls == [(doc, None)]
