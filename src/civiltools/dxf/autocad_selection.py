@@ -25,6 +25,7 @@ imported and tested without AutoCAD running.
 
 from __future__ import annotations
 
+import functools
 import os
 import tempfile
 import time
@@ -161,7 +162,6 @@ def _run_lisp_with_output(
     lisp_for: Callable[[Path, Path], str],
     timeout: float,
     poll: float,
-    focus: Callable[[], None] | None = None,
     wait_ready: Callable[..., Any] | None = None,
 ) -> str | None:
     """Send LISP that writes a result file and a marker; return the text.
@@ -180,8 +180,6 @@ def _run_lisp_with_output(
     sent = False
     for attempt in range(2):
         try:
-            if focus is not None:
-                focus()
             send(lisp + "\n")
             sent = True
             break
@@ -204,6 +202,27 @@ def _run_lisp_with_output(
         unlink_quietly(marker)
 
 
+def _focuses_autocad(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a selection/pick helper so AutoCAD comes forward before it runs.
+
+    The wrapped helper keeps its ``focus`` and ``bring_to_front`` parameters:
+    an explicit ``focus`` callback wins, otherwise AutoCAD is activated and
+    raised before the helper waits for it or sends the prompt.  Pass
+    ``bring_to_front=False`` to skip the automatic focus.
+    """
+    @functools.wraps(fn)
+    def wrapper(doc: Any, *args: Any, **kwargs: Any) -> Any:
+        focus_fn = _resolve_focus(
+            doc, kwargs.get("focus"), kwargs.get("bring_to_front", True)
+        )
+        if focus_fn is not None:
+            focus_fn()
+        return fn(doc, *args, **kwargs)
+
+    return wrapper
+
+
+@_focuses_autocad
 def select_blocks_lisp(
     doc: Any,
     *,
@@ -223,9 +242,6 @@ def select_blocks_lisp(
     command or timeout).  With ``bring_to_front`` (default) AutoCAD is shown
     before waiting for it or sending the prompt.
     """
-    focus_fn = _resolve_focus(doc, focus, bring_to_front)
-    if focus_fn is not None:
-        focus_fn()
     if wait_ready is not None and not wait_ready():
         return None
     if getattr(doc, "SendCommand", None) is None:
@@ -240,7 +256,6 @@ def select_blocks_lisp(
         ),
         timeout=timeout,
         poll=poll,
-        focus=None,
         wait_ready=wait_ready,
     )
     if text is None:
@@ -252,6 +267,7 @@ def select_blocks_lisp(
     }
 
 
+@_focuses_autocad
 def pick_point_lisp(
     doc: Any,
     *,
@@ -268,9 +284,6 @@ def pick_point_lisp(
     with COM input state and cancels immediately on Enter/Esc (returning
     ``None``) instead of leaving the caller waiting on a rejected COM call.
     """
-    focus_fn = _resolve_focus(doc, focus, bring_to_front)
-    if focus_fn is not None:
-        focus_fn()
     if wait_ready is not None and not wait_ready():
         return None
     if getattr(doc, "SendCommand", None) is None:
@@ -285,7 +298,6 @@ def pick_point_lisp(
         ),
         timeout=timeout,
         poll=poll,
-        focus=None,
         wait_ready=wait_ready,
     )
     if text is None:
@@ -394,6 +406,7 @@ def _resolve_focus(
     return lambda: focus_autocad(doc)
 
 
+@_focuses_autocad
 def pick_point_com(
     doc: Any,
     prompt: str = PICK_POINT_PROMPT,
@@ -413,9 +426,6 @@ def pick_point_com(
     brought to the foreground before waiting or prompting unless
     ``bring_to_front=False`` (and no explicit *focus* callback is given).
     """
-    focus_fn = _resolve_focus(doc, focus, bring_to_front)
-    if focus_fn is not None:
-        focus_fn()
     if wait_ready is not None and not wait_ready():
         return None
     tries = max(1, int(attempts))
@@ -473,6 +483,7 @@ def new_selection_set(doc: Any, name: str) -> Any:
     return doc.SelectionSets.Add(name)
 
 
+@_focuses_autocad
 def prompt_selection_set(
     doc: Any,
     *,
@@ -492,10 +503,7 @@ def prompt_selection_set(
     waiting or prompting unless ``bring_to_front=False`` (and no explicit
     *focus* callback is given).
     """
-    focus_fn = _resolve_focus(doc, focus, bring_to_front)
-    if focus_fn is not None:
-        focus_fn()
-    elif activate:
+    if activate and focus is None and not bring_to_front:
         try:
             doc.Activate()
         except Exception:
