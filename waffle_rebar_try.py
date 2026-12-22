@@ -32,8 +32,11 @@ What it does:
   as yellow lines on layer ``WAFFLE_BARS_BOT``, the top bars as magenta lines
   on ``WAFFLE_BARS_TOP`` and the between-rib top bars as cyan lines on
   ``WAFFLE_BARS_TOP_EXTRA`` over the original plan (open it in AutoCAD to
-  check the result).  Pass ``--out`` to choose another file, ``--links-out``
-  for the links plan, or ``--no-draw`` to skip the output drawings.
+  check the result); plus separate plans for the layers:
+  ``<plan>_waffle_bottom.dxf`` (bottom bars only) and
+  ``<plan>_waffle_top.dxf`` (top bars and between-rib top bars only).
+  Pass ``--out``, ``--bottom-out``, ``--top-out`` or ``--links-out`` to
+  choose other files, or ``--no-draw`` to skip the output drawings.
 
 Not sure which layer / colour to pass?  Run ``--inspect`` first: it lists the
 model-space layers with their entity counts and the blocks that contain closed
@@ -78,6 +81,18 @@ TOP_LAYER = "WAFFLE_BARS_TOP"
 TOP_EXTRA_LAYER = "WAFFLE_BARS_TOP_EXTRA"
 LINK_LAYER = "WAFFLE_LINKS"
 AXIS_LAYER = "WAFFLE_AXES"
+LAYER_COLORS = {
+    BOTTOM_LAYER: 2,  # yellow
+    TOP_LAYER: 6,  # magenta
+    TOP_EXTRA_LAYER: 4,  # cyan
+    LINK_LAYER: 5,  # blue
+    AXIS_LAYER: 8,  # grey
+}
+
+
+def _ensure_layer(doc, name: str) -> None:
+    if not doc.layers.has_entry(name):
+        doc.layers.add(name, color=LAYER_COLORS[name])
 
 
 def inspect_dxf(path: str | Path) -> None:
@@ -112,16 +127,16 @@ def _write_output(
     unit_scale: float,
     show_axes: bool,
 ) -> None:
+    """Write a plan: the original drawing plus the bars of *layers*.
+
+    Only the layers in *layers* (and the axes when *show_axes*) are created,
+    so the same function writes the combined drawing and the separate top
+    and bottom plans.
+    """
     doc = ezdxf.readfile(str(source_path))
     msp = doc.modelspace()
-    for name, color in (
-        (BOTTOM_LAYER, 2),
-        (TOP_LAYER, 6),
-        (TOP_EXTRA_LAYER, 4),
-        (AXIS_LAYER, 8),
-    ):
-        if not doc.layers.has_entry(name):
-            doc.layers.add(name, color=color)
+    for name in layers:
+        _ensure_layer(doc, name)
     for layer, pairs in layers.items():
         for anchored, lapped in pairs:
             for bar in lapped.stock_bars:
@@ -139,6 +154,7 @@ def _write_output(
                     dxfattribs={"layer": layer},
                 )
     if show_axes:
+        _ensure_layer(doc, AXIS_LAYER)
         for axis in layout.axes:
             msp.add_line(
                 (axis.p0[0] / unit_scale, axis.p0[1] / unit_scale),
@@ -157,8 +173,7 @@ def _write_links_output(
 ) -> None:
     """Write the separate links (سنجاقی) plan: one small circle per link."""
     doc = ezdxf.readfile(str(source_path))
-    if not doc.layers.has_entry(LINK_LAYER):
-        doc.layers.add(LINK_LAYER, color=5)
+    _ensure_layer(doc, LINK_LAYER)
     radius = 0.5 * circle_diameter / unit_scale
     msp = doc.modelspace()
     for centre in centres:
@@ -210,6 +225,8 @@ def run(
     link_diameter: float = 12.0,
     link_circle_diameter: float = 50.0,
     links_out_path: str | Path | None = None,
+    bottom_out_path: str | Path | None = None,
+    top_out_path: str | Path | None = None,
 ) -> dict:
     """Read the plan, build the bars, print the summary and optionally draw them."""
     geometry = read_waffle_geometry(source_path, read_options)
@@ -300,6 +317,31 @@ def run(
         print(
             f"Output drawing: {out_path}  "
             f"(bars on layers {BOTTOM_LAYER}, {TOP_LAYER}, {TOP_EXTRA_LAYER})"
+        )
+    if out_path is not None and bottom_out_path is not None:
+        # separate bottom plan: only the bottom bars over the original drawing
+        _write_output(
+            source_path,
+            bottom_out_path,
+            layout,
+            {BOTTOM_LAYER: layers[BOTTOM_LAYER]},
+            geometry.unit_scale,
+            False,
+        )
+        print(f"Output bottom plan: {bottom_out_path}  (bars on layer {BOTTOM_LAYER})")
+    if out_path is not None and top_out_path is not None:
+        # separate top plan: the top bars and the between-rib top bars
+        _write_output(
+            source_path,
+            top_out_path,
+            layout,
+            {TOP_LAYER: layers[TOP_LAYER], TOP_EXTRA_LAYER: layers[TOP_EXTRA_LAYER]},
+            geometry.unit_scale,
+            False,
+        )
+        print(
+            f"Output top plan: {top_out_path}  "
+            f"(bars on layers {TOP_LAYER}, {TOP_EXTRA_LAYER})"
         )
     if out_path is not None and links_out_path is not None:
         _write_links_output(
@@ -443,6 +485,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--links-out", help="Links plan DXF (default: <plan>_waffle_links.dxf)"
     )
+    parser.add_argument(
+        "--bottom-out",
+        help="Separate bottom-bar plan DXF (default: <plan>_waffle_bottom.dxf)",
+    )
+    parser.add_argument(
+        "--top-out",
+        help="Separate top-bar plan DXF (default: <plan>_waffle_top.dxf)",
+    )
     parser.add_argument("--show-axes", action="store_true", help="Also draw rib axes")
     parser.add_argument(
         "--no-draw", action="store_true", help="Do not write the output drawings"
@@ -477,6 +527,8 @@ def main(argv: list[str] | None = None) -> int:
     source = Path(args.dxf)
     out_path: Path | None = None
     links_out_path: Path | None = None
+    bottom_out_path: Path | None = None
+    top_out_path: Path | None = None
     if not args.no_draw:
         out_path = (
             Path(args.out)
@@ -487,6 +539,16 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.links_out)
             if args.links_out
             else source.with_name(source.stem + "_waffle_links.dxf")
+        )
+        bottom_out_path = (
+            Path(args.bottom_out)
+            if args.bottom_out
+            else source.with_name(source.stem + "_waffle_bottom.dxf")
+        )
+        top_out_path = (
+            Path(args.top_out)
+            if args.top_out
+            else source.with_name(source.stem + "_waffle_top.dxf")
         )
     anchorage = AnchorageSettings(
         fy=args.fy,
@@ -517,6 +579,8 @@ def main(argv: list[str] | None = None) -> int:
             link_diameter=args.link_diameter,
             link_circle_diameter=args.link_circle_diameter,
             links_out_path=links_out_path,
+            bottom_out_path=bottom_out_path,
+            top_out_path=top_out_path,
         )
     except Exception as exc:
         print(f"error: {exc}")

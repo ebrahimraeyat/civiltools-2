@@ -460,6 +460,60 @@ def test_try_script_writes_bars_onto_the_plan(tmp_path, capsys):
     ]
     assert on_vertical_rib == pytest.approx(expected_y, abs=1e-4)
 
+    # separate bottom and top plans: the original drawing with only that
+    # layer's bars; the top plan also holds the between-rib d8 bars
+    bottom_doc = ezdxf.readfile(tmp_path / "plan_waffle_bottom.dxf")
+    bottom_layers = {e.dxf.layer for e in bottom_doc.modelspace().query("LINE LWPOLYLINE")}
+    assert waffle_rebar_try.BOTTOM_LAYER in bottom_layers
+    assert waffle_rebar_try.TOP_LAYER not in bottom_layers
+    assert waffle_rebar_try.TOP_EXTRA_LAYER not in bottom_layers
+    assert len(bottom_doc.modelspace().query("LINE[layer=='WAFFLE_BARS_BOT']")) == 10
+    assert len(bottom_doc.modelspace().query("LINE[layer=='3']")) == 2  # beams kept
+
+    top_doc = ezdxf.readfile(tmp_path / "plan_waffle_top.dxf")
+    top_layers = {e.dxf.layer for e in top_doc.modelspace().query("LINE LWPOLYLINE")}
+    assert waffle_rebar_try.TOP_LAYER in top_layers
+    assert waffle_rebar_try.TOP_EXTRA_LAYER in top_layers
+    assert waffle_rebar_try.BOTTOM_LAYER not in top_layers
+    assert len(top_doc.modelspace().query("LINE[layer=='WAFFLE_BARS_TOP']")) == 10
+    assert len(top_doc.modelspace().query("LINE[layer=='WAFFLE_BARS_TOP_EXTRA']")) == 7
+    assert "Output bottom plan:" in output
+    assert "Output top plan:" in output
+
+    # --bottom-out / --top-out / --links-out choose other file names
+    names = tmp_path / "named"
+    names.mkdir()
+    rc = waffle_rebar_try.main(
+        [
+            str(source),
+            "--unit",
+            "m",
+            "--form-layer",
+            "3",
+            "--form-color",
+            "1",
+            "--beam-layer",
+            "3",
+            "--beam-color",
+            "3",
+            "--out",
+            str(names / "all.dxf"),
+            "--bottom-out",
+            str(names / "bot.dxf"),
+            "--top-out",
+            str(names / "top.dxf"),
+            "--links-out",
+            str(names / "links.dxf"),
+        ]
+    )
+    assert rc == 0
+    assert sorted(p.name for p in names.glob("*.dxf")) == [
+        "all.dxf",
+        "bot.dxf",
+        "links.dxf",
+        "top.dxf",
+    ]
+
     # two d10 bars per strip: 6 vertical + 8 horizontal lines, no drawing
     rc = waffle_rebar_try.main(
         [
