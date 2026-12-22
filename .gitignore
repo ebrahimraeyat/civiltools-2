@@ -39,3 +39,6 @@ prompt.md
 
 # Local scratch probes / verification output (not part of the app)
 _scratch/
+
+# Local installer build script (not committed)
+build_setup.bat
