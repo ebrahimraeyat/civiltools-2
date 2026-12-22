@@ -201,6 +201,10 @@ def test_pairs_parallel_beam_faces_and_expands_mlines():
     for beam in geo.beams:
         assert beam.width == pytest.approx(600.0, abs=1.0)
 
+    # the raw lines of the beam layer/colour are kept for the end anchorage,
+    # paired into beams or not: 2 face lines + 2 MLINE element lines
+    assert len(geo.beam_lines) == 4
+
     vertical = [b for b in geo.beams if abs(b.p1[0] - b.p0[0]) < 1.0]
     assert len(vertical) == 1
     assert vertical[0].p0[0] == pytest.approx(12700.0, abs=1.0)
@@ -393,22 +397,68 @@ def test_try_script_writes_bars_onto_the_plan(tmp_path, capsys):
     assert "Bars: 10" in output
 
     doc = ezdxf.readfile(out)
-    # the bars run into no beam end here, so bottom and top layers hold the
-    # same 10 straight lines (4 x 3.12 m and 6 x 1.8 m) with no hook legs
-    for layer in (waffle_rebar_try.BOTTOM_LAYER, waffle_rebar_try.TOP_LAYER):
+    # the beam face lines run along the horizontal bars and cross the vertical
+    # ones in mid-span only: no bar end meets a line within ld, so every end
+    # is extended straight by ld (487 bottom, 633 top) and no hook is drawn.
+    # Each layer holds 10 straight lines: 4 vertical 3.12 m and 6 horizontal
+    # 1.8 m, each extended by ld at both ends.
+    ld_bottom = 486.8644955601477
+    ld_top = 632.9238442281919
+    for layer, ld in (
+        (waffle_rebar_try.BOTTOM_LAYER, ld_bottom),
+        (waffle_rebar_try.TOP_LAYER, ld_top),
+    ):
         bars = [
             e for e in doc.modelspace().query("LINE") if e.dxf.layer == layer
         ]
         assert len(bars) == 10
-        lengths = sorted(round((e.dxf.end - e.dxf.start).magnitude, 2) for e in bars)
-        assert lengths.count(3.12) == 4
-        assert lengths.count(1.8) == 6
-    assert "Anchorage" in output
+        # the output keeps the drawing unit (metres)
+        lengths = sorted((e.dxf.end - e.dxf.start).magnitude for e in bars)
+        assert lengths[:6] == pytest.approx([(1800.0 + 2 * ld) / 1000.0] * 6, abs=0.0005)
+        assert lengths[6:] == pytest.approx([(3120.0 + 2 * ld) / 1000.0] * 4, abs=0.0005)
+    assert "Anchorage (ACI 318-19, mode=auto" in output
     assert "bottom: ld=487 mm" in output
     assert "top:    ld=633 mm" in output
+    assert "ends: straight 20, hook 0" in output
     # the bars are shorter than 12 m, so no lap splice is placed
     assert "Laps (stock 12000 mm" in output
     assert "bottom: lap=633 mm" in output
     assert "top:    lap=823 mm" in output
     polyline_laps = list(doc.modelspace().query("LWPOLYLINE[layer=='WAFFLE_BARS_TOP']"))
     assert polyline_laps == []
+
+    # hook-all mode hooks every end: each of the 10 bars gets two 12db hook
+    # legs, so the top layer holds its 10 bar lines plus 20 hooks of 168 mm
+    out_hook = tmp_path / "bars_hook_all.dxf"
+    rc = waffle_rebar_try.main(
+        [
+            str(source),
+            "--unit",
+            "m",
+            "--form-layer",
+            "3",
+            "--form-color",
+            "1",
+            "--beam-layer",
+            "3",
+            "--beam-color",
+            "3",
+            "--anchor-mode",
+            "hook-all",
+            "--out",
+            str(out_hook),
+        ]
+    )
+    assert rc == 0
+    hook_output = capsys.readouterr().out
+    assert "Anchorage (ACI 318-19, mode=hook_all" in hook_output
+    assert "ends: straight 0, hook 20" in hook_output
+    hook_doc = ezdxf.readfile(out_hook)
+    top_lines = [
+        e
+        for e in hook_doc.modelspace().query("LINE")
+        if e.dxf.layer == waffle_rebar_try.TOP_LAYER
+    ]
+    assert len(top_lines) == 30
+    hook_lengths = [round((e.dxf.end - e.dxf.start).magnitude, 3) for e in top_lines]
+    assert hook_lengths.count(0.168) == 20

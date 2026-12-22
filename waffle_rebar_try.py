@@ -133,13 +133,11 @@ def _write_output(
 
 def _end_summary(settings: AnchorageSettings, bars: list[AnchoredBar]) -> str:
     counts = Counter(end.kind for bar in bars for end in bar.ends)
-    not_fitting = sum(1 for bar in bars for end in bar.ends if not end.fits)
     return (
         f"ld={settings.development_length():.0f} mm, "
         f"ldh={settings.hooked_development_length():.0f} mm, "
         f"tail={settings.hook_tail:.0f} mm | ends: "
-        f"straight {counts['straight']}, hook {counts['hook']}, free {counts['free']}, "
-        f"not fitting {not_fitting}"
+        f"straight {counts['straight']}, hook {counts['hook']}"
     )
 
 
@@ -177,8 +175,8 @@ def run(
     bottom_settings = replace(base, top_bars=False)
     top_settings = replace(base, top_bars=True)
     anchored = {
-        BOTTOM_LAYER: anchor_bar_ends(layout.bars, geometry.beams, bottom_settings),
-        TOP_LAYER: anchor_bar_ends(layout.bars, geometry.beams, top_settings),
+        BOTTOM_LAYER: anchor_bar_ends(layout.bars, geometry.beam_lines, bottom_settings),
+        TOP_LAYER: anchor_bar_ends(layout.bars, geometry.beam_lines, top_settings),
     }
     layer_settings = {BOTTOM_LAYER: bottom_settings, TOP_LAYER: top_settings}
     layers: dict[str, list[tuple[AnchoredBar, LappedBar]]] = {}
@@ -203,8 +201,8 @@ def run(
         print(f"  {length:8.2f}  x {count}")
 
     print(
-        f"Anchorage (ACI 318-19, fy={base.fy:g} MPa, fc={base.fc:g} MPa, "
-        f"db={base.bar_diameter:g} mm, cover={base.cover:g} mm):"
+        f"Anchorage (ACI 318-19, mode={base.mode}, fy={base.fy:g} MPa, "
+        f"fc={base.fc:g} MPa, db={base.bar_diameter:g} mm, cover={base.cover:g} mm):"
     )
     print(f"  bottom: {_end_summary(bottom_settings, anchored[BOTTOM_LAYER])}")
     print(f"  top:    {_end_summary(top_settings, anchored[TOP_LAYER])}")
@@ -285,13 +283,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--bar-diameter", type=float, default=14.0, help="Bar diameter, mm (default 14)"
     )
     parser.add_argument(
-        "--cover", type=float, default=40.0, help="Cover to the bar end inside the beam, mm"
+        "--cover",
+        type=float,
+        default=40.0,
+        help="Distance kept before the first obstacle line at a hook bend, mm",
     )
     parser.add_argument(
-        "--anchor-search",
-        type=float,
-        default=1000.0,
-        help="How far ahead of a free bar end to look for the beam it runs into, mm",
+        "--anchor-mode",
+        choices=("auto", "hook-all"),
+        default="auto",
+        help="auto = extend ld straight, hook when a beam-layer line is met within ld; "
+        "hook-all = hook every bar end (ld straight then 12db when nothing is in the way)",
     )
     parser.add_argument(
         "--stock-length", type=float, default=12000.0, help="Stock bar length, mm"
@@ -359,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
         fc=args.fc,
         bar_diameter=args.bar_diameter,
         cover=args.cover,
-        search_distance=args.anchor_search,
+        mode=args.anchor_mode.replace("-", "_"),
     )
     laps = LapSettings(
         stock_length=args.stock_length,

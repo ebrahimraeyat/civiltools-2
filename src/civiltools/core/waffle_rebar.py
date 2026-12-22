@@ -16,10 +16,14 @@ straight bar lines:
    same direction, lateral offset within ``bar_join_tolerance`` and end-to-end
    gap within ``bar_join_gap`` — so a piece is joined across a beam, and a
    short gap is bridged, without looking at the beam at all;
-5. the free ends of each bar are anchored in the beam they run into
-   (``anchor_bar_ends``): straight for ``ld`` when it fits, otherwise a
-   90-degree hook bent along the beam; ``ld`` and ``ldh`` come from
-   :mod:`civiltools.core.aci_rebar` (ACI 318-19, tension bars);
+5. every free end of a bar is anchored (``anchor_bar_ends``): the bar is
+   extended straight for ``ld`` from its end; if that extension meets a line
+   of the beam layer (beam face, slab edge, opening outline — no beam
+   detection is needed) the bar stops ``cover`` (40 mm) before the first such
+   line and bends 90 degrees along it for the hook tail ``12 db``; the
+   optional ``mode="hook_all"`` hooks every end, also when nothing is in the
+   way (straight ``ld``, then ``12 db``).  ``ld``, ``ldh`` and the tail come
+   from :mod:`civiltools.core.aci_rebar` (ACI 318-19, tension bars);
 6. bars longer than the stock length are cut into stock bars that overlap by
    the lap splice length (``cut_bars_with_laps``): the splices are placed at
    the span middle for top bars and at one third of the span from the
@@ -49,7 +53,7 @@ Point = tuple[float, float]
 
 _EPS = 1e-9
 
-#: |sin(angle)| below which a bar runs along a beam instead of into it
+#: |sin(angle)| below which a bar runs along an obstacle line instead of into it
 _CROSSING_DOT = 0.3
 
 
@@ -223,13 +227,15 @@ class AnchorageSettings:
     """Bar diameter, mm."""
 
     cover: float = 40.0
-    """Cover to the bar end / bend inside the beam, mm."""
+    """Setback of the 90-degree bend before the first obstacle line, mm."""
 
     top_bars: bool = False
     """``True`` for top bars (``psi_t = 1.3``), ``False`` for bottom bars."""
 
-    search_distance: float = 1000.0
-    """How far ahead of a free bar end to look for the beam it runs into, mm."""
+    mode: str = "auto"
+    """``"auto"`` = extend straight ``ld`` and hook only when an obstacle line is
+    met on the way; ``"hook_all"`` = hook every end (straight ``ld`` then a
+    ``12 db`` hook when nothing is in the way)."""
 
     psi_e: float = 1.0
     psi_r: float = 1.0
@@ -243,8 +249,8 @@ class AnchorageSettings:
             raise ValueError("bar_diameter must be positive.")
         if self.cover < 0:
             raise ValueError("cover must not be negative.")
-        if self.search_distance < 0:
-            raise ValueError("search_distance must not be negative.")
+        if self.mode not in ("auto", "hook_all"):
+            raise ValueError("mode must be 'auto' or 'hook_all'.")
         if self.psi_e <= 0 or self.psi_r <= 0 or self.psi_o <= 0 or self.lam <= 0:
             raise ValueError("psi_e, psi_r, psi_o and lam must be positive.")
 
@@ -299,16 +305,10 @@ class BarEnd:
     """How one end of a bar is anchored."""
 
     kind: str
-    """``"free"`` (no beam ahead), ``"straight"`` (``ld`` inside the beam) or ``"hook"``."""
+    """``"straight"`` (``ld`` straight extension) or ``"hook"`` (90-degree hook)."""
 
     length: float = 0.0
-    """Required anchorage length: ``ld`` (straight) or ``ldh`` (hook); 0 when free."""
-
-    beam_width: float | None = None
-    """Width of the beam the end is anchored in, measured along the bar (mm)."""
-
-    fits: bool = True
-    """``False`` when the beam is too narrow even for the hooked anchorage."""
+    """Required anchorage length: ``ld`` (straight) or ``ldh`` (hook)."""
 
 
 @dataclass(frozen=True)
@@ -316,13 +316,13 @@ class AnchoredBar:
     """A bar after end anchorage (stage 5)."""
 
     segment: Segment
-    """The bar line, extended into the beams its ends are anchored in."""
+    """The bar line, extended by its straight ends and up to the hook bends."""
 
     ends: tuple[BarEnd, BarEnd]
     """Anchorage at ``(p0, p1)`` of the original bar."""
 
     hooks: tuple[Segment, ...] = ()
-    """90-degree hook legs (``12 db``) bent along the beam at hooked ends."""
+    """90-degree hook legs (``12 db``) bent along the obstacle line at hooked ends."""
 
     @property
     def lines(self) -> tuple[Segment, ...]:
@@ -861,89 +861,90 @@ def join_aligned_bars(
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Stage 5: end anchorage in the beams
+# Stage 5: end anchorage
 # ═══════════════════════════════════════════════════════════════════════════
 
-def _beam_axis(beam: Beam) -> tuple[Point, Point]:
-    """Unit direction of the beam axis and its unit normal."""
-    length = beam.length
-    bx = (beam.p1[0] - beam.p0[0]) / length
-    by = (beam.p1[1] - beam.p0[1]) / length
-    return (bx, by), (-by, bx)
-
-
-def _support_ahead(
-    beams: Sequence[Beam],
+def _first_obstacle(
+    obstacles: Sequence[Segment],
     origin: Point,
     direction: Point,
-    search_distance: float,
-) -> tuple[float, float, Beam] | None:
-    """Nearest beam band the ray ``origin + s * direction`` reaches.
+    reach: float,
+) -> tuple[float, Segment, Point] | None:
+    """First obstacle line the ray ``origin + t * direction`` meets up to *reach*.
 
-    Returns ``(u, v, beam)``: the interval of the ray inside the beam band
-    (``u`` is the near face and ``v`` the far face, both measured along the
-    ray from *origin*; ``u`` may be negative when the point is already inside
-    the band).  Beams the ray runs along rather than across are ignored, as
-    are beams whose near face is farther than *search_distance*.
+    Returns ``(t, obstacle, hit)``: the distance *t* along the ray (0 when the
+    end already lies on the line, never negative), the obstacle line and the
+    meeting point.  Lines the ray runs along rather than across (within
+    ``_CROSSING_DOT`` of parallel) are ignored, as are lines behind the end
+    and lines farther than *reach*.
     """
-    best: tuple[float, float, Beam] | None = None
-    for beam in beams:
-        _, normal = _beam_axis(beam)
-        if abs(_dot(direction, normal)) < _CROSSING_DOT:
+    best: tuple[float, Segment, Point] | None = None
+    dx, dy = direction
+    for seg in obstacles:
+        length = seg.length
+        if length <= _EPS:
             continue
-        interval = _beam_band_interval(
-            beam, origin, direction, end_extension=beam.width / 2.0
-        )
-        if interval is None:
+        sx = (seg.p1[0] - seg.p0[0]) / length
+        sy = (seg.p1[1] - seg.p0[1]) / length
+        denom = dx * sy - dy * sx  # sin of the angle between ray and line
+        if abs(denom) < _CROSSING_DOT:
             continue
-        u, v = interval
-        if v <= _EPS:
-            continue  # the whole band is behind the point
-        if u > search_distance:
+        qx, qy = seg.p0[0] - origin[0], seg.p0[1] - origin[1]
+        t = (qx * sy - qy * sx) / denom
+        if t < -_EPS or t > reach + _EPS:
             continue
-        if best is None or (u, v) < (best[0], best[1]):
-            best = (u, v, beam)
+        if best is not None and t > best[0] + _EPS:
+            continue
+        w = (qx * dy - qy * dx) / denom  # position on the line, 0..length
+        if w < -_EPS or w > length + _EPS:
+            continue
+        t = max(t, 0.0)
+        hit = (origin[0] + dx * t, origin[1] + dy * t)
+        best = (t, seg, hit)
     return best
 
 
-def _hook_leg_direction(beam: Beam, point: Point, bar_dir: Point) -> Point:
-    """Unit direction of the 90-degree hook leg at *point*, along the beam.
+def _hook_leg_direction(obstacle: Segment, hit: Point, bar_dir: Point) -> Point:
+    """Unit direction of the 90-degree hook leg at *hit*, along *obstacle*.
 
-    The leg is perpendicular to the bar and lies on the beam axis; the side
-    with more of the beam left (including the half-width joint extension)
-    is taken so the hook stays inside the beam.
+    The leg follows the obstacle line the bar met.  The side with more of the
+    line left from the meeting point is taken so the hook stays inside it;
+    on a tie the left side of the bar direction is taken.
     """
-    axis, _ = _beam_axis(beam)
-    along = _dot((point[0] - beam.p0[0], point[1] - beam.p0[1]), axis)
-    extension = beam.width / 2.0
-    room_plus = beam.length + extension - along
-    room_minus = along + extension
-    side = axis if room_plus >= room_minus else (-axis[0], -axis[1])
-    perp = (-bar_dir[1], bar_dir[0])
-    if _dot(perp, side) >= 0.0:
-        return perp
-    return (-perp[0], -perp[1])
+    length = obstacle.length
+    left = (-bar_dir[1], bar_dir[0])
+    if length <= _EPS:
+        return left
+    dx = (obstacle.p1[0] - obstacle.p0[0]) / length
+    dy = (obstacle.p1[1] - obstacle.p0[1]) / length
+    along = (hit[0] - obstacle.p0[0]) * dx + (hit[1] - obstacle.p0[1]) * dy
+    room_plus = length - along
+    room_minus = along
+    if abs(room_plus - room_minus) <= _EPS:
+        return (dx, dy) if dx * left[0] + dy * left[1] >= 0.0 else (-dx, -dy)
+    return (dx, dy) if room_plus > room_minus else (-dx, -dy)
 
 
 def anchor_bar_ends(
     bars: Sequence[Segment],
-    beams: Sequence[Beam],
+    obstacles: Sequence[Segment],
     settings: AnchorageSettings | None = None,
 ) -> list[AnchoredBar]:
-    """Stage 5: anchor the free ends of the bars in the beams they run into.
+    """Stage 5: anchor both ends of every bar.
 
-    For each end of every bar the first beam ahead (near face no farther than
-    ``search_distance``) is the support; its width is measured along the bar.
-    The straight tension development length ``ld`` is measured from the near
-    face of that beam:
+    No beam detection is involved: *obstacles* are the raw lines of the beam
+    layer (beam faces, slab edges, opening outlines).  Each end of a bar is
+    extended straight for the tension development length ``ld``.
 
-    * if ``ld`` ends before the far face minus the cover, the bar is extended
-      straight to ``ld`` from the near face (``"straight"``);
-    * otherwise the bar runs to the far face minus the cover and bends 90
-      degrees along the beam with the standard hook tail ``12 db``
-      (``"hook"``).  The hooked development length ``ldh`` must fit in front
-      of the bend, otherwise ``fits`` is ``False``;
-    * a bar end with no beam ahead is left where it is (``"free"``).
+    * If that extension meets an obstacle line, the bar stops ``cover``
+      (40 mm) before the first line it meets and bends 90 degrees along that
+      line with the standard hook tail ``12 db`` (``"hook"``).  A bar end that
+      already lies on a line hooks from the end itself.
+    * Otherwise the bar is extended straight for ``ld`` (``"straight"``).
+
+    With ``settings.mode == "hook_all"`` every end is hooked, also when
+    nothing is in the way: the bar extends ``ld`` straight and then bends
+    ``12 db`` perpendicular to itself (to the left of the bar direction).
     """
     cfg = settings or AnchorageSettings()
     ld = cfg.development_length()
@@ -960,42 +961,31 @@ def anchor_bar_ends(
         ends: list[BarEnd] = []
         hooks: list[Segment] = []
         for index, origin, direction in ((0, bar.p0, (-ux, -uy)), (1, bar.p1, (ux, uy))):
-            support = _support_ahead(beams, origin, direction, cfg.search_distance)
-            if support is None:
-                ends.append(BarEnd(kind="free"))
-                continue
-            u, v, beam = support
-            band = v - u
-            if ld <= band - cfg.cover + _EPS:
-                advance = u + ld
-                if advance > 0.0:
-                    points[index] = (
-                        origin[0] + direction[0] * advance,
-                        origin[1] + direction[1] * advance,
-                    )
-                ends.append(BarEnd(kind="straight", length=ld, beam_width=band))
-                continue
-
-            # no room for a straight bar: run to the far face minus the cover
-            # and hook 90 degrees along the beam
-            advance = v - cfg.cover
-            bend = origin
-            if advance > 0.0:
+            obstacle = _first_obstacle(obstacles, origin, direction, ld)
+            if obstacle is not None:
+                t, line, hit = obstacle
+                advance = max(0.0, t - cfg.cover)
                 bend = (
                     origin[0] + direction[0] * advance,
                     origin[1] + direction[1] * advance,
                 )
                 points[index] = bend
-            leg = _hook_leg_direction(beam, bend, direction)
-            hooks.append(Segment(bend, (bend[0] + leg[0] * tail, bend[1] + leg[1] * tail)))
-            ends.append(
-                BarEnd(
-                    kind="hook",
-                    length=ldh,
-                    beam_width=band,
-                    fits=band - cfg.cover >= ldh - _EPS,
+                leg = _hook_leg_direction(line, hit, direction)
+                hooks.append(
+                    Segment(bend, (bend[0] + leg[0] * tail, bend[1] + leg[1] * tail))
                 )
-            )
+                ends.append(BarEnd(kind="hook", length=ldh))
+                continue
+            end = (origin[0] + direction[0] * ld, origin[1] + direction[1] * ld)
+            points[index] = end
+            if cfg.mode == "hook_all":
+                leg = (-uy, ux)  # left of the bar direction
+                hooks.append(
+                    Segment(end, (end[0] + leg[0] * tail, end[1] + leg[1] * tail))
+                )
+                ends.append(BarEnd(kind="hook", length=ldh))
+            else:
+                ends.append(BarEnd(kind="straight", length=ld))
         anchored.append(
             AnchoredBar(
                 segment=Segment(points[0], points[1]),

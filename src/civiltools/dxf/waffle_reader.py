@@ -14,6 +14,11 @@ are accepted by longest shared overlap first, and a pair whose band would
 cover a waffle form is discarded — such a pair is two unrelated lines (an
 opening, a parapet, an edge strip), not a beam.
 
+The raw lines of those layers are returned too (``WaffleGeometry.beam_lines``):
+the end anchorage in :mod:`civiltools.core.waffle_rebar` needs every line a
+bar end can run into — beam faces, slab edges and opening outlines — not only
+the lines that paired up into a beam.
+
 Everything returned is in millimetres; ``WaffleReadOptions.unit`` says which
 unit the drawing itself uses.  The geometry is then handed to
 :mod:`civiltools.core.waffle_rebar` for stages 1-4.
@@ -90,10 +95,13 @@ class WaffleReadOptions:
 
 @dataclass
 class WaffleGeometry:
-    """Forms and beams read from a drawing (millimetres)."""
+    """Forms, beam-layer lines and beams read from a drawing (millimetres)."""
 
     forms: list[FormRect] = field(default_factory=list)
     beams: list[Beam] = field(default_factory=list)
+    beam_lines: list[Segment] = field(default_factory=list)
+    """Raw lines on the beam layers/colour, before pairing: the obstacles a
+    bar end is anchored against (beam faces, slab edge, opening outlines)."""
     unit_scale: float = 1.0
 
 
@@ -109,12 +117,14 @@ def read_waffle_geometry(path: str | Path, options: WaffleReadOptions) -> Waffle
 
 
 def read_waffle_document(doc, options: WaffleReadOptions) -> WaffleGeometry:
-    """Read forms and beams from an open ``ezdxf`` document."""
+    """Read forms, beam lines and beams from an open ``ezdxf`` document."""
     scale = _validate_options(options)
     forms = _collect_forms(doc, options, scale)
+    lines = _collect_beam_segments(doc, options, scale) if options.beam_layers else []
     return WaffleGeometry(
         forms=forms,
-        beams=_collect_beams(doc, options, scale, forms),
+        beams=_beams_from_segments(lines, options, forms),
+        beam_lines=lines,
         unit_scale=scale,
     )
 
@@ -290,15 +300,11 @@ def _quad_corners(entity) -> list[Vec3] | None:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def _collect_beams(
-    doc,
+def _beams_from_segments(
+    segments: Sequence[Segment],
     options: WaffleReadOptions,
-    scale: float,
     forms: Sequence[FormRect] = (),
 ) -> list[Beam]:
-    if not options.beam_layers:
-        return []
-    segments = _collect_beam_segments(doc, options, scale)
     if not segments:
         return []
     if options.beam_mode == "centerline":
