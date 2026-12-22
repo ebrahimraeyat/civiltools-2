@@ -394,8 +394,11 @@ def infer_rib_width(
 ) -> float:
     """Infer the rib width from the gaps between consecutive form edges.
 
-    In a waffle grid the edge offsets of one direction alternate between the
-    form size and the rib width ``w``; the small differences are ``w``.
+    Two neighbouring forms on the same rib line are separated by exactly the
+    rib width ``w``, so the gaps between the form edges lying on one line are
+    ``w``.  Measuring along the lines (instead of the distance between the
+    edge lines of the whole drawing) keeps separate panels whose grids are
+    out of step from feeding false gaps into the estimate.
     Raises ``ValueError`` when no regular gap can be found (pass ``rib_width``).
     """
     opts = options or WaffleOptions()
@@ -412,16 +415,29 @@ def infer_rib_width(
 
     candidates: list[float] = []
     for theta, indices in families:
-        _, n = _frame(theta)
-        offsets = []
+        e, n = _frame(theta)
+        on_line: list[tuple[float, float, float]] = []
         for i in indices:
             edge = edges[i]
-            offsets.append(0.5 * (_dot(edge.a, n) + _dot(edge.b, n)))
-        line_centers = [sum(g) / len(g) for g in _cluster_sorted(offsets, opts.line_tolerance)]
-        for c0, c1 in zip(line_centers, line_centers[1:]):
-            diff = c1 - c0
-            if opts.line_tolerance < diff < small_limit:
-                candidates.append(diff)
+            c_edge = 0.5 * (_dot(edge.a, n) + _dot(edge.b, n))
+            sa, sb = _dot(edge.a, e), _dot(edge.b, e)
+            on_line.append((c_edge, min(sa, sb), max(sa, sb)))
+        on_line.sort(key=lambda item: item[0])
+
+        # single-linkage clusters of edges that share one line
+        line_clusters: list[list[tuple[float, float, float]]] = []
+        for item in on_line:
+            if line_clusters and item[0] - line_clusters[-1][-1][0] <= opts.line_tolerance:
+                line_clusters[-1].append(item)
+            else:
+                line_clusters.append([item])
+
+        for cluster in line_clusters:
+            merged = merge_intervals([(s0, s1) for _, s0, s1 in cluster], 0.0)
+            for (_, b0), (a1, _) in zip(merged, merged[1:]):
+                gap = a1 - b0
+                if opts.line_tolerance < gap < small_limit:
+                    candidates.append(gap)
 
     if not candidates:
         raise ValueError(

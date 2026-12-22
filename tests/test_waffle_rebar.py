@@ -86,6 +86,20 @@ def test_infer_rib_width_from_rectangular_forms():
     assert infer_rib_width(forms) == pytest.approx(60.0, abs=1e-6)
 
 
+def test_infer_rib_width_ignores_out_of_step_neighbouring_panels():
+    # Two panels whose grids are 50 mm out of step across the rib direction:
+    # the distance between their edge lines is 50 / 70 mm, but on every rib
+    # line the forms are still 120 mm apart.  Inferring from the edge-line
+    # spacing used to return ~50 mm and give every rib a doubled axis.
+    forms = _panel(0.0, 0.0) + _panel(10000.0, 50.0)
+    assert infer_rib_width(forms) == pytest.approx(RIB, abs=1e-6)
+    layout = extract_rib_axes(forms)
+    assert layout.rib_width == pytest.approx(RIB)
+    # one bar per rib line: 4 horizontal and 4 vertical per panel, no doubled lines
+    assert len(_horizontal(layout.bars)) == 8
+    assert len(_vertical(layout.bars)) == 8
+
+
 def test_infer_rib_width_needs_more_than_one_form():
     with pytest.raises(ValueError, match="rib width"):
         infer_rib_width([FormRect.rectangle((240.0, 240.0), FORM, FORM)])
