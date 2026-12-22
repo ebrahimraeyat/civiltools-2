@@ -389,15 +389,20 @@ def test_try_script_writes_bars_onto_the_plan(tmp_path, capsys):
         ]
     )
     assert rc == 0
-    assert "Bars: 10" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Bars: 10" in output
 
     doc = ezdxf.readfile(out)
-    bars = [
-        e
-        for e in doc.modelspace().query("LINE")
-        if e.dxf.layer == waffle_rebar_try.BAR_LAYER
-    ]
-    assert len(bars) == 10
-    lengths = sorted(round((e.dxf.end - e.dxf.start).magnitude, 2) for e in bars)
-    assert lengths.count(3.12) == 4
-    assert lengths.count(1.8) == 6
+    # the bars run into no beam end here, so bottom and top layers hold the
+    # same 10 straight lines (4 x 3.12 m and 6 x 1.8 m) with no hook legs
+    for layer in (waffle_rebar_try.BOTTOM_LAYER, waffle_rebar_try.TOP_LAYER):
+        bars = [
+            e for e in doc.modelspace().query("LINE") if e.dxf.layer == layer
+        ]
+        assert len(bars) == 10
+        lengths = sorted(round((e.dxf.end - e.dxf.start).magnitude, 2) for e in bars)
+        assert lengths.count(3.12) == 4
+        assert lengths.count(1.8) == 6
+    assert "Anchorage" in output
+    assert "bottom: ld=487 mm" in output
+    assert "top:    ld=633 mm" in output

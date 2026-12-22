@@ -7,9 +7,12 @@ import math
 import pytest
 
 from civiltools.core.waffle_rebar import (
+    AnchorageSettings,
     Beam,
     FormRect,
+    Segment,
     WaffleOptions,
+    anchor_bar_ends,
     direction_families,
     extract_rib_axes,
     infer_rib_width,
@@ -344,3 +347,174 @@ def test_empty_input_and_bad_tolerances_raise():
         Beam((0.0, 0.0), (100.0, 0.0), width=0.0)
     with pytest.raises(ValueError, match="four"):
         FormRect(((0.0, 0.0), (1.0, 0.0), (1.0, 1.0)))  # type: ignore[arg-type]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 5: end anchorage in the beams
+# ═══════════════════════════════════════════════════════════════════════════
+
+# d14, fy 400, fc 30: ld bottom = 486.9, ld top = 632.9, ldh = 184.1, tail = 168
+LD_BOTTOM = 486.8644955601477
+LD_TOP = 632.9238442281919
+LDH = 184.14810072159275
+TAIL = 168.0
+
+
+def test_bar_in_a_narrow_beam_hooks_because_ld_does_not_fit():
+    # bar ends at x = 1000 where a 400 mm beam starts; the bottom ld = 487 does
+    # not fit in 400 - 40 = 360, so the bar runs to the far face minus cover
+    # and hooks 90 degrees along the beam
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    beam = Beam((1200.0, -1000.0), (1200.0, 1000.0), width=400.0)
+    [anchored] = anchor_bar_ends([bar], [beam], AnchorageSettings(top_bars=False))
+    end = anchored.ends[1]
+    assert anchored.ends[0].kind == "free"
+    assert end.kind == "hook"
+    assert end.length == pytest.approx(LDH)
+    assert end.beam_width == pytest.approx(400.0)
+    assert end.fits
+    assert anchored.segment.p0 == pytest.approx((0.0, 0.0))
+    assert anchored.segment.p1 == pytest.approx((1400.0 - 40.0, 0.0))
+    assert len(anchored.hooks) == 1
+    assert anchored.hooks[0].p0 == pytest.approx(anchored.segment.p1)
+    assert anchored.hooks[0].length == pytest.approx(TAIL)
+
+
+def test_bottom_bar_is_anchored_straight_for_ld_inside_a_wide_beam():
+    bar = Segment((0.0, 2000.0), (1000.0, 2000.0))
+    beam_face_x = 1000.0
+    beam = Beam((1300.0, 1000.0), (1300.0, 3000.0), width=600.0)
+    [anchored] = anchor_bar_ends([bar], [beam], AnchorageSettings(top_bars=False))
+    end = anchored.ends[1]
+    assert end.kind == "straight"
+    assert end.length == pytest.approx(LD_BOTTOM)
+    assert end.beam_width == pytest.approx(600.0)
+    assert end.fits
+    assert anchored.hooks == ()
+    # straight end measured ld from the near face
+    assert anchored.segment.p1 == pytest.approx((beam_face_x + LD_BOTTOM, 2000.0))
+    assert anchored.segment.p0 == pytest.approx((0.0, 2000.0))
+
+
+def test_top_bar_hooks_when_ld_does_not_fit_but_bottom_bar_is_straight():
+    # beam faces at 1200 / 1800, the bar ends at 1000 before the near face
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    beam = Beam((1500.0, -1000.0), (1500.0, 1000.0), width=600.0)
+
+    [bottom] = anchor_bar_ends([bar], [beam], AnchorageSettings(top_bars=False))
+    assert bottom.ends[1].kind == "straight"  # 487 <= 600 - 40
+    assert bottom.segment.p1 == pytest.approx((1200.0 + LD_BOTTOM, 0.0))
+
+    [top] = anchor_bar_ends([bar], [beam], AnchorageSettings(top_bars=True))
+    assert top.ends[1].kind == "hook"  # 633 > 600 - 40
+    assert top.ends[1].length == pytest.approx(LDH)
+    assert top.ends[1].fits
+    # bar runs to the far face minus the 40 mm cover, then 90 degrees along the beam
+    assert top.segment.p1 == pytest.approx((1800.0 - 40.0, 0.0))
+    assert len(top.hooks) == 1
+    hook = top.hooks[0]
+    assert hook.p0 == pytest.approx(top.segment.p1)
+    assert hook.length == pytest.approx(TAIL)
+    # the leg is perpendicular to the bar (along the beam)
+    assert hook.p1[0] == pytest.approx(top.segment.p1[0])
+
+
+def test_hooked_bar_fits_flag_is_false_in_a_too_narrow_beam():
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    beam = Beam((1075.0, -1000.0), (1075.0, 1000.0), width=150.0)
+    [anchored] = anchor_bar_ends([bar], [beam], AnchorageSettings())
+    end = anchored.ends[1]
+    assert end.kind == "hook"
+    assert end.beam_width == pytest.approx(150.0)
+    assert end.fits is False  # 150 - 40 = 110 < ldh = 184
+    assert anchored.segment.p1 == pytest.approx((1150.0 - 40.0, 0.0))
+
+
+def test_bar_end_inside_the_beam_band_is_measured_from_the_near_face():
+    # the rib axis ends 20 mm inside the 600 mm beam band (faces at 900 / 1500)
+    bar = Segment((0.0, 0.0), (920.0, 0.0))
+    beam = Beam((1200.0, -1000.0), (1200.0, 1000.0), width=600.0)
+    [anchored] = anchor_bar_ends([bar], [beam], AnchorageSettings())
+    assert anchored.ends[1].kind == "straight"
+    assert anchored.ends[1].beam_width == pytest.approx(600.0)
+    assert anchored.segment.p1[0] == pytest.approx(900.0 + LD_BOTTOM)
+
+
+def test_end_without_a_beam_ahead_stays_free_and_unchanged():
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    [anchored] = anchor_bar_ends([bar], [], AnchorageSettings())
+    assert [e.kind for e in anchored.ends] == ["free", "free"]
+    assert anchored.segment == bar
+    assert anchored.hooks == ()
+
+
+def test_beam_parallel_to_the_bar_is_not_an_anchorage_support():
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    # beam runs along x, 50 mm below the bar: parallel, not crossed
+    beam = Beam((-500.0, -250.0), (2000.0, -250.0), width=400.0)
+    [anchored] = anchor_bar_ends([bar], [beam], AnchorageSettings())
+    assert [e.kind for e in anchored.ends] == ["free", "free"]
+
+
+def test_beam_beyond_the_search_distance_is_ignored():
+    # bar ends at x = 800, the beam face is 200 mm ahead
+    bar = Segment((0.0, 0.0), (800.0, 0.0))
+    beam = Beam((1200.0, -1000.0), (1200.0, 1000.0), width=400.0)
+    [ignored] = anchor_bar_ends([bar], [beam], AnchorageSettings(search_distance=100.0))
+    assert ignored.ends[1].kind == "free"
+    [found] = anchor_bar_ends([bar], [beam], AnchorageSettings(search_distance=200.0))
+    assert found.ends[1].kind == "hook"
+    # the default search distance is 1 m
+    assert AnchorageSettings().search_distance == pytest.approx(1000.0)
+
+
+def test_both_ends_of_a_bar_are_anchored_in_their_beams():
+    bar = Segment((0.0, 0.0), (5000.0, 0.0))
+    # left beam faces -500 / 100, right beam faces 4900 / 5500 (600 mm wide)
+    left = Beam((-200.0, -1000.0), (-200.0, 1000.0), width=600.0)
+    right = Beam((5200.0, -1000.0), (5200.0, 1000.0), width=600.0)
+    [anchored] = anchor_bar_ends([bar], [left, right], AnchorageSettings())
+    assert anchored.ends[0].kind == "straight"
+    assert anchored.ends[1].kind == "straight"
+    # both bar ends lie inside the beam bands, so ld is measured from the near
+    # face behind them (x = +100 on the left, x = 4900 on the right)
+    assert anchored.segment.p0 == pytest.approx((100.0 - LD_BOTTOM, 0.0))
+    assert anchored.segment.p1 == pytest.approx((4900.0 + LD_BOTTOM, 0.0))
+
+
+def test_anchorage_hook_of_bars_cut_at_a_beam_in_the_lattice():
+    # 3x3 panel, a 400 mm beam just beyond the right edge of the ribs
+    forms = _panel()
+    beam = Beam((2000.0, -1000.0), (2000.0, 3000.0), width=400.0)
+    layout = extract_rib_axes(forms, [beam])
+    bottom = anchor_bar_ends(layout.bars, [beam], AnchorageSettings(top_bars=False))
+    top = anchor_bar_ends(layout.bars, [beam], AnchorageSettings(top_bars=True))
+    bottom_hooks = [b for b in bottom if b.hooks]
+    top_hooks = [b for b in top if b.hooks]
+    assert len(bottom_hooks) == 4  # the four horizontal ribs hit the beam
+    assert len(top_hooks) == 4
+    for anchored in bottom_hooks + top_hooks:
+        # bend at the far face (2200) minus the 40 mm cover
+        assert anchored.segment.p1[0] == pytest.approx(2200.0 - 40.0)
+        assert anchored.ends[1].kind == "hook"
+        assert anchored.hooks[0].length == pytest.approx(TAIL)
+        # the hook leg runs along the beam (in y)
+        assert anchored.hooks[0].p1[0] == pytest.approx(anchored.segment.p1[0])
+
+
+def test_anchorage_settings_validation_and_lengths():
+    settings = AnchorageSettings(top_bars=False)
+    assert settings.development_length() == pytest.approx(LD_BOTTOM)
+    assert AnchorageSettings(top_bars=True).development_length() == pytest.approx(LD_TOP)
+    assert settings.hooked_development_length() == pytest.approx(LDH)
+    assert settings.hook_tail == pytest.approx(TAIL)
+    with pytest.raises(ValueError, match="fy and fc"):
+        AnchorageSettings(fy=0.0)
+    with pytest.raises(ValueError, match="bar_diameter"):
+        AnchorageSettings(bar_diameter=-1.0)
+    with pytest.raises(ValueError, match="cover"):
+        AnchorageSettings(cover=-1.0)
+    with pytest.raises(ValueError, match="search_distance"):
+        AnchorageSettings(search_distance=-1.0)
+    with pytest.raises(ValueError, match="psi_e"):
+        AnchorageSettings(psi_e=0.0)

@@ -1,4 +1,4 @@
-"""Try the waffle-slab rebar skeleton (stages 1-4) on a DXF plan.
+"""Try the waffle-slab rebar skeleton (stages 1-5) on a DXF plan.
 
 Usage, from the repository root::
 
@@ -12,11 +12,16 @@ What it does:
 * builds the rib centre-line grid, cuts it at the beam bands
   (:mod:`civiltools.core.waffle_rebar`) and joins the aligned bar pieces
   into continuous bars (lateral tolerance 30 mm, gap limit 1 m);
-* prints a summary (forms, beams, rib width, axes, bars, length histogram);
-* writes ``<plan>_waffle_rebar.dxf`` next to the input, with the bars drawn as
-  yellow lines on layer ``WAFFLE_BARS`` over the original plan (open it in
-  AutoCAD to check the result).  Pass ``--out`` to choose another file or
-  ``--no-draw`` to skip the output drawing.
+* anchors the free ends of each bar in the beam it runs into, for the bottom
+  and the top layer separately (ACI 318-19: straight ``ld`` or a 90-degree
+  hook bent along the beam, ``12 db`` tail);
+* prints a summary (forms, beams, rib width, axes, bars, length histogram,
+  anchorage lengths and end counts);
+* writes ``<plan>_waffle_rebar.dxf`` next to the input, with the bottom bars
+  as yellow lines on layer ``WAFFLE_BARS_BOT`` and the top bars as magenta
+  lines on ``WAFFLE_BARS_TOP`` over the original plan (open it in AutoCAD to
+  check the result).  Pass ``--out`` to choose another file or ``--no-draw``
+  to skip the output drawing.
 
 Not sure which layer / colour to pass?  Run ``--inspect`` first: it lists the
 model-space layers with their entity counts and the blocks that contain closed
@@ -28,6 +33,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent
@@ -38,8 +44,11 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
 import ezdxf  # noqa: E402
 
 from civiltools.core.waffle_rebar import (  # noqa: E402
+    AnchorageSettings,
+    AnchoredBar,
     WaffleOptions,
     WaffleRebarLayout,
+    anchor_bar_ends,
     extract_rib_axes,
 )
 from civiltools.dxf.waffle_reader import (  # noqa: E402
@@ -47,7 +56,8 @@ from civiltools.dxf.waffle_reader import (  # noqa: E402
     read_waffle_geometry,
 )
 
-BAR_LAYER = "WAFFLE_BARS"
+BOTTOM_LAYER = "WAFFLE_BARS_BOT"
+TOP_LAYER = "WAFFLE_BARS_TOP"
 AXIS_LAYER = "WAFFLE_AXES"
 
 
@@ -79,20 +89,23 @@ def _write_output(
     source_path: str | Path,
     out_path: str | Path,
     layout: WaffleRebarLayout,
+    layers: dict[str, list[AnchoredBar]],
     unit_scale: float,
     show_axes: bool,
 ) -> None:
     doc = ezdxf.readfile(str(source_path))
     msp = doc.modelspace()
-    for name, color in ((BAR_LAYER, 2), (AXIS_LAYER, 8)):
+    for name, color in ((BOTTOM_LAYER, 2), (TOP_LAYER, 6), (AXIS_LAYER, 8)):
         if not doc.layers.has_entry(name):
             doc.layers.add(name, color=color)
-    for bar in layout.bars:
-        msp.add_line(
-            (bar.p0[0] / unit_scale, bar.p0[1] / unit_scale),
-            (bar.p1[0] / unit_scale, bar.p1[1] / unit_scale),
-            dxfattribs={"layer": BAR_LAYER},
-        )
+    for layer, anchored_bars in layers.items():
+        for bar in anchored_bars:
+            for line in bar.lines:
+                msp.add_line(
+                    (line.p0[0] / unit_scale, line.p0[1] / unit_scale),
+                    (line.p1[0] / unit_scale, line.p1[1] / unit_scale),
+                    dxfattribs={"layer": layer},
+                )
     if show_axes:
         for axis in layout.axes:
             msp.add_line(
@@ -103,6 +116,18 @@ def _write_output(
     doc.saveas(str(out_path))
 
 
+def _end_summary(settings: AnchorageSettings, bars: list[AnchoredBar]) -> str:
+    counts = Counter(end.kind for bar in bars for end in bar.ends)
+    not_fitting = sum(1 for bar in bars for end in bar.ends if not end.fits)
+    return (
+        f"ld={settings.development_length():.0f} mm, "
+        f"ldh={settings.hooked_development_length():.0f} mm, "
+        f"tail={settings.hook_tail:.0f} mm | ends: "
+        f"straight {counts['straight']}, hook {counts['hook']}, free {counts['free']}, "
+        f"not fitting {not_fitting}"
+    )
+
+
 def run(
     source_path: str | Path,
     read_options: WaffleReadOptions,
@@ -110,10 +135,19 @@ def run(
     out_path: str | Path | None = None,
     *,
     show_axes: bool = False,
+    anchorage: AnchorageSettings | None = None,
 ) -> dict:
     """Read the plan, build the bars, print the summary and optionally draw them."""
     geometry = read_waffle_geometry(source_path, read_options)
     layout = extract_rib_axes(geometry.forms, geometry.beams, waffle_options)
+
+    base = anchorage or AnchorageSettings()
+    bottom_settings = replace(base, top_bars=False)
+    top_settings = replace(base, top_bars=True)
+    layers = {
+        BOTTOM_LAYER: anchor_bar_ends(layout.bars, geometry.beams, bottom_settings),
+        TOP_LAYER: anchor_bar_ends(layout.bars, geometry.beams, top_settings),
+    }
 
     print(f"Forms: {len(geometry.forms)}")
     print(f"Beams: {len(geometry.beams)}")
@@ -129,21 +163,33 @@ def run(
     for length, count in sorted(lengths.items()):
         print(f"  {length:8.2f}  x {count}")
 
+    print(
+        f"Anchorage (ACI 318-19, fy={base.fy:g} MPa, fc={base.fc:g} MPa, "
+        f"db={base.bar_diameter:g} mm, cover={base.cover:g} mm):"
+    )
+    print(f"  bottom: {_end_summary(bottom_settings, layers[BOTTOM_LAYER])}")
+    print(f"  top:    {_end_summary(top_settings, layers[TOP_LAYER])}")
+
     if out_path is not None:
-        _write_output(source_path, out_path, layout, geometry.unit_scale, show_axes)
-        print(f"Output drawing: {out_path}  (bars on layer {BAR_LAYER})")
+        _write_output(source_path, out_path, layout, layers, geometry.unit_scale, show_axes)
+        print(
+            f"Output drawing: {out_path}  "
+            f"(bars on layers {BOTTOM_LAYER}, {TOP_LAYER})"
+        )
     return {
         "forms": len(geometry.forms),
         "beams": len(geometry.beams),
         "rib_width": layout.rib_width,
         "axes": layout.axes,
         "bars": layout.bars,
+        "bottom_bars": layers[BOTTOM_LAYER],
+        "top_bars": layers[TOP_LAYER],
     }
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Build waffle-slab rebar lines (stages 1-4) from a DXF plan."
+        description="Build waffle-slab rebar lines (stages 1-5) from a DXF plan."
     )
     parser.add_argument("dxf", help="Path to the DXF plan")
     parser.add_argument(
@@ -184,6 +230,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=1000.0,
         help="Longest end-to-end gap in mm bridged between two aligned bar ends",
     )
+    parser.add_argument("--fy", type=float, default=400.0, help="Yield strength, MPa")
+    parser.add_argument("--fc", type=float, default=30.0, help="Concrete strength, MPa")
+    parser.add_argument(
+        "--bar-diameter", type=float, default=14.0, help="Bar diameter, mm (default 14)"
+    )
+    parser.add_argument(
+        "--cover", type=float, default=40.0, help="Cover to the bar end inside the beam, mm"
+    )
+    parser.add_argument(
+        "--anchor-search",
+        type=float,
+        default=1000.0,
+        help="How far ahead of a free bar end to look for the beam it runs into, mm",
+    )
     parser.add_argument("--out", help="Output DXF (default: <plan>_waffle_rebar.dxf)")
     parser.add_argument("--show-axes", action="store_true", help="Also draw rib axes")
     parser.add_argument("--no-draw", action="store_true", help="Do not write an output DXF")
@@ -222,8 +282,22 @@ def main(argv: list[str] | None = None) -> int:
             if args.out
             else source.with_name(source.stem + "_waffle_rebar.dxf")
         )
+    anchorage = AnchorageSettings(
+        fy=args.fy,
+        fc=args.fc,
+        bar_diameter=args.bar_diameter,
+        cover=args.cover,
+        search_distance=args.anchor_search,
+    )
     try:
-        run(source, read_options, waffle_options, out_path, show_axes=args.show_axes)
+        run(
+            source,
+            read_options,
+            waffle_options,
+            out_path,
+            show_axes=args.show_axes,
+            anchorage=anchorage,
+        )
     except Exception as exc:
         print(f"error: {exc}")
         return 1
