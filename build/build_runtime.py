@@ -79,6 +79,28 @@ RUNTIME_HIDDEN_IMPORTS: tuple[str, ...] = (
     "yaml",
     "PIL",
     "platformdirs",
+    # Dependencies of the seeded pure-Python packages (civiltools / etabs_api)
+    # are invisible to PyInstaller because only the launcher is analysed.
+    "httpx",
+    "cryptography",
+    "pydantic",
+    "openpyxl",
+    "psutil",
+    "math2docx",
+    "shapely",
+    "lightgbm",
+    "pyqtgraph",
+    "pythoncom",
+    "pywintypes",
+    "win32com",
+    "win32com.client",
+    "win32con",
+    "win32gui",
+    "win32process",
+    "comtypes.automation",
+    "comtypes.safearray",
+    "matplotlib.backends.backend_qtagg",
+    "mpl_toolkits",
 )
 
 EXCLUDES: tuple[str, ...] = (

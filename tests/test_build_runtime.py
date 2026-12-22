@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from civiltools_launcher import bootstrap
+
+
+def _load_build_pyinstaller():
+    path = Path(__file__).resolve().parents[1] / "build" / "build_pyinstaller.py"
+    spec = importlib.util.spec_from_file_location("build_pyinstaller", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
 
 
 def _load_build_runtime():
@@ -96,6 +107,68 @@ class TestBuildRuntime:
     def test_runtime_version_is_read_from_launcher(self):
         build_runtime = _load_build_runtime()
         assert build_runtime.RUNTIME_VERSION
+
+    def test_hidden_imports_cover_seeded_package_dependencies(self):
+        """Packages loaded from seed_pkgs must find their deps in the runtime.
+
+        PyInstaller only analyses the launcher; civiltools and etabs_api are
+        copied as source, so every third-party module they import must be an
+        explicit hidden import (missing httpx broke the installed app startup).
+        """
+        build_runtime = _load_build_runtime()
+        build_pyinstaller = _load_build_pyinstaller()
+        required = _installed_third_party_imports()
+        for label, hidden in (
+            ("build_runtime", build_runtime.RUNTIME_HIDDEN_IMPORTS),
+            ("build_pyinstaller", build_pyinstaller.HIDDEN_IMPORTS),
+        ):
+            missing = sorted(
+                name
+                for name in required
+                if not any(
+                    item == name or item.startswith(name + ".")
+                    for item in hidden
+                )
+            )
+            assert not missing, f"{label} hidden imports missing: {missing}"
+
+
+def _installed_third_party_imports() -> set[str]:
+    """Top-level third-party modules imported by civiltools and etabs_api."""
+    project_root = Path(__file__).resolve().parents[1]
+    roots = [project_root / "src" / "civiltools"]
+    spec = importlib.util.find_spec("etabs_api")
+    if spec is not None and spec.origin:
+        roots.append(Path(spec.origin).parent)
+    own = {"civiltools", "civiltools_launcher", "etabs_api", "__future__"}
+    names: set[str] = set()
+    for root in roots:
+        for path in root.rglob("*.py"):
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name.split(".")[0] for alias in node.names]
+                elif (
+                    isinstance(node, ast.ImportFrom)
+                    and node.module
+                    and node.level == 0
+                ):
+                    modules = [node.module.split(".")[0]]
+                else:
+                    continue
+                for name in modules:
+                    if name in own or name in sys.stdlib_module_names:
+                        continue
+                    try:
+                        installed = importlib.util.find_spec(name) is not None
+                    except (ImportError, ValueError):
+                        installed = False
+                    if installed:
+                        names.add(name)
+    return names
 
 
 class TestInstaller:
