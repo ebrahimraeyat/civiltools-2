@@ -31,6 +31,11 @@ straight bar lines:
    the span boundaries.  Over a lap the second bar is drawn parallel beside
    the first and jogs back to the rib line after the overlap.
 
+The small top-layer bars placed between two ribs (``extract_between_rib_bars``)
+go through the same stages 3 and 4 (and then 5 and 6 with their own diameter):
+one line per strip through the form centres by default, ``count`` lines at
+equal spacing between the two ribs.
+
 Everything is in millimetres; angles are in degrees (0 = +X, CCW).
 No DXF/COM/Qt imports: ``civiltools.dxf.waffle_reader`` feeds this module.
 """
@@ -684,24 +689,8 @@ def extract_rib_axes(
             for s0, s1 in merged:
                 axes.append(_world_segment(e, n, c_line, s0, s1))
 
-            # stage 3: beam bands that cross this line.  Beam lines are trimmed
-            # at the form edges in the drawing, so each band is extended half its
-            # width past both ends to cover the joint with the beam it meets.
-            line_point = (n[0] * c_line, n[1] * c_line)
-            beam_intervals: list[tuple[float, float, Beam]] = []
-            for beam in beam_list:
-                interval = _beam_band_interval(
-                    beam, line_point, e, end_extension=beam.width / 2.0
-                )
-                if interval is not None:
-                    beam_intervals.append((interval[0], interval[1], beam))
-
-            cut = _subtract_intervals(
-                merged,
-                [(u, v) for u, v, _ in beam_intervals],
-            )
-            cut = [(s0, s1) for s0, s1 in cut if s1 - s0 > opts.min_segment_length]
-
+            # stage 3: cut the line at the beam bands that cross it
+            cut = _cut_by_beams(e, n, c_line, merged, beam_list, opts.min_segment_length)
             for s0, s1 in cut:
                 pieces.append(_world_segment(e, n, c_line, s0, s1))
 
@@ -715,6 +704,127 @@ def extract_rib_axes(
         bar_pieces=[member_pieces for _, member_pieces in joined_bars],
         direction_families_deg=[theta for theta, _ in families],
     )
+
+
+def extract_between_rib_bars(
+    forms: Sequence[FormRect],
+    beams: Sequence[Beam] = (),
+    options: WaffleOptions | None = None,
+    *,
+    count: int = 1,
+    rib_width: float | None = None,
+) -> tuple[list[Segment], list[list[Segment]]]:
+    """Stages 1-4 for the small top-layer bars placed between two ribs.
+
+    Every row of forms between two neighbouring ribs gets *count* bar lines
+    along its centre, dividing the rib-to-rib strip into ``count + 1`` equal
+    strips: ``count = 1`` (the default) is the line through the form centres,
+    midway between the two ribs; ``count = 2`` sits at one and two thirds of
+    the strip.  Each line spans the form row (extended by half a rib, like the
+    rib axes), is cut at the beam bands and joined across beams exactly like
+    the rib bars.  Returns ``(bars, bar_pieces)`` as :func:`extract_rib_axes`
+    does; ``count = 0`` gives no bars.
+    """
+    opts = options or WaffleOptions()
+    form_list = list(forms)
+    if not form_list:
+        raise ValueError("No waffle forms were supplied.")
+    if count < 0:
+        raise ValueError("count must not be negative.")
+    if opts.line_tolerance <= 0 or opts.angle_tolerance_deg <= 0:
+        raise ValueError("angle_tolerance_deg and line_tolerance must be positive.")
+    if opts.bar_join_tolerance <= 0 or opts.bar_join_gap < 0:
+        raise ValueError("bar_join_tolerance must be positive and bar_join_gap non-negative.")
+    if count == 0:
+        return [], []
+    if rib_width is None:
+        rib_width = infer_rib_width(form_list, opts)
+    else:
+        rib_width = float(rib_width)
+        if rib_width <= 0:
+            raise ValueError("rib_width must be positive.")
+    end_gap_tol = (
+        float(opts.end_gap_tolerance) if opts.end_gap_tolerance is not None else rib_width
+    )
+    if end_gap_tol < 0:
+        raise ValueError("end_gap_tolerance must not be negative.")
+
+    edges = _form_edges(form_list)
+    families = direction_families(
+        [(edge.angle, edge.length) for edge in edges],
+        opts.angle_tolerance_deg,
+    )
+    beam_list = list(beams)
+    half = rib_width / 2.0
+    pieces: list[Segment] = []
+    for theta, _ in families:
+        e, n = _frame(theta)
+        # one centre-line candidate per form, split into `count` lines across
+        # the rib-to-rib strip (the form thickness across the line + rib width)
+        candidates: list[tuple[float, float, float]] = []
+        for form in form_list:
+            s_values = [_dot(corner, e) for corner in form.corners]
+            n_values = [_dot(corner, n) for corner in form.corners]
+            pitch = (max(n_values) - min(n_values)) + rib_width
+            c_center = 0.5 * (min(n_values) + max(n_values))
+            for k in range(1, count + 1):
+                c = c_center + (k - (count + 1) / 2.0) * pitch / (count + 1)
+                candidates.append((c, min(s_values) - half, max(s_values) + half))
+
+        # group the candidates that land on the same line and merge the forms
+        # of each row into one interval
+        candidates.sort(key=lambda item: item[0])
+        line_groups: list[list[tuple[float, float, float]]] = []
+        for cand in candidates:
+            if line_groups:
+                group_c = sum(item[0] for item in line_groups[-1]) / len(line_groups[-1])
+                if abs(cand[0] - group_c) <= opts.line_tolerance:
+                    line_groups[-1].append(cand)
+                    continue
+            line_groups.append([cand])
+        for group in line_groups:
+            c_line = sum(item[0] for item in group) / len(group)
+            merged = merge_intervals([(s0, s1) for _, s0, s1 in group], end_gap_tol)
+            merged = [
+                (s0, s1) for s0, s1 in merged if s1 - s0 > opts.min_segment_length
+            ]
+            if not merged:
+                continue
+            cut = _cut_by_beams(e, n, c_line, merged, beam_list, opts.min_segment_length)
+            for s0, s1 in cut:
+                pieces.append(_world_segment(e, n, c_line, s0, s1))
+
+    joined_bars = join_aligned_bars(pieces, opts)
+    return (
+        [segment for segment, _ in joined_bars],
+        [member_pieces for _, member_pieces in joined_bars],
+    )
+
+
+def _cut_by_beams(
+    e: Point,
+    n: Point,
+    c_line: float,
+    merged: Sequence[tuple[float, float]],
+    beams: Sequence[Beam],
+    min_length: float,
+) -> list[tuple[float, float]]:
+    """Stage 3: cut the line ``c_line`` of the family frame at the beam bands.
+
+    Beam lines are trimmed at the form edges in the drawing, so each band is
+    extended half its width past both ends to cover the joint with the beam it
+    meets.  Intervals shorter than *min_length* are dropped.
+    """
+    line_point = (n[0] * c_line, n[1] * c_line)
+    beam_intervals: list[tuple[float, float]] = []
+    for beam in beams:
+        interval = _beam_band_interval(
+            beam, line_point, e, end_extension=beam.width / 2.0
+        )
+        if interval is not None:
+            beam_intervals.append(interval)
+    cut = _subtract_intervals(merged, beam_intervals)
+    return [(s0, s1) for s0, s1 in cut if s1 - s0 > min_length]
 
 
 # ═══════════════════════════════════════════════════════════════════════════

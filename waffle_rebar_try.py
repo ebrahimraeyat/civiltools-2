@@ -12,9 +12,13 @@ What it does:
 * builds the rib centre-line grid, cuts it at the beam bands
   (:mod:`civiltools.core.waffle_rebar`) and joins the aligned bar pieces
   into continuous bars (lateral tolerance 30 mm, gap limit 1 m);
-* anchors the free ends of each bar in the beam it runs into, for the bottom
-  and the top layer separately (ACI 318-19: straight ``ld`` or a 90-degree
-  hook bent along the beam, ``12 db`` tail);
+* adds the small top-layer bars between two ribs (default one d8 bar per
+  strip, through the form centres; ``--top-extra-count`` and
+  ``--top-extra-diameter``), anchored and lapped like the top bars;
+* anchors every free bar end (ACI 318-19): the bar extends straight ``ld``
+  and, when it meets a beam-layer line within ``ld`` (beam face, slab edge,
+  opening outline), stops 40 mm before the first line and bends 90 degrees
+  along it (``12 db`` tail); ``--anchor-mode hook-all`` hooks every end;
 * cuts bars longer than the stock length (12 m) into stock bars with tension
   lap splices, again per layer: top bars lap at midspan, bottom bars at the
   third points of the span; over a lap the second bar is drawn parallel beside
@@ -22,8 +26,9 @@ What it does:
 * prints a summary (forms, beams, rib width, axes, bars, length histogram,
   anchorage lengths and end counts, lap lengths and counts);
 * writes ``<plan>_waffle_rebar.dxf`` next to the input, with the bottom bars
-  as yellow lines on layer ``WAFFLE_BARS_BOT`` and the top bars as magenta
-  lines on ``WAFFLE_BARS_TOP`` over the original plan (open it in AutoCAD to
+  as yellow lines on layer ``WAFFLE_BARS_BOT``, the top bars as magenta lines
+  on ``WAFFLE_BARS_TOP`` and the between-rib top bars as cyan lines on
+  ``WAFFLE_BARS_TOP_EXTRA`` over the original plan (open it in AutoCAD to
   check the result).  Pass ``--out`` to choose another file or ``--no-draw``
   to skip the output drawing.
 
@@ -56,6 +61,7 @@ from civiltools.core.waffle_rebar import (  # noqa: E402
     WaffleRebarLayout,
     anchor_bar_ends,
     cut_bars_with_laps,
+    extract_between_rib_bars,
     extract_rib_axes,
 )
 from civiltools.dxf.waffle_reader import (  # noqa: E402
@@ -65,6 +71,7 @@ from civiltools.dxf.waffle_reader import (  # noqa: E402
 
 BOTTOM_LAYER = "WAFFLE_BARS_BOT"
 TOP_LAYER = "WAFFLE_BARS_TOP"
+TOP_EXTRA_LAYER = "WAFFLE_BARS_TOP_EXTRA"
 AXIS_LAYER = "WAFFLE_AXES"
 
 
@@ -102,7 +109,12 @@ def _write_output(
 ) -> None:
     doc = ezdxf.readfile(str(source_path))
     msp = doc.modelspace()
-    for name, color in ((BOTTOM_LAYER, 2), (TOP_LAYER, 6), (AXIS_LAYER, 8)):
+    for name, color in (
+        (BOTTOM_LAYER, 2),
+        (TOP_LAYER, 6),
+        (TOP_EXTRA_LAYER, 4),
+        (AXIS_LAYER, 8),
+    ):
         if not doc.layers.has_entry(name):
             doc.layers.add(name, color=color)
     for layer, pairs in layers.items():
@@ -165,6 +177,8 @@ def run(
     show_axes: bool = False,
     anchorage: AnchorageSettings | None = None,
     laps: LapSettings | None = None,
+    extra_count: int = 1,
+    extra_diameter: float = 8.0,
 ) -> dict:
     """Read the plan, build the bars, print the summary and optionally draw them."""
     geometry = read_waffle_geometry(source_path, read_options)
@@ -174,6 +188,7 @@ def run(
     lap_settings = laps or LapSettings()
     bottom_settings = replace(base, top_bars=False)
     top_settings = replace(base, top_bars=True)
+    extra_settings = replace(base, top_bars=True, bar_diameter=extra_diameter)
     anchored = {
         BOTTOM_LAYER: anchor_bar_ends(layout.bars, geometry.beam_lines, bottom_settings),
         TOP_LAYER: anchor_bar_ends(layout.bars, geometry.beam_lines, top_settings),
@@ -185,6 +200,20 @@ def run(
             [bar.segment for bar in bars], layout.bar_pieces, layer_settings[layer], lap_settings
         )
         layers[layer] = list(zip(bars, lapped))
+
+    # small top-layer bars between every pair of ribs, with their own diameter
+    extra_bars, extra_pieces = extract_between_rib_bars(
+        geometry.forms,
+        geometry.beams,
+        waffle_options,
+        count=extra_count,
+        rib_width=layout.rib_width,
+    )
+    anchored_extra = anchor_bar_ends(extra_bars, geometry.beam_lines, extra_settings)
+    lapped_extra = cut_bars_with_laps(
+        [bar.segment for bar in anchored_extra], extra_pieces, extra_settings, lap_settings
+    )
+    layers[TOP_EXTRA_LAYER] = list(zip(anchored_extra, lapped_extra))
 
     print(f"Forms: {len(geometry.forms)}")
     print(f"Beams: {len(geometry.beams)}")
@@ -215,11 +244,20 @@ def run(
         name = "bottom" if layer == BOTTOM_LAYER else "top"
         print(f"  {name + ':':7s} {_lap_summary(layer_settings[layer], lap_settings, lapped)}")
 
+    extra_total_m = sum(bar.length for bar in extra_bars) / 1000.0
+    print(
+        f"Extra top bars between ribs (db={extra_diameter:g} mm, "
+        f"{extra_count} per strip):"
+    )
+    print(f"  bars {len(extra_bars)}   total length: {extra_total_m:.1f} m")
+    print(f"  {_end_summary(extra_settings, anchored_extra)}")
+    print(f"  {_lap_summary(extra_settings, lap_settings, lapped_extra)}")
+
     if out_path is not None:
         _write_output(source_path, out_path, layout, layers, geometry.unit_scale, show_axes)
         print(
             f"Output drawing: {out_path}  "
-            f"(bars on layers {BOTTOM_LAYER}, {TOP_LAYER})"
+            f"(bars on layers {BOTTOM_LAYER}, {TOP_LAYER}, {TOP_EXTRA_LAYER})"
         )
     return {
         "forms": len(geometry.forms),
@@ -231,6 +269,9 @@ def run(
         "top_bars": anchored[TOP_LAYER],
         "bottom_laps": [item[1] for item in layers[BOTTOM_LAYER]],
         "top_laps": [item[1] for item in layers[TOP_LAYER]],
+        "top_extra_bars": anchored_extra,
+        "top_extra_lines": extra_bars,
+        "top_extra_laps": lapped_extra,
     }
 
 
@@ -294,6 +335,18 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="auto = extend ld straight, hook when a beam-layer line is met within ld; "
         "hook-all = hook every bar end (ld straight then 12db when nothing is in the way)",
+    )
+    parser.add_argument(
+        "--top-extra-count",
+        type=int,
+        default=1,
+        help="Small top-layer bars placed between each pair of ribs (default 1; 0 = none)",
+    )
+    parser.add_argument(
+        "--top-extra-diameter",
+        type=float,
+        default=8.0,
+        help="Diameter of the between-rib top bars, mm (default 8)",
     )
     parser.add_argument(
         "--stock-length", type=float, default=12000.0, help="Stock bar length, mm"
@@ -379,6 +432,8 @@ def main(argv: list[str] | None = None) -> int:
             show_axes=args.show_axes,
             anchorage=anchorage,
             laps=laps,
+            extra_count=args.top_extra_count,
+            extra_diameter=args.top_extra_diameter,
         )
     except Exception as exc:
         print(f"error: {exc}")

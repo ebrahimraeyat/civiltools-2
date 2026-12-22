@@ -427,6 +427,49 @@ def test_try_script_writes_bars_onto_the_plan(tmp_path, capsys):
     polyline_laps = list(doc.modelspace().query("LWPOLYLINE[layer=='WAFFLE_BARS_TOP']"))
     assert polyline_laps == []
 
+    # small d8 top bars between the ribs (default: one per strip, through the
+    # form centres), extended straight by the d8 top ld (362 mm) at both ends:
+    # 3 vertical bars at x = 240 / 840 / 1440 and 4 horizontal rows
+    ld_d8 = 361.6707681303954
+    extra_bars = [
+        e
+        for e in doc.modelspace().query("LINE")
+        if e.dxf.layer == waffle_rebar_try.TOP_EXTRA_LAYER
+    ]
+    assert len(extra_bars) == 7
+    extra_lengths = sorted((e.dxf.end - e.dxf.start).magnitude for e in extra_bars)
+    assert extra_lengths[:4] == pytest.approx([(1800.0 + 2 * ld_d8) / 1000.0] * 4, abs=0.0005)
+    assert extra_lengths[4:] == pytest.approx([(3120.0 + 2 * ld_d8) / 1000.0] * 3, abs=0.0005)
+    assert "Extra top bars between ribs (db=8 mm, 1 per strip)" in output
+    assert "  bars 7" in output
+    assert "ld=362 mm, ldh=150 mm, tail=96 mm | ends: straight 14, hook 0" in output
+
+    # two d10 bars per strip: 6 vertical + 8 horizontal lines, no drawing
+    rc = waffle_rebar_try.main(
+        [
+            str(source),
+            "--unit",
+            "m",
+            "--form-layer",
+            "3",
+            "--form-color",
+            "1",
+            "--beam-layer",
+            "3",
+            "--beam-color",
+            "3",
+            "--top-extra-count",
+            "2",
+            "--top-extra-diameter",
+            "10",
+            "--no-draw",
+        ]
+    )
+    assert rc == 0
+    extra_output = capsys.readouterr().out
+    assert "Extra top bars between ribs (db=10 mm, 2 per strip)" in extra_output
+    assert "  bars 14" in extra_output
+
     # hook-all mode hooks every end: each of the 10 bars gets two 12db hook
     # legs, so the top layer holds its 10 bar lines plus 20 hooks of 168 mm
     out_hook = tmp_path / "bars_hook_all.dxf"

@@ -16,6 +16,7 @@ from civiltools.core.waffle_rebar import (
     anchor_bar_ends,
     cut_bars_with_laps,
     direction_families,
+    extract_between_rib_bars,
     extract_rib_axes,
     infer_rib_width,
     split_bar_with_laps,
@@ -350,6 +351,78 @@ def test_empty_input_and_bad_tolerances_raise():
         Beam((0.0, 0.0), (100.0, 0.0), width=0.0)
     with pytest.raises(ValueError, match="four"):
         FormRect(((0.0, 0.0), (1.0, 0.0), (1.0, 1.0)))  # type: ignore[arg-type]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Top-layer bars between two ribs
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_between_rib_bars_default_to_one_line_in_the_middle_of_each_strip():
+    # 3x3 panel: ribs at -60, 540, 1140, 1740; one bar midway between each
+    # pair of ribs runs on the form centre lines 240 / 840 / 1440
+    bars, pieces = extract_between_rib_bars(_panel())
+    horizontal = _horizontal(bars)
+    vertical = _vertical(bars)
+    assert len(horizontal) == 3
+    assert len(vertical) == 3
+    assert sorted(seg.p0[1] for seg in horizontal) == pytest.approx([240.0, 840.0, 1440.0])
+    assert sorted(seg.p0[0] for seg in vertical) == pytest.approx([240.0, 840.0, 1440.0])
+    for seg in bars:
+        assert seg.length == pytest.approx(1800.0)
+    assert len(pieces) == 6
+    assert all(len(member) == 1 for member in pieces)
+
+
+def test_two_between_rib_bars_divide_the_strip_in_thirds():
+    bars, _ = extract_between_rib_bars(_panel(), count=2)
+    horizontal = _horizontal(bars)
+    vertical = _vertical(bars)
+    # rib pitch 600 -> bars at the strip centre -100 and centre +100
+    thirds = [140.0, 340.0, 740.0, 940.0, 1340.0, 1540.0]
+    assert sorted(seg.p0[1] for seg in horizontal) == pytest.approx(thirds)
+    assert sorted(seg.p0[0] for seg in vertical) == pytest.approx(thirds)
+    assert len(horizontal) == 6
+    assert len(vertical) == 6
+    assert all(seg.length == pytest.approx(1800.0) for seg in bars)
+
+
+def test_between_rib_bars_are_cut_at_beams_and_joined_across_them():
+    bottom, top, beam = _two_panel_geometry()
+    bars, pieces = extract_between_rib_bars(bottom + top, [beam])
+    horizontal = _horizontal(bars)
+    vertical = _vertical(bars)
+    assert len(horizontal) == 4  # two rows per panel, parallel to the beam
+    assert all(seg.length == pytest.approx(1800.0) for seg in horizontal)
+    assert len(vertical) == 3  # three lines cut at the beam and joined across it
+    for seg in vertical:
+        assert seg.length == pytest.approx(3120.0)
+        assert min(seg.p0[1], seg.p1[1]) == pytest.approx(-60.0)
+        assert max(seg.p0[1], seg.p1[1]) == pytest.approx(3060.0)
+    for seg, member_pieces in zip(bars, pieces):
+        if _vertical([seg]):
+            # the pre-merge pieces end half a rib past the last form of each
+            # panel (1140 / 1860), like the rib bars of the same fixture
+            ys = sorted(y for piece in member_pieces for y in (piece.p0[1], piece.p1[1]))
+            assert ys == pytest.approx([-60.0, 1140.0, 1860.0, 3060.0])
+        else:
+            assert len(member_pieces) == 1
+
+
+def test_between_rib_bars_follow_a_rotated_grid():
+    bars, _ = extract_between_rib_bars(_rotate_forms(_panel(), 30.0))
+    assert len(bars) == 6
+    for seg in bars:
+        assert seg.length == pytest.approx(1800.0)
+        assert seg.angle_deg % 90.0 == pytest.approx(30.0, abs=0.2)
+
+
+def test_between_rib_bars_count_zero_and_validation():
+    assert extract_between_rib_bars(_panel(), count=0) == ([], [])
+    with pytest.raises(ValueError, match="count"):
+        extract_between_rib_bars(_panel(), count=-1)
+    with pytest.raises(ValueError, match="No waffle forms"):
+        extract_between_rib_bars([])
 
 
 # ═══════════════════════════════════════════════════════════════════════════
