@@ -12,8 +12,10 @@ straight bar lines:
 3. segments are cut where they cross a beam band (the band is the beam
    centre-line ± half its width, extended half its width past both ends
    because the drawing trims beam lines at the form edges, not at the joint);
-4. segments that continue across a beam — collinear within the line tolerance
-   and each end next to a beam face — are joined into one continuous bar.
+4. bar pieces that continue each other are joined into one continuous bar:
+   same direction, lateral offset within ``bar_join_tolerance`` and end-to-end
+   gap within ``bar_join_gap`` — so a piece is joined across a beam, and a
+   short gap is bridged, without looking at the beam at all.
 
 Everything is in millimetres; angles are in degrees (0 = +X, CCW).
 No DXF/COM/Qt imports: ``civiltools.dxf.waffle_reader`` feeds this module.
@@ -149,11 +151,13 @@ class WaffleOptions:
     """Lateral distance under which two axis segments are on the same line."""
 
     end_gap_tolerance: float | None = None
-    """Longitudinal gap bridged while merging one rib line; ``None`` = rib width."""
+    """Longitudinal gap bridged by the merge stage; ``None`` = rib width."""
 
-    beam_gap_tolerance: float | None = None
-    """Max distance from a bar end to a beam face to join across that beam.
-    ``None`` = the width of that beam."""
+    bar_join_tolerance: float = 30.0
+    """Lateral distance under which two bar ends are on the same bar line."""
+
+    bar_join_gap: float = 1000.0
+    """Longest longitudinal gap bridged between two aligned bar ends."""
 
     min_segment_length: float = 1.0
     """Numerical slivers shorter than this are dropped."""
@@ -377,17 +381,6 @@ def _form_edges(forms: Sequence[FormRect]) -> list[_FormEdge]:
     return edges
 
 
-def _cluster_sorted(values: Sequence[float], tolerance: float) -> list[list[float]]:
-    """Single-linkage clusters of sorted 1-D values, separated by > tolerance."""
-    groups: list[list[float]] = []
-    for value in sorted(values):
-        if groups and abs(value - groups[-1][-1]) <= tolerance:
-            groups[-1].append(value)
-        else:
-            groups.append([value])
-    return groups
-
-
 def infer_rib_width(
     forms: Sequence[FormRect],
     options: WaffleOptions | None = None,
@@ -501,6 +494,8 @@ def extract_rib_axes(
     )
     if end_gap_tol < 0:
         raise ValueError("end_gap_tolerance must not be negative.")
+    if opts.bar_join_tolerance <= 0 or opts.bar_join_gap < 0:
+        raise ValueError("bar_join_tolerance must be positive and bar_join_gap non-negative.")
 
     edges = _form_edges(form_list)
     families = direction_families(
@@ -509,7 +504,7 @@ def extract_rib_axes(
     )
 
     axes: list[Segment] = []
-    bars: list[Segment] = []
+    pieces: list[Segment] = []
     for theta, indices in families:
         e, n = _frame(theta)
         candidates = _axis_candidates(edges, indices, theta, rib_width)
@@ -554,15 +549,16 @@ def extract_rib_axes(
             )
             cut = [(s0, s1) for s0, s1 in cut if s1 - s0 > opts.min_segment_length]
 
-            # stage 4: join pieces that continue across a beam
-            joined = _join_across_beams(cut, beam_intervals, end_gap_tol, opts)
-            for s0, s1 in joined:
-                bars.append(_world_segment(e, n, c_line, s0, s1))
+            for s0, s1 in cut:
+                pieces.append(_world_segment(e, n, c_line, s0, s1))
 
+    # stage 4: join bar pieces that continue each other (same direction, lateral
+    # offset within the tolerance, longitudinal gap within the limit)
+    joined_bars = join_aligned_segments(pieces, opts)
     return WaffleRebarLayout(
         rib_width=rib_width,
         axes=axes,
-        bars=bars,
+        bars=joined_bars,
         direction_families_deg=[theta for theta, _ in families],
     )
 
@@ -620,45 +616,75 @@ def _beam_band_interval(
     return lo, hi
 
 
-def _gap_bridged_by_beam(
-    gap_start: float,
-    gap_end: float,
-    beam_intervals: Sequence[tuple[float, float, Beam]],
-    options: WaffleOptions,
-) -> bool:
-    """True when the gap lies across a beam band with both ends near its faces."""
-    for u, v, beam in beam_intervals:
-        tolerance = (
-            float(options.beam_gap_tolerance)
-            if options.beam_gap_tolerance is not None
-            else beam.width
-        )
-        if gap_end < u - _EPS or gap_start > v + _EPS:
-            continue  # the gap does not overlap the beam band
-        if gap_start >= u - tolerance and gap_end <= v + tolerance:
-            return True
-    return False
+def join_aligned_segments(
+    segments: Sequence[Segment],
+    options: WaffleOptions | None = None,
+) -> list[Segment]:
+    """Join bar pieces that continue each other into continuous bars.
 
-
-def _join_across_beams(
-    intervals: Sequence[tuple[float, float]],
-    beam_intervals: Sequence[tuple[float, float, Beam]],
-    end_gap_tolerance: float,
-    options: WaffleOptions,
-) -> list[tuple[float, float]]:
-    """Merge sorted intervals when the gap is touched off by beams on both sides."""
-    if not intervals:
+    Two pieces belong to the same bar when their directions agree, the
+    lateral distance between their lines is at most ``bar_join_tolerance``
+    and the longitudinal gap between their ends is at most ``bar_join_gap``
+    (negative = overlap).  The pieces are processed from one end to the other
+    and each one is attached to the nearest open bar end that qualifies, so a
+    beam band in between or a slightly shifted panel does not break the bar.
+    Gaps are not filled across openings: a stair or lift shaft larger than the
+    gap limit leaves the pieces separate.
+    """
+    opts = options or WaffleOptions()
+    if not segments:
         return []
-    ordered = sorted(intervals)
-    joined: list[list[float]] = [[ordered[0][0], ordered[0][1]]]
-    for s0, s1 in ordered[1:]:
-        current = joined[-1]
-        gap = s0 - current[1]
-        if gap <= end_gap_tolerance:
-            current[1] = max(current[1], s1)
-            continue
-        if _gap_bridged_by_beam(current[1], s0, beam_intervals, options):
-            current[1] = max(current[1], s1)
-            continue
-        joined.append([s0, s1])
-    return [(a, b) for a, b in joined]
+    tol = opts.bar_join_tolerance
+    max_gap = opts.bar_join_gap
+
+    result: list[Segment] = []
+    families = direction_families(
+        [(seg.angle_deg, seg.length) for seg in segments],
+        opts.angle_tolerance_deg,
+    )
+    for theta, indices in families:
+        e, n = _frame(theta)
+        items: list[tuple[float, float, float]] = []
+        for i in indices:
+            seg = segments[i]
+            sa, sb = _dot(seg.p0, e), _dot(seg.p1, e)
+            ca, cb = _dot(seg.p0, n), _dot(seg.p1, n)
+            c = 0.5 * (ca + cb)
+            if sa <= sb:
+                items.append((sa, sb, c))
+            else:
+                items.append((sb, sa, c))
+        items.sort(key=lambda item: item[0])
+
+        # bars of this family: [start_s, end_s, lateral_c, weighted_c_sum, weight_sum]
+        bars: list[list[float]] = []
+        for s0, s1, c in items:
+            best: int | None = None
+            best_gap = math.inf
+            for idx, (b0, b1, bc, _, _) in enumerate(bars):
+                if abs(c - bc) > tol:
+                    continue
+                gap = s0 - b1
+                if gap > max_gap or s1 < b0:
+                    continue
+                # attach to the nearest qualifying bar end
+                nearest = min(abs(gap), abs(s0 - b0))
+                if nearest < best_gap:
+                    best_gap = nearest
+                    best = idx
+            if best is None:
+                weight = max(s1 - s0, 0.0)
+                bars.append([s0, s1, c, c * weight, weight])
+                continue
+            bar = bars[best]
+            weight = max(s1 - s0, 0.0)
+            bar[3] += c * weight
+            bar[4] += weight
+            if bar[4] > 0:
+                bar[2] = bar[3] / bar[4]
+            bar[0] = min(bar[0], s0)
+            bar[1] = max(bar[1], s1)
+
+        for s0, s1, c, _, _ in bars:
+            result.append(_world_segment(e, n, c, s0, s1))
+    return result

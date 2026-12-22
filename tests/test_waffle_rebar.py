@@ -217,18 +217,64 @@ def test_ribs_shifting_across_a_beam_are_not_joined():
     assert len(_horizontal(layout.bars)) == 6
 
 
-def test_beam_gap_tolerance_controls_joining_across_a_beam():
+def test_bar_join_tolerance_controls_joining_across_a_beam():
     bottom, top, beam = _two_panel_geometry()
-    # the bar ends are 60 mm away from each beam face, so a 10 mm tolerance
-    # must refuse the join
+    # the top panel is shifted 25 mm sideways: more than the 20 mm line
+    # tolerance (so the rib lattice keeps two lines) but within the 30 mm
+    # bar-join tolerance
     layout = extract_rib_axes(
-        bottom + top,
+        _panel(0.0, 0.0, cols=3, rows=2) + _panel(25.0, 1920.0, cols=3, rows=2),
         [beam],
-        options=WaffleOptions(beam_gap_tolerance=10.0),
+        options=WaffleOptions(bar_join_tolerance=30.0),
+    )
+    assert len(_vertical(layout.bars)) == 4
+    assert all(s.length == pytest.approx(3120.0) for s in _vertical(layout.bars))
+
+    # with a 10 mm tolerance the 25 mm shift must refuse the join
+    layout = extract_rib_axes(
+        _panel(0.0, 0.0, cols=3, rows=2) + _panel(25.0, 1920.0, cols=3, rows=2),
+        [beam],
+        options=WaffleOptions(bar_join_tolerance=10.0),
     )
     vertical = _vertical(layout.bars)
     assert len(vertical) == 8
     assert all(segment.length == pytest.approx(1200.0) for segment in vertical)
+
+
+def test_aligned_bars_join_across_a_short_gap_without_any_beam():
+    # Two panels leaving a 420 mm gap between them: no beam at all, but the
+    # bar ends are aligned and within the 1 m gap limit -> one bar
+    forms = _panel(0.0, 0.0, cols=2, rows=2) + _panel(0.0, 1620.0, cols=2, rows=2)
+    layout = extract_rib_axes(forms)
+    vertical = _vertical(layout.bars)
+    assert len(vertical) == 3
+    for segment in vertical:
+        assert segment.length == pytest.approx(2820.0)
+    assert len(_horizontal(layout.bars)) == 6
+
+
+def test_bars_do_not_join_across_an_opening_larger_than_the_gap_limit():
+    # Two panels 1800 mm apart: an opening wider than the 1 m gap limit keeps
+    # the aligned bars separate
+    forms = _panel(0.0, 0.0, cols=2, rows=2) + _panel(0.0, 3000.0, cols=2, rows=2)
+    layout = extract_rib_axes(forms)
+    vertical = _vertical(layout.bars)
+    assert len(vertical) == 6
+    assert all(segment.length == pytest.approx(1200.0) for segment in vertical)
+
+    # raising the gap limit joins them
+    layout = extract_rib_axes(forms, options=WaffleOptions(bar_join_gap=2000.0))
+    vertical = _vertical(layout.bars)
+    assert len(vertical) == 3
+    assert all(segment.length == pytest.approx(4200.0) for segment in vertical)
+
+
+def test_bars_off_set_more_than_the_lateral_tolerance_stay_separate():
+    # 300 mm sideways step between the two panels -> not the same bar line
+    forms = _panel(0.0, 0.0, cols=2, rows=2) + _panel(300.0, 1920.0, cols=2, rows=2)
+    layout = extract_rib_axes(forms)
+    assert len(_vertical(layout.bars)) == 6
+    assert all(segment.length == pytest.approx(1200.0) for segment in _vertical(layout.bars))
 
 
 def test_rib_lying_inside_a_beam_band_is_removed():
@@ -290,6 +336,10 @@ def test_empty_input_and_bad_tolerances_raise():
         extract_rib_axes(_panel(), options=WaffleOptions(line_tolerance=-1.0))
     with pytest.raises(ValueError, match="negative"):
         extract_rib_axes(_panel(), options=WaffleOptions(end_gap_tolerance=-1.0))
+    with pytest.raises(ValueError, match="bar_join"):
+        extract_rib_axes(_panel(), options=WaffleOptions(bar_join_tolerance=0.0))
+    with pytest.raises(ValueError, match="bar_join"):
+        extract_rib_axes(_panel(), options=WaffleOptions(bar_join_gap=-1.0))
     with pytest.raises(ValueError, match="width"):
         Beam((0.0, 0.0), (100.0, 0.0), width=0.0)
     with pytest.raises(ValueError, match="four"):

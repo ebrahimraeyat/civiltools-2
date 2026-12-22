@@ -9,8 +9,9 @@ What it does:
 
 * reads the waffle forms (array blocks ``*U...``, MINSERT, direct polylines)
   and the beam faces from the DXF using the selectors you pass;
-* builds the rib centre-line grid, cuts it at the beam bands and joins the
-  aligned ribs across each beam (:mod:`civiltools.core.waffle_rebar`);
+* builds the rib centre-line grid, cuts it at the beam bands
+  (:mod:`civiltools.core.waffle_rebar`) and joins the aligned bar pieces
+  into continuous bars (lateral tolerance 30 mm, gap limit 1 m);
 * prints a summary (forms, beams, rib width, axes, bars, length histogram);
 * writes ``<plan>_waffle_rebar.dxf`` next to the input, with the bars drawn as
   yellow lines on layer ``WAFFLE_BARS`` over the original plan (open it in
@@ -172,9 +173,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--angle-tolerance", type=float, default=1.0, help="Degrees")
     parser.add_argument("--line-tolerance", type=float, default=20.0, help="mm")
     parser.add_argument(
-        "--beam-gap-tolerance",
+        "--bar-join-tolerance",
         type=float,
-        help="Max bar-end to beam-face distance in mm (default: the beam width)",
+        default=30.0,
+        help="Lateral tolerance in mm for two bar ends to count as the same bar line",
+    )
+    parser.add_argument(
+        "--bar-join-gap",
+        type=float,
+        default=1000.0,
+        help="Longest end-to-end gap in mm bridged between two aligned bar ends",
     )
     parser.add_argument("--out", help="Output DXF (default: <plan>_waffle_rebar.dxf)")
     parser.add_argument("--show-axes", action="store_true", help="Also draw rib axes")
@@ -203,7 +211,8 @@ def main(argv: list[str] | None = None) -> int:
         rib_width=args.rib_width,
         angle_tolerance_deg=args.angle_tolerance,
         line_tolerance=args.line_tolerance,
-        beam_gap_tolerance=args.beam_gap_tolerance,
+        bar_join_tolerance=args.bar_join_tolerance,
+        bar_join_gap=args.bar_join_gap,
     )
     source = Path(args.dxf)
     out_path: Path | None = None
