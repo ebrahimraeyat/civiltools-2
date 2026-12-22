@@ -19,6 +19,7 @@ from civiltools.core.waffle_rebar import (
     extract_between_rib_bars,
     extract_rib_axes,
     infer_rib_width,
+    link_centres,
     split_bar_with_laps,
 )
 
@@ -880,3 +881,39 @@ def test_lap_settings_validation():
             AnchorageSettings(),
             LapSettings(stock_length=500.0),
         )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 7: rib links (سنجاقی)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_link_centres_are_evenly_spaced_half_a_spacing_from_each_end():
+    centres = link_centres([Segment((0.0, 0.0), (1800.0, 0.0))], spacing=150.0)
+    assert len(centres) == 12  # floor(1800 / 150)
+    xs = [c[0] for c in centres]
+    assert xs == pytest.approx([75.0 + 150.0 * k for k in range(12)])
+    assert all(c[1] == pytest.approx(0.0) for c in centres)
+    gaps = [b - a for a, b in zip(xs, xs[1:])]
+    assert gaps == pytest.approx([150.0] * 11)
+
+
+def test_link_centres_follow_every_rib_piece_and_skip_short_ones():
+    pieces = [
+        Segment((0.0, 0.0), (0.0, 600.0)),
+        Segment((100.0, 0.0), (180.0, 0.0)),  # shorter than the spacing
+        Segment((0.0, 0.0), (300.0, 400.0)),  # 500 mm long, along the 3-4-5 direction
+    ]
+    centres = link_centres(pieces, spacing=150.0)
+    assert len(centres) == 4 + 0 + 3
+    assert [c[1] for c in centres[:4]] == pytest.approx([75.0, 225.0, 375.0, 525.0])
+    # the diagonal piece has unit direction (0.6, 0.8)
+    for (x, y), s in zip(centres[4:], (75.0, 225.0, 375.0)):
+        assert (x, y) == pytest.approx((0.6 * s, 0.8 * s))
+
+
+def test_link_centres_validation():
+    with pytest.raises(ValueError, match="spacing"):
+        link_centres([Segment((0.0, 0.0), (1000.0, 0.0))], spacing=0.0)
+    assert link_centres([], spacing=150.0) == []
+    assert link_centres([Segment((0.0, 0.0), (100.0, 0.0))], spacing=150.0) == []

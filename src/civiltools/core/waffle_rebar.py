@@ -36,6 +36,9 @@ go through the same stages 3 and 4 (and then 5 and 6 with their own diameter):
 one line per strip through the form centres by default, ``count`` lines at
 equal spacing between the two ribs.
 
+Stage 7 (``link_centres``) places the rib links (سنجاقی) along every rib piece
+at a regular spacing; they are drawn as small circles in a separate plan.
+
 Everything is in millimetres; angles are in degrees (0 = +X, CCW).
 No DXF/COM/Qt imports: ``civiltools.dxf.waffle_reader`` feeds this module.
 """
@@ -1336,3 +1339,39 @@ def cut_bars_with_laps(
         split_bar_with_laps(bar, pieces, anchorage, laps, manual_centres=manual.get(index))
         for index, (bar, pieces) in enumerate(zip(bars, bar_pieces))
     ]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 7: rib links (سنجاقی)
+# ═══════════════════════════════════════════════════════════════════════════
+
+def link_centres(
+    rib_pieces: Sequence[Segment],
+    spacing: float = 150.0,
+) -> list[Point]:
+    """Centres of the rib links (سنجاقی) along every rib piece.
+
+    Each rib piece (a rib between two beams — the pre-merge pieces of
+    :attr:`WaffleRebarLayout.bar_pieces`) gets links every *spacing* along
+    it: the first link is half a spacing from the piece start and the last
+    one half a spacing from its end, so ``floor(length / spacing)`` links fit
+    and they are symmetric about the piece centre.  A piece shorter than
+    *spacing* gets none.  In plan each link is drawn as a small circle at
+    its centre point.
+    """
+    if spacing <= 0:
+        raise ValueError("spacing must be positive.")
+    centres: list[Point] = []
+    for piece in rib_pieces:
+        length = piece.length
+        if length <= _EPS:
+            continue
+        count = int(math.floor(length / spacing + 1e-9))
+        if count <= 0:
+            continue
+        ux = (piece.p1[0] - piece.p0[0]) / length
+        uy = (piece.p1[1] - piece.p0[1]) / length
+        for k in range(count):
+            s = (k + 0.5) * spacing
+            centres.append((piece.p0[0] + ux * s, piece.p0[1] + uy * s))
+    return centres

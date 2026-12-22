@@ -444,6 +444,22 @@ def test_try_script_writes_bars_onto_the_plan(tmp_path, capsys):
     assert "  bars 7" in output
     assert "ld=362 mm, ldh=150 mm, tail=96 mm | ends: straight 14, hook 0" in output
 
+    # separate links plan: small circles along every rib piece every 150 mm
+    # (4 vertical rib bars x 2 pieces of 1200 mm -> 8 links each, 6 horizontal
+    # rib bars of 1800 mm -> 12 links each)
+    links_doc = ezdxf.readfile(tmp_path / "plan_waffle_links.dxf")
+    circles = list(links_doc.modelspace().query("CIRCLE[layer=='WAFFLE_LINKS']"))
+    assert len(circles) == 4 * 2 * 8 + 6 * 12
+    assert {round(c.dxf.radius, 6) for c in circles} == {0.025}  # 50 mm circle
+    assert "Links (d12 @ 150 mm, circle d=50 mm): 136 links" in output
+    on_vertical_rib = sorted(
+        c.dxf.center.y for c in circles if abs(c.dxf.center.x - (-0.06)) < 1e-6
+    )
+    expected_y = [
+        (y + (k + 0.5) * 150.0) / 1000.0 for y in (-60.0, 1860.0) for k in range(8)
+    ]
+    assert on_vertical_rib == pytest.approx(expected_y, abs=1e-4)
+
     # two d10 bars per strip: 6 vertical + 8 horizontal lines, no drawing
     rc = waffle_rebar_try.main(
         [

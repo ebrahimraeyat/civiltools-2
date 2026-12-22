@@ -1,4 +1,4 @@
-"""Try the waffle-slab rebar skeleton (stages 1-6) on a DXF plan.
+"""Try the waffle-slab rebar skeleton (stages 1-7) on a DXF plan.
 
 Usage, from the repository root::
 
@@ -23,14 +23,17 @@ What it does:
   lap splices, again per layer: top bars lap at midspan, bottom bars at the
   third points of the span; over a lap the second bar is drawn parallel beside
   the first and jogs back to the rib line after the overlap;
+* places the rib links (سنجاقی) every ``--link-spacing`` mm along every rib
+  piece (default 150 mm, bar d12) and draws them as small circles in a
+  separate plan, ``<plan>_waffle_links.dxf``, on layer ``WAFFLE_LINKS``;
 * prints a summary (forms, beams, rib width, axes, bars, length histogram,
-  anchorage lengths and end counts, lap lengths and counts);
+  anchorage lengths and end counts, lap lengths and counts, link count);
 * writes ``<plan>_waffle_rebar.dxf`` next to the input, with the bottom bars
   as yellow lines on layer ``WAFFLE_BARS_BOT``, the top bars as magenta lines
   on ``WAFFLE_BARS_TOP`` and the between-rib top bars as cyan lines on
   ``WAFFLE_BARS_TOP_EXTRA`` over the original plan (open it in AutoCAD to
-  check the result).  Pass ``--out`` to choose another file or ``--no-draw``
-  to skip the output drawing.
+  check the result).  Pass ``--out`` to choose another file, ``--links-out``
+  for the links plan, or ``--no-draw`` to skip the output drawings.
 
 Not sure which layer / colour to pass?  Run ``--inspect`` first: it lists the
 model-space layers with their entity counts and the blocks that contain closed
@@ -63,6 +66,7 @@ from civiltools.core.waffle_rebar import (  # noqa: E402
     cut_bars_with_laps,
     extract_between_rib_bars,
     extract_rib_axes,
+    link_centres,
 )
 from civiltools.dxf.waffle_reader import (  # noqa: E402
     WaffleReadOptions,
@@ -72,6 +76,7 @@ from civiltools.dxf.waffle_reader import (  # noqa: E402
 BOTTOM_LAYER = "WAFFLE_BARS_BOT"
 TOP_LAYER = "WAFFLE_BARS_TOP"
 TOP_EXTRA_LAYER = "WAFFLE_BARS_TOP_EXTRA"
+LINK_LAYER = "WAFFLE_LINKS"
 AXIS_LAYER = "WAFFLE_AXES"
 
 
@@ -143,6 +148,28 @@ def _write_output(
     doc.saveas(str(out_path))
 
 
+def _write_links_output(
+    source_path: str | Path,
+    out_path: str | Path,
+    centres: list[tuple[float, float]],
+    circle_diameter: float,
+    unit_scale: float,
+) -> None:
+    """Write the separate links (سنجاقی) plan: one small circle per link."""
+    doc = ezdxf.readfile(str(source_path))
+    if not doc.layers.has_entry(LINK_LAYER):
+        doc.layers.add(LINK_LAYER, color=5)
+    radius = 0.5 * circle_diameter / unit_scale
+    msp = doc.modelspace()
+    for centre in centres:
+        msp.add_circle(
+            (centre[0] / unit_scale, centre[1] / unit_scale),
+            radius,
+            dxfattribs={"layer": LINK_LAYER},
+        )
+    doc.saveas(str(out_path))
+
+
 def _end_summary(settings: AnchorageSettings, bars: list[AnchoredBar]) -> str:
     counts = Counter(end.kind for bar in bars for end in bar.ends)
     return (
@@ -179,6 +206,10 @@ def run(
     laps: LapSettings | None = None,
     extra_count: int = 1,
     extra_diameter: float = 8.0,
+    link_spacing: float = 150.0,
+    link_diameter: float = 12.0,
+    link_circle_diameter: float = 50.0,
+    links_out_path: str | Path | None = None,
 ) -> dict:
     """Read the plan, build the bars, print the summary and optionally draw them."""
     geometry = read_waffle_geometry(source_path, read_options)
@@ -253,12 +284,28 @@ def run(
     print(f"  {_end_summary(extra_settings, anchored_extra)}")
     print(f"  {_lap_summary(extra_settings, lap_settings, lapped_extra)}")
 
+    if link_diameter <= 0:
+        raise ValueError("link_diameter must be positive.")
+    if link_circle_diameter <= 0:
+        raise ValueError("link_circle_diameter must be positive.")
+    rib_pieces = [piece for member_pieces in layout.bar_pieces for piece in member_pieces]
+    centres = link_centres(rib_pieces, link_spacing)
+    print(
+        f"Links (d{link_diameter:g} @ {link_spacing:g} mm, "
+        f"circle d={link_circle_diameter:g} mm): {len(centres)} links"
+    )
+
     if out_path is not None:
         _write_output(source_path, out_path, layout, layers, geometry.unit_scale, show_axes)
         print(
             f"Output drawing: {out_path}  "
             f"(bars on layers {BOTTOM_LAYER}, {TOP_LAYER}, {TOP_EXTRA_LAYER})"
         )
+    if out_path is not None and links_out_path is not None:
+        _write_links_output(
+            source_path, links_out_path, centres, link_circle_diameter, geometry.unit_scale
+        )
+        print(f"Output links drawing: {links_out_path}  (links on layer {LINK_LAYER})")
     return {
         "forms": len(geometry.forms),
         "beams": len(geometry.beams),
@@ -272,12 +319,15 @@ def run(
         "top_extra_bars": anchored_extra,
         "top_extra_lines": extra_bars,
         "top_extra_laps": lapped_extra,
+        "link_centres": centres,
+        "link_spacing": link_spacing,
+        "link_diameter": link_diameter,
     }
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Build waffle-slab rebar lines (stages 1-6) from a DXF plan."
+        description="Build waffle-slab rebar lines (stages 1-7) from a DXF plan."
     )
     parser.add_argument("dxf", help="Path to the DXF plan")
     parser.add_argument(
@@ -349,6 +399,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Diameter of the between-rib top bars, mm (default 8)",
     )
     parser.add_argument(
+        "--link-spacing",
+        type=float,
+        default=150.0,
+        help="Spacing of the rib links (سنجاقی) along the ribs, mm (default 150)",
+    )
+    parser.add_argument(
+        "--link-diameter",
+        type=float,
+        default=12.0,
+        help="Bar diameter of the rib links, mm (default 12)",
+    )
+    parser.add_argument(
+        "--link-circle-diameter",
+        type=float,
+        default=50.0,
+        help="Diameter of the circle drawn for a link in the links plan, mm (default 50)",
+    )
+    parser.add_argument(
         "--stock-length", type=float, default=12000.0, help="Stock bar length, mm"
     )
     parser.add_argument(
@@ -372,8 +440,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Perpendicular offset (mm) at which the lapped bar is drawn over a lap",
     )
     parser.add_argument("--out", help="Output DXF (default: <plan>_waffle_rebar.dxf)")
+    parser.add_argument(
+        "--links-out", help="Links plan DXF (default: <plan>_waffle_links.dxf)"
+    )
     parser.add_argument("--show-axes", action="store_true", help="Also draw rib axes")
-    parser.add_argument("--no-draw", action="store_true", help="Do not write an output DXF")
+    parser.add_argument(
+        "--no-draw", action="store_true", help="Do not write the output drawings"
+    )
     return parser
 
 
@@ -403,11 +476,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     source = Path(args.dxf)
     out_path: Path | None = None
+    links_out_path: Path | None = None
     if not args.no_draw:
         out_path = (
             Path(args.out)
             if args.out
             else source.with_name(source.stem + "_waffle_rebar.dxf")
+        )
+        links_out_path = (
+            Path(args.links_out)
+            if args.links_out
+            else source.with_name(source.stem + "_waffle_links.dxf")
         )
     anchorage = AnchorageSettings(
         fy=args.fy,
@@ -434,6 +513,10 @@ def main(argv: list[str] | None = None) -> int:
             laps=laps,
             extra_count=args.top_extra_count,
             extra_diameter=args.top_extra_diameter,
+            link_spacing=args.link_spacing,
+            link_diameter=args.link_diameter,
+            link_circle_diameter=args.link_circle_diameter,
+            links_out_path=links_out_path,
         )
     except Exception as exc:
         print(f"error: {exc}")
