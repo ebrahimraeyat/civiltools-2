@@ -1,4 +1,4 @@
-"""Try the waffle-slab rebar skeleton (stages 1-5) on a DXF plan.
+"""Try the waffle-slab rebar skeleton (stages 1-6) on a DXF plan.
 
 Usage, from the repository root::
 
@@ -15,8 +15,12 @@ What it does:
 * anchors the free ends of each bar in the beam it runs into, for the bottom
   and the top layer separately (ACI 318-19: straight ``ld`` or a 90-degree
   hook bent along the beam, ``12 db`` tail);
+* cuts bars longer than the stock length (12 m) into stock bars with tension
+  lap splices, again per layer: top bars lap at midspan, bottom bars at the
+  third points of the span; over a lap the second bar is drawn parallel beside
+  the first and jogs back to the rib line after the overlap;
 * prints a summary (forms, beams, rib width, axes, bars, length histogram,
-  anchorage lengths and end counts);
+  anchorage lengths and end counts, lap lengths and counts);
 * writes ``<plan>_waffle_rebar.dxf`` next to the input, with the bottom bars
   as yellow lines on layer ``WAFFLE_BARS_BOT`` and the top bars as magenta
   lines on ``WAFFLE_BARS_TOP`` over the original plan (open it in AutoCAD to
@@ -46,9 +50,12 @@ import ezdxf  # noqa: E402
 from civiltools.core.waffle_rebar import (  # noqa: E402
     AnchorageSettings,
     AnchoredBar,
+    LappedBar,
+    LapSettings,
     WaffleOptions,
     WaffleRebarLayout,
     anchor_bar_ends,
+    cut_bars_with_laps,
     extract_rib_axes,
 )
 from civiltools.dxf.waffle_reader import (  # noqa: E402
@@ -89,7 +96,7 @@ def _write_output(
     source_path: str | Path,
     out_path: str | Path,
     layout: WaffleRebarLayout,
-    layers: dict[str, list[AnchoredBar]],
+    layers: dict[str, list[tuple[AnchoredBar, LappedBar]]],
     unit_scale: float,
     show_axes: bool,
 ) -> None:
@@ -98,12 +105,20 @@ def _write_output(
     for name, color in ((BOTTOM_LAYER, 2), (TOP_LAYER, 6), (AXIS_LAYER, 8)):
         if not doc.layers.has_entry(name):
             doc.layers.add(name, color=color)
-    for layer, anchored_bars in layers.items():
-        for bar in anchored_bars:
-            for line in bar.lines:
+    for layer, pairs in layers.items():
+        for anchored, lapped in pairs:
+            for bar in lapped.stock_bars:
+                points = [
+                    (p[0] / unit_scale, p[1] / unit_scale) for p in bar.polyline
+                ]
+                if len(points) == 2:
+                    msp.add_line(points[0], points[1], dxfattribs={"layer": layer})
+                else:
+                    msp.add_lwpolyline(points, dxfattribs={"layer": layer})
+            for hook in anchored.hooks:
                 msp.add_line(
-                    (line.p0[0] / unit_scale, line.p0[1] / unit_scale),
-                    (line.p1[0] / unit_scale, line.p1[1] / unit_scale),
+                    (hook.p0[0] / unit_scale, hook.p0[1] / unit_scale),
+                    (hook.p1[0] / unit_scale, hook.p1[1] / unit_scale),
                     dxfattribs={"layer": layer},
                 )
     if show_axes:
@@ -128,6 +143,21 @@ def _end_summary(settings: AnchorageSettings, bars: list[AnchoredBar]) -> str:
     )
 
 
+def _lap_summary(
+    settings: AnchorageSettings, laps: LapSettings, lapped: list[LappedBar]
+) -> str:
+    lap = laps.resolved_lap_length(settings)
+    spliced = sum(1 for item in lapped if item.splices)
+    stock_bars = [bar for item in lapped for bar in item.stock_bars]
+    splice_count = sum(len(item.splices) for item in lapped)
+    longest = max((bar.length for bar in stock_bars), default=0.0)
+    return (
+        f"lap={lap:.0f} mm (class {laps.splice_class}) | spliced bars {spliced}"
+        f"/{len(lapped)}, stock bars {len(stock_bars)}, laps {splice_count}, "
+        f"longest stock bar {longest:.0f} mm"
+    )
+
+
 def run(
     source_path: str | Path,
     read_options: WaffleReadOptions,
@@ -136,18 +166,27 @@ def run(
     *,
     show_axes: bool = False,
     anchorage: AnchorageSettings | None = None,
+    laps: LapSettings | None = None,
 ) -> dict:
     """Read the plan, build the bars, print the summary and optionally draw them."""
     geometry = read_waffle_geometry(source_path, read_options)
     layout = extract_rib_axes(geometry.forms, geometry.beams, waffle_options)
 
     base = anchorage or AnchorageSettings()
+    lap_settings = laps or LapSettings()
     bottom_settings = replace(base, top_bars=False)
     top_settings = replace(base, top_bars=True)
-    layers = {
+    anchored = {
         BOTTOM_LAYER: anchor_bar_ends(layout.bars, geometry.beams, bottom_settings),
         TOP_LAYER: anchor_bar_ends(layout.bars, geometry.beams, top_settings),
     }
+    layer_settings = {BOTTOM_LAYER: bottom_settings, TOP_LAYER: top_settings}
+    layers: dict[str, list[tuple[AnchoredBar, LappedBar]]] = {}
+    for layer, bars in anchored.items():
+        lapped = cut_bars_with_laps(
+            [bar.segment for bar in bars], layout.bar_pieces, layer_settings[layer], lap_settings
+        )
+        layers[layer] = list(zip(bars, lapped))
 
     print(f"Forms: {len(geometry.forms)}")
     print(f"Beams: {len(geometry.beams)}")
@@ -167,8 +206,16 @@ def run(
         f"Anchorage (ACI 318-19, fy={base.fy:g} MPa, fc={base.fc:g} MPa, "
         f"db={base.bar_diameter:g} mm, cover={base.cover:g} mm):"
     )
-    print(f"  bottom: {_end_summary(bottom_settings, layers[BOTTOM_LAYER])}")
-    print(f"  top:    {_end_summary(top_settings, layers[TOP_LAYER])}")
+    print(f"  bottom: {_end_summary(bottom_settings, anchored[BOTTOM_LAYER])}")
+    print(f"  top:    {_end_summary(top_settings, anchored[TOP_LAYER])}")
+    print(
+        f"Laps (stock {lap_settings.stock_length:g} mm, class {lap_settings.splice_class}, "
+        f"draw offset {lap_settings.draw_offset:g} mm):"
+    )
+    for layer in (BOTTOM_LAYER, TOP_LAYER):
+        lapped = [item[1] for item in layers[layer]]
+        name = "bottom" if layer == BOTTOM_LAYER else "top"
+        print(f"  {name + ':':7s} {_lap_summary(layer_settings[layer], lap_settings, lapped)}")
 
     if out_path is not None:
         _write_output(source_path, out_path, layout, layers, geometry.unit_scale, show_axes)
@@ -182,14 +229,16 @@ def run(
         "rib_width": layout.rib_width,
         "axes": layout.axes,
         "bars": layout.bars,
-        "bottom_bars": layers[BOTTOM_LAYER],
-        "top_bars": layers[TOP_LAYER],
+        "bottom_bars": anchored[BOTTOM_LAYER],
+        "top_bars": anchored[TOP_LAYER],
+        "bottom_laps": [item[1] for item in layers[BOTTOM_LAYER]],
+        "top_laps": [item[1] for item in layers[TOP_LAYER]],
     }
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Build waffle-slab rebar lines (stages 1-5) from a DXF plan."
+        description="Build waffle-slab rebar lines (stages 1-6) from a DXF plan."
     )
     parser.add_argument("dxf", help="Path to the DXF plan")
     parser.add_argument(
@@ -244,6 +293,29 @@ def build_parser() -> argparse.ArgumentParser:
         default=1000.0,
         help="How far ahead of a free bar end to look for the beam it runs into, mm",
     )
+    parser.add_argument(
+        "--stock-length", type=float, default=12000.0, help="Stock bar length, mm"
+    )
+    parser.add_argument(
+        "--lap-class", choices=("A", "B"), default="B", help="ACI tension lap splice class"
+    )
+    parser.add_argument(
+        "--lap-length",
+        type=float,
+        help="Manual lap length in mm (default: the ACI 318-19 lap of each layer)",
+    )
+    parser.add_argument(
+        "--lap-position-offset",
+        type=float,
+        default=0.0,
+        help="Manual shift of every automatic splice centre along the bar, mm",
+    )
+    parser.add_argument(
+        "--lap-draw-offset",
+        type=float,
+        default=50.0,
+        help="Perpendicular offset (mm) at which the lapped bar is drawn over a lap",
+    )
     parser.add_argument("--out", help="Output DXF (default: <plan>_waffle_rebar.dxf)")
     parser.add_argument("--show-axes", action="store_true", help="Also draw rib axes")
     parser.add_argument("--no-draw", action="store_true", help="Do not write an output DXF")
@@ -289,6 +361,13 @@ def main(argv: list[str] | None = None) -> int:
         cover=args.cover,
         search_distance=args.anchor_search,
     )
+    laps = LapSettings(
+        stock_length=args.stock_length,
+        splice_class=args.lap_class,
+        lap_length=args.lap_length,
+        position_offset=args.lap_position_offset,
+        draw_offset=args.lap_draw_offset,
+    )
     try:
         run(
             source,
@@ -297,6 +376,7 @@ def main(argv: list[str] | None = None) -> int:
             out_path,
             show_axes=args.show_axes,
             anchorage=anchorage,
+            laps=laps,
         )
     except Exception as exc:
         print(f"error: {exc}")

@@ -1,5 +1,5 @@
 """
-Waffle-slab rebar skeleton — pure geometry (stages 1-5).
+Waffle-slab rebar skeleton — pure geometry (stages 1-6).
 
 A waffle (joist) floor is drawn as a field of form blocks (قالب‌ها); the ribs
 (تیرچه‌ها) are the strips between them and the rebar runs along the rib
@@ -19,7 +19,13 @@ straight bar lines:
 5. the free ends of each bar are anchored in the beam they run into
    (``anchor_bar_ends``): straight for ``ld`` when it fits, otherwise a
    90-degree hook bent along the beam; ``ld`` and ``ldh`` come from
-   :mod:`civiltools.core.aci_rebar` (ACI 318-19, tension bars).
+   :mod:`civiltools.core.aci_rebar` (ACI 318-19, tension bars);
+6. bars longer than the stock length are cut into stock bars that overlap by
+   the lap splice length (``cut_bars_with_laps``): the splices are placed at
+   the span middle for top bars and at one third of the span from the
+   supports for bottom bars, using the pre-merge rib pieces of each bar as
+   the span boundaries.  Over a lap the second bar is drawn parallel beside
+   the first and jogs back to the rib line after the overlap.
 
 Everything is in millimetres; angles are in degrees (0 = +X, CCW).
 No DXF/COM/Qt imports: ``civiltools.dxf.waffle_reader`` feeds this module.
@@ -29,12 +35,13 @@ from __future__ import annotations
 
 import math
 import statistics
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from civiltools.core.aci_rebar import (
     hook_tail_length,
     hooked_development_length,
+    lap_splice_length,
     tension_development_length,
 )
 
@@ -187,6 +194,9 @@ class WaffleRebarLayout:
     bars: list[Segment] = field(default_factory=list)
     """Continuous straight bars after cutting at beams and joining across them."""
 
+    bar_pieces: list[list[Segment]] = field(default_factory=list)
+    """The rib pieces each bar of :attr:`bars` was joined from, in order along the bar."""
+
     direction_families_deg: list[float] = field(default_factory=list)
 
 
@@ -270,6 +280,18 @@ class AnchorageSettings:
     def hook_tail(self) -> float:
         """Straight tail after the 90-degree bend: ``12 db`` (mm)."""
         return hook_tail_length(self.bar_diameter)
+
+    def lap_splice_length(self, splice_class: str = "B") -> float:
+        """Tension lap splice length of this bar (ACI 318-19 25.5.2.1), mm."""
+        return lap_splice_length(
+            self.fy,
+            self.fc,
+            self.bar_diameter,
+            splice_class=splice_class,
+            psi_t=self.psi_t,
+            psi_e=self.psi_e,
+            lam=self.lam,
+        )
 
 
 @dataclass(frozen=True)
@@ -685,11 +707,12 @@ def extract_rib_axes(
 
     # stage 4: join bar pieces that continue each other (same direction, lateral
     # offset within the tolerance, longitudinal gap within the limit)
-    joined_bars = join_aligned_segments(pieces, opts)
+    joined_bars = join_aligned_bars(pieces, opts)
     return WaffleRebarLayout(
         rib_width=rib_width,
         axes=axes,
-        bars=joined_bars,
+        bars=[segment for segment, _ in joined_bars],
+        bar_pieces=[member_pieces for _, member_pieces in joined_bars],
         direction_families_deg=[theta for theta, _ in families],
     )
 
@@ -762,34 +785,48 @@ def join_aligned_segments(
     Gaps are not filled across openings: a stair or lift shaft larger than the
     gap limit leaves the pieces separate.
     """
+    return [segment for segment, _ in join_aligned_bars(segments, options)]
+
+
+def join_aligned_bars(
+    segments: Sequence[Segment],
+    options: WaffleOptions | None = None,
+) -> list[tuple[Segment, list[Segment]]]:
+    """Like :func:`join_aligned_segments` but keeps the pieces of every bar.
+
+    Returns ``(bar, pieces)`` pairs; *pieces* are the input segments that were
+    joined into *bar*, in order along it.  Their ends are the beam faces of
+    each span, which the lap-splice stage uses to place the splices.
+    """
     opts = options or WaffleOptions()
     if not segments:
         return []
     tol = opts.bar_join_tolerance
     max_gap = opts.bar_join_gap
 
-    result: list[Segment] = []
+    result: list[tuple[Segment, list[Segment]]] = []
     families = direction_families(
         [(seg.angle_deg, seg.length) for seg in segments],
         opts.angle_tolerance_deg,
     )
     for theta, indices in families:
         e, n = _frame(theta)
-        items: list[tuple[float, float, float]] = []
+        items: list[tuple[float, float, float, Segment]] = []
         for i in indices:
             seg = segments[i]
             sa, sb = _dot(seg.p0, e), _dot(seg.p1, e)
             ca, cb = _dot(seg.p0, n), _dot(seg.p1, n)
             c = 0.5 * (ca + cb)
             if sa <= sb:
-                items.append((sa, sb, c))
+                items.append((sa, sb, c, seg))
             else:
-                items.append((sb, sa, c))
+                items.append((sb, sa, c, seg))
         items.sort(key=lambda item: item[0])
 
         # bars of this family: [start_s, end_s, lateral_c, weighted_c_sum, weight_sum]
         bars: list[list[float]] = []
-        for s0, s1, c in items:
+        members: list[list[Segment]] = []
+        for s0, s1, c, seg in items:
             best: int | None = None
             best_gap = math.inf
             for idx, (b0, b1, bc, _, _) in enumerate(bars):
@@ -806,6 +843,7 @@ def join_aligned_segments(
             if best is None:
                 weight = max(s1 - s0, 0.0)
                 bars.append([s0, s1, c, c * weight, weight])
+                members.append([seg])
                 continue
             bar = bars[best]
             weight = max(s1 - s0, 0.0)
@@ -815,9 +853,10 @@ def join_aligned_segments(
                 bar[2] = bar[3] / bar[4]
             bar[0] = min(bar[0], s0)
             bar[1] = max(bar[1], s1)
+            members[best].append(seg)
 
-        for s0, s1, c, _, _ in bars:
-            result.append(_world_segment(e, n, c, s0, s1))
+        for (s0, s1, c, _, _), pieces in zip(bars, members):
+            result.append((_world_segment(e, n, c, s0, s1), pieces))
     return result
 
 
@@ -965,3 +1004,235 @@ def anchor_bar_ends(
             )
         )
     return anchored
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 6: stock bars and lap splices
+# ═══════════════════════════════════════════════════════════════════════════
+
+@dataclass(frozen=True)
+class LapSettings:
+    """Stock-bar cut and tension lap-splice settings (stage 6).
+
+    Bars longer than ``stock_length`` are cut into stock bars that overlap by
+    the lap length at each splice.  A splice is put inside a span at the
+    preferred position: the span middle for top bars, one third from the
+    supports (1/3 and 2/3 of the span) for bottom bars.  ``position_offset``
+    shifts every automatic splice along the bar, ``lap_length`` overrides the
+    ACI 318-19 lap length, and explicit splice positions per bar can be
+    passed to :func:`cut_bars_with_laps` as ``manual_centres``.
+    """
+
+    stock_length: float = 12000.0
+    """Length of the stock bars, mm."""
+
+    splice_class: str = "B"
+    """ACI 318-19 tension lap splice class, ``"A"`` or ``"B"``."""
+
+    lap_length: float | None = None
+    """Manual lap length, mm; ``None`` = the ACI 318-19 lap of the layer."""
+
+    position_offset: float = 0.0
+    """Manual shift of every automatic splice centre along the bar, mm."""
+
+    draw_offset: float = 50.0
+    """Perpendicular offset (mm) at which the lapped bar is drawn over a lap."""
+
+    def __post_init__(self) -> None:
+        if self.stock_length <= 0:
+            raise ValueError("stock_length must be positive.")
+        if self.splice_class not in ("A", "B"):
+            raise ValueError("splice_class must be 'A' or 'B'.")
+        if self.lap_length is not None and self.lap_length <= 0:
+            raise ValueError("lap_length must be positive.")
+        if self.draw_offset < 0:
+            raise ValueError("draw_offset must not be negative.")
+
+    def resolved_lap_length(self, anchorage: AnchorageSettings) -> float:
+        """The lap length actually used: the manual override or the ACI value."""
+        if self.lap_length is not None:
+            return float(self.lap_length)
+        return anchorage.lap_splice_length(self.splice_class)
+
+
+@dataclass(frozen=True)
+class StockBar:
+    """One stock-length bar produced by cutting a continuous bar at the laps."""
+
+    segment: Segment
+    """The stock bar on the rib line, from the lap start to the lap end."""
+
+    polyline: tuple[Point, ...]
+    """Plan polyline to draw: beside the previous bar over the lap, a 45-degree
+    jog back, then on the rib line."""
+
+    @property
+    def length(self) -> float:
+        return self.segment.length
+
+
+@dataclass(frozen=True)
+class LappedBar:
+    """A continuous bar cut into stock bars with lap splices (stage 6)."""
+
+    bar: Segment
+    """The whole continuous (anchored) bar on the rib line."""
+
+    stock_bars: tuple[StockBar, ...]
+    splices: tuple[Segment, ...]
+    """The overlap zones on the rib line, in order along the bar."""
+
+
+def _stock_intervals(
+    total: float, centres: Sequence[float], lap: float
+) -> list[tuple[float, float]]:
+    """Stock-bar intervals ``(s_start, s_end)`` along a bar of length *total*."""
+    intervals: list[tuple[float, float]] = []
+    start = 0.0
+    for c in centres:
+        intervals.append((start, c + lap / 2.0))
+        start = c - lap / 2.0
+    intervals.append((start, total))
+    return intervals
+
+
+def _preferred_splice_centres(
+    bar: Segment,
+    pieces: Sequence[Segment],
+    top_bars: bool,
+    position_offset: float,
+) -> list[float]:
+    """Preferred splice centres along *bar* from its pre-merge pieces (spans)."""
+    total = bar.length
+    ux = (bar.p1[0] - bar.p0[0]) / total
+    uy = (bar.p1[1] - bar.p0[1]) / total
+    fractions = (0.5,) if top_bars else (1.0 / 3.0, 2.0 / 3.0)
+    centres: list[float] = []
+    for piece in pieces:
+        sa = (piece.p0[0] - bar.p0[0]) * ux + (piece.p0[1] - bar.p0[1]) * uy
+        sb = (piece.p1[0] - bar.p0[0]) * ux + (piece.p1[1] - bar.p0[1]) * uy
+        s0, s1 = (sa, sb) if sa <= sb else (sb, sa)
+        if s1 - s0 <= _EPS:
+            continue
+        for f in fractions:
+            centres.append(s0 + f * (s1 - s0) + position_offset)
+    return sorted(centres)
+
+
+def split_bar_with_laps(
+    bar: Segment,
+    pieces: Sequence[Segment],
+    anchorage: AnchorageSettings | None = None,
+    laps: LapSettings | None = None,
+    *,
+    manual_centres: Sequence[float] | None = None,
+) -> LappedBar:
+    """Cut one continuous (anchored) bar into stock bars with lap splices.
+
+    *pieces* are the rib pieces the bar was joined from
+    (:attr:`WaffleRebarLayout.bar_pieces`); their ends are the beam faces of
+    each span.  Splice centres are the span mid-points for top bars and the
+    1/3 and 2/3 points of the span for bottom bars, shifted by
+    ``laps.position_offset``.  A splice is placed only where the stock bar it
+    ends still fits ``laps.stock_length``; otherwise the bar is cut at the
+    stock length.  *manual_centres* (positions along the bar from its ``p0``)
+    replace the automatic placement for this bar.
+    """
+    cfg = anchorage or AnchorageSettings()
+    lap_cfg = laps or LapSettings()
+    lap = lap_cfg.resolved_lap_length(cfg)
+    stock = lap_cfg.stock_length
+    if stock <= lap:
+        raise ValueError("stock_length must be greater than the lap length.")
+    total = bar.length
+    if total <= _EPS:
+        raise ValueError("A zero-length bar has no laps to place.")
+    ux = (bar.p1[0] - bar.p0[0]) / total
+    uy = (bar.p1[1] - bar.p0[1]) / total
+    nx, ny = -uy, ux
+
+    def at(s: float, off: float = 0.0) -> Point:
+        return (bar.p0[0] + ux * s + nx * off, bar.p0[1] + uy * s + ny * off)
+
+    if manual_centres is None and total <= stock + _EPS:
+        segment = Segment(bar.p0, bar.p1)
+        polyline = (bar.p0, bar.p1)
+        return LappedBar(
+            bar=bar,
+            stock_bars=(StockBar(segment=segment, polyline=polyline),),
+            splices=(),
+        )
+
+    if manual_centres is not None:
+        centres = [float(c) for c in manual_centres]
+        for a, b in zip(centres, centres[1:]):
+            if b - a <= lap + _EPS:
+                raise ValueError("Manual splice centres must be more than a lap apart.")
+        if any(c < lap / 2.0 - _EPS or c > total - lap / 2.0 + _EPS for c in centres):
+            raise ValueError("Manual splice centre is outside the bar.")
+        intervals = _stock_intervals(total, centres, lap)
+        for a, b in intervals:
+            if b - a > stock + _EPS:
+                raise ValueError(
+                    f"Stock bar length {b - a:.0f} mm exceeds the stock length "
+                    f"{stock:.0f} mm; add or move a splice."
+                )
+    else:
+        candidates = _preferred_splice_centres(bar, pieces, cfg.top_bars, lap_cfg.position_offset)
+        centres = []
+        start = 0.0
+        while total - start > stock + _EPS:
+            limit = start + stock - lap / 2.0
+            feasible = [
+                c for c in candidates if start + lap / 2.0 + _EPS < c <= limit + _EPS
+            ]
+            c = max(feasible) if feasible else limit
+            centres.append(c)
+            start = c - lap / 2.0
+        intervals = _stock_intervals(total, centres, lap)
+
+    jog = lap_cfg.draw_offset
+    stock_bars: list[StockBar] = []
+    for index, (s0, s1) in enumerate(intervals):
+        segment = Segment(at(s0), at(s1))
+        if index == 0 or jog <= 0.0:
+            polyline: tuple[Point, ...] = (at(s0), at(s1))
+        else:
+            c = centres[index - 1]
+            lap_end = c + lap / 2.0
+            points: list[Point] = [at(c - lap / 2.0, jog), at(min(lap_end, s1), jog)]
+            if s1 > lap_end + _EPS:
+                if s1 > lap_end + jog + _EPS:
+                    points.append(at(lap_end + jog, 0.0))
+                    points.append(at(s1, 0.0))
+                else:
+                    points.append(at(s1, 0.0))
+            polyline = tuple(points)
+        stock_bars.append(StockBar(segment=segment, polyline=polyline))
+
+    splices = tuple(Segment(at(c - lap / 2.0), at(c + lap / 2.0)) for c in centres)
+    return LappedBar(bar=bar, stock_bars=tuple(stock_bars), splices=splices)
+
+
+def cut_bars_with_laps(
+    bars: Sequence[Segment],
+    bar_pieces: Sequence[Sequence[Segment]],
+    anchorage: AnchorageSettings | None = None,
+    laps: LapSettings | None = None,
+    *,
+    manual_centres: Mapping[int, Sequence[float]] | None = None,
+) -> list[LappedBar]:
+    """Stage 6: cut each continuous (anchored) bar into stock bars with laps.
+
+    *bar_pieces* is :attr:`WaffleRebarLayout.bar_pieces` (one list per bar, in
+    the same order as *bars*).  *manual_centres* maps the index of a bar to
+    explicit splice centres (mm from its ``p0``) for bars whose laps the user
+    places by hand.
+    """
+    if len(bars) != len(bar_pieces):
+        raise ValueError("bars and bar_pieces must have the same length.")
+    manual = manual_centres or {}
+    return [
+        split_bar_with_laps(bar, pieces, anchorage, laps, manual_centres=manual.get(index))
+        for index, (bar, pieces) in enumerate(zip(bars, bar_pieces))
+    ]

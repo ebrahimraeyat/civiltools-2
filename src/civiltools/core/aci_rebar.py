@@ -1,6 +1,6 @@
-"""ACI 318-19 tension development and standard hook lengths (SI units).
+"""ACI 318-19 tension development, standard hook and lap-splice lengths (SI units).
 
-Pure equations of ACI 318-19 Section 25.4, all lengths in
+Pure equations of ACI 318-19 Sections 25.4 and 25.5, all lengths in
 millimetres and stresses in megapascals:
 
 * straight deformed bar in tension, simplified Table 25.4.2.3::
@@ -18,6 +18,8 @@ millimetres and stresses in megapascals:
   with ``psi_c = fc / 105 + 0.6`` for ``fc < 40 MPa`` and 1.0 above;
   at least ``8 db`` and 150 mm.  The tail after the bend is ``12 db``
   (Table 25.3.1).
+* tension lap splice, 25.5.2.1: Class A = ``1.0 ld``, Class B = ``1.3 ld``,
+  at least 300 mm.
 
 ``sqrt(fc)`` is limited to 8.3 MPa (25.4.1.4) and the product
 ``psi_t * psi_e`` is limited to 1.7 (Table 25.4.2.5).
@@ -33,6 +35,7 @@ __all__ = [
     "grade_factor",
     "hook_tail_length",
     "hooked_development_length",
+    "lap_splice_length",
     "tension_development_length",
 ]
 
@@ -151,3 +154,38 @@ def hook_tail_length(db: float) -> float:
     if db <= 0:
         raise ValueError("Bar diameter db must be positive.")
     return _MIN_HOOK_TAIL_DB * db
+
+
+def lap_splice_length(
+    fy: float,
+    fc: float,
+    db: float,
+    *,
+    splice_class: str = "B",
+    psi_t: float = 1.0,
+    psi_e: float = 1.0,
+    psi_g: float | None = None,
+    lam: float = 1.0,
+    cover_spacing_ok: bool = True,
+) -> float:
+    """Tension lap splice length, ACI 318-19 25.5.2.1 (mm).
+
+    Class A is ``1.0 ld`` (at most half the bars spliced within the lap and
+    twice the required steel provided); Class B is ``1.3 ld`` in all other
+    cases.  Both are at least 300 mm.  ``ld`` is the tension development
+    length of Table 25.4.2.3 without the excess-reinforcement reduction.
+    """
+    if splice_class not in ("A", "B"):
+        raise ValueError("splice_class must be 'A' or 'B'.")
+    ld = tension_development_length(
+        fy,
+        fc,
+        db,
+        psi_t=psi_t,
+        psi_e=psi_e,
+        psi_g=psi_g,
+        lam=lam,
+        cover_spacing_ok=cover_spacing_ok,
+    )
+    factor = 1.0 if splice_class == "A" else 1.3
+    return max(factor * ld, _MIN_DEVELOPMENT_MM)

@@ -406,3 +406,9 @@ def test_try_script_writes_bars_onto_the_plan(tmp_path, capsys):
     assert "Anchorage" in output
     assert "bottom: ld=487 mm" in output
     assert "top:    ld=633 mm" in output
+    # the bars are shorter than 12 m, so no lap splice is placed
+    assert "Laps (stock 12000 mm" in output
+    assert "bottom: lap=633 mm" in output
+    assert "top:    lap=823 mm" in output
+    polyline_laps = list(doc.modelspace().query("LWPOLYLINE[layer=='WAFFLE_BARS_TOP']"))
+    assert polyline_laps == []

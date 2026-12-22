@@ -10,6 +10,7 @@ from civiltools.core.aci_rebar import (
     grade_factor,
     hook_tail_length,
     hooked_development_length,
+    lap_splice_length,
     tension_development_length,
 )
 
@@ -115,3 +116,24 @@ def test_invalid_inputs_raise():
         grade_factor(0.0)
     with pytest.raises(ValueError, match="db"):
         hook_tail_length(0.0)
+
+
+def test_lap_splice_class_b_is_1_3_ld_and_class_a_is_1_0_ld():
+    ld_bottom = tension_development_length(400.0, 30.0, 14.0)
+    ld_top = tension_development_length(400.0, 30.0, 14.0, psi_t=1.3)
+    assert lap_splice_length(400.0, 30.0, 14.0) == pytest.approx(1.3 * ld_bottom)
+    assert lap_splice_length(400.0, 30.0, 14.0, splice_class="B") == pytest.approx(632.9, abs=0.1)
+    assert lap_splice_length(400.0, 30.0, 14.0, splice_class="A") == pytest.approx(ld_bottom)
+    assert lap_splice_length(400.0, 30.0, 14.0, psi_t=1.3) == pytest.approx(1.3 * ld_top)
+    assert lap_splice_length(400.0, 30.0, 14.0, psi_t=1.3) == pytest.approx(822.8, abs=0.1)
+
+
+def test_lap_splice_minimum_is_300_mm():
+    # ld hits the 300 mm floor for Grade 280 d10 in fc 40
+    assert lap_splice_length(280.0, 40.0, 10.0, splice_class="A") == pytest.approx(300.0)
+    assert lap_splice_length(280.0, 40.0, 10.0, splice_class="B") == pytest.approx(390.0)
+
+
+def test_lap_splice_invalid_class_raises():
+    with pytest.raises(ValueError, match="splice_class"):
+        lap_splice_length(400.0, 30.0, 14.0, splice_class="C")

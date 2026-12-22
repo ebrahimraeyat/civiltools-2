@@ -10,12 +10,15 @@ from civiltools.core.waffle_rebar import (
     AnchorageSettings,
     Beam,
     FormRect,
+    LapSettings,
     Segment,
     WaffleOptions,
     anchor_bar_ends,
+    cut_bars_with_laps,
     direction_families,
     extract_rib_axes,
     infer_rib_width,
+    split_bar_with_laps,
 )
 
 FORM = 480.0
@@ -518,3 +521,226 @@ def test_anchorage_settings_validation_and_lengths():
         AnchorageSettings(search_distance=-1.0)
     with pytest.raises(ValueError, match="psi_e"):
         AnchorageSettings(psi_e=0.0)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 6: stock bars and lap splices
+# ═══════════════════════════════════════════════════════════════════════════
+
+LAP_BOTTOM = 1.3 * LD_BOTTOM  # 632.9 mm, Class B
+LAP_TOP = 1.3 * LD_TOP  # 822.8 mm, Class B
+
+
+def _s_along(bar: Segment, point: tuple[float, float]) -> float:
+    length = bar.length
+    ux = (bar.p1[0] - bar.p0[0]) / length
+    uy = (bar.p1[1] - bar.p0[1]) / length
+    return (point[0] - bar.p0[0]) * ux + (point[1] - bar.p0[1]) * uy
+
+
+def test_short_bar_is_one_stock_bar_without_laps():
+    bar = Segment((0.0, 0.0), (3120.0, 0.0))
+    lapped = split_bar_with_laps(bar, [bar], AnchorageSettings(top_bars=True))
+    assert lapped.splices == ()
+    assert len(lapped.stock_bars) == 1
+    stock = lapped.stock_bars[0]
+    assert stock.segment == bar
+    assert stock.polyline == (bar.p0, bar.p1)
+    assert stock.length == pytest.approx(3120.0)
+
+
+def test_top_bar_laps_at_midspan_and_bottom_bar_at_one_third():
+    bar = Segment((0.0, 0.0), (13000.0, 0.0))
+    top = split_bar_with_laps(bar, [bar], AnchorageSettings(top_bars=True))
+    assert len(top.splices) == 1
+    [splice] = top.splices
+    assert _s_along(bar, splice.p0) == pytest.approx(6500.0 - LAP_TOP / 2.0)
+    assert _s_along(bar, splice.p1) == pytest.approx(6500.0 + LAP_TOP / 2.0)
+    assert splice.length == pytest.approx(LAP_TOP)
+    assert len(top.stock_bars) == 2
+    assert top.stock_bars[0].length == pytest.approx(6500.0 + LAP_TOP / 2.0)
+    assert top.stock_bars[1].length == pytest.approx(13000.0 - (6500.0 - LAP_TOP / 2.0))
+
+    bottom = split_bar_with_laps(bar, [bar], AnchorageSettings(top_bars=False))
+    assert len(bottom.splices) == 1
+    [splice] = bottom.splices
+    # 1/3 point = 4333 is picked?  stock 12 m allows up to 11683 -> 2/3 point 8667 wins
+    centre = 0.5 * (_s_along(bar, splice.p0) + _s_along(bar, splice.p1))
+    assert centre == pytest.approx(2.0 * 13000.0 / 3.0)
+    assert splice.length == pytest.approx(LAP_BOTTOM)
+    for stock in bottom.stock_bars:
+        assert stock.length <= 12000.0 + 1e-6
+        assert stock.length <= 12000.0 + LAP_BOTTOM
+
+
+def test_lapped_bar_is_drawn_offset_over_the_lap_then_jogs_back():
+    bar = Segment((0.0, 0.0), (13000.0, 0.0))
+    lapped = split_bar_with_laps(
+        bar, [bar], AnchorageSettings(top_bars=True), LapSettings(draw_offset=50.0)
+    )
+    first, second = lapped.stock_bars
+    lane = 6500.0 - LAP_TOP / 2.0
+    end = 6500.0 + LAP_TOP / 2.0
+    assert first.polyline == (pytest.approx((0.0, 0.0)), pytest.approx((end, 0.0)))
+    assert second.polyline == (
+        pytest.approx((lane, 50.0)),
+        pytest.approx((end, 50.0)),
+        pytest.approx((end + 50.0, 0.0)),
+        pytest.approx((13000.0, 0.0)),
+    )
+    # the physical stock bar stays on the rib line
+    assert second.segment.p0 == pytest.approx((lane, 0.0))
+    assert second.segment.p1 == pytest.approx((13000.0, 0.0))
+
+
+def test_splices_use_the_piece_ends_of_multiple_spans():
+    # three 8 m spans (rib pieces) with 0.6 m beams between them
+    pieces = [
+        Segment((0.0, 0.0), (8000.0, 0.0)),
+        Segment((8600.0, 0.0), (16600.0, 0.0)),
+        Segment((17200.0, 0.0), (25200.0, 0.0)),
+    ]
+    bar = Segment((0.0, 0.0), (25200.0, 0.0))
+
+    top = split_bar_with_laps(bar, pieces, AnchorageSettings(top_bars=True))
+    centres = [
+        0.5 * (_s_along(bar, z.p0) + _s_along(bar, z.p1)) for z in top.splices
+    ]
+    assert centres == pytest.approx([4000.0, 12600.0, 21200.0])
+    assert [round(b.length) for b in top.stock_bars] == [4411, 9423, 9423, 4411]
+    assert all(b.length <= 12000.0 for b in top.stock_bars)
+    # each stock bar overlaps the next one by the lap length
+    for left, right in zip(top.stock_bars, top.stock_bars[1:]):
+        assert left.segment.p1[0] - right.segment.p0[0] == pytest.approx(LAP_TOP)
+        assert left.segment.p1[1] == pytest.approx(right.segment.p0[1])
+
+    bottom = split_bar_with_laps(bar, pieces, AnchorageSettings(top_bars=False))
+    centres = [
+        0.5 * (_s_along(bar, z.p0) + _s_along(bar, z.p1)) for z in bottom.splices
+    ]
+    # third points: 2667, 5333 | 11267, 13933 | 19867, 22533; the first stock
+    # bar reaches 11267 (1/3 of span 2), the second reaches 22533 (2/3 of span 3)
+    assert centres == pytest.approx(
+        [8600.0 + 8000.0 / 3.0, 17200.0 + 2.0 * 8000.0 / 3.0]
+    )
+    assert [round(b.length) for b in bottom.stock_bars] == [11583, 11900, 2983]
+    assert all(b.length <= 12000.0 for b in bottom.stock_bars)
+
+
+def test_manual_lap_length_and_splice_class_change_the_overlap():
+    bar = Segment((0.0, 0.0), (13000.0, 0.0))
+    manual = split_bar_with_laps(
+        bar, [bar], AnchorageSettings(top_bars=False), LapSettings(lap_length=1000.0)
+    )
+    assert manual.splices[0].length == pytest.approx(1000.0)
+    class_a = split_bar_with_laps(
+        bar, [bar], AnchorageSettings(top_bars=False), LapSettings(splice_class="A")
+    )
+    assert class_a.splices[0].length == pytest.approx(LD_BOTTOM)
+    # position offset shifts the splice centre along the bar
+    shifted = split_bar_with_laps(
+        bar,
+        [bar],
+        AnchorageSettings(top_bars=True),
+        LapSettings(position_offset=-500.0),
+    )
+    centre = 0.5 * (_s_along(bar, shifted.splices[0].p0) + _s_along(bar, shifted.splices[0].p1))
+    assert centre == pytest.approx(6500.0 - 500.0)
+
+
+def test_manual_splice_centres_replace_the_automatic_placement():
+    bar = Segment((0.0, 0.0), (13000.0, 0.0))
+    lapped = split_bar_with_laps(
+        bar,
+        [bar],
+        AnchorageSettings(top_bars=True),
+        LapSettings(),
+        manual_centres=[5000.0],
+    )
+    assert len(lapped.splices) == 1
+    assert _s_along(bar, lapped.splices[0].p0) == pytest.approx(5000.0 - LAP_TOP / 2.0)
+    assert [round(b.length) for b in lapped.stock_bars] == [5411, 8411]
+    # a manual centre that leaves a stock bar longer than 12 m is refused
+    with pytest.raises(ValueError, match="exceeds the stock length"):
+        split_bar_with_laps(
+            bar, [bar], AnchorageSettings(top_bars=True), manual_centres=[1000.0]
+        )
+    with pytest.raises(ValueError, match="more than a lap apart"):
+        split_bar_with_laps(
+            bar,
+            [bar],
+            AnchorageSettings(top_bars=True),
+            manual_centres=[4000.0, 4300.0],
+        )
+    with pytest.raises(ValueError, match="outside the bar"):
+        split_bar_with_laps(
+            bar, [bar], AnchorageSettings(top_bars=True), manual_centres=[13500.0]
+        )
+
+
+def test_span_without_supports_is_cut_at_the_stock_length():
+    # a 26 m bar with no span boundaries (no pieces): there is no preferred
+    # splice position, so the cuts are made at the stock length
+    bar = Segment((0.0, 0.0), (26000.0, 0.0))
+    lapped = split_bar_with_laps(bar, [], AnchorageSettings(top_bars=False))
+    assert [round(b.length) for b in lapped.stock_bars] == [12000, 12000, 3266]
+    assert all(b.length <= 12000.0 + 1e-6 for b in lapped.stock_bars)
+    centres = [0.5 * (_s_along(bar, z.p0) + _s_along(bar, z.p1)) for z in lapped.splices]
+    assert centres == pytest.approx([12000.0 - LAP_BOTTOM / 2.0, 24000.0 - 1.5 * LAP_BOTTOM])
+
+
+def test_cut_bars_with_laps_uses_the_pre_merge_pieces_of_each_bar():
+    forms = _panel(0.0, 0.0, cols=21, rows=2)
+    layout = extract_rib_axes(forms)
+    assert len(layout.bar_pieces) == len(layout.bars)
+    for bar, pieces in zip(layout.bars, layout.bar_pieces):
+        assert pieces
+        assert all(p.length <= bar.length + 1e-6 for p in pieces)
+
+    top = cut_bars_with_laps(
+        layout.bars, layout.bar_pieces, AnchorageSettings(top_bars=True)
+    )
+    bottom = cut_bars_with_laps(
+        layout.bars, layout.bar_pieces, AnchorageSettings(top_bars=False)
+    )
+    # the 3 horizontal ribs are 12.6 m long and need one lap each
+    top_long = [lb for lb in top if lb.bar.length > 12000.0]
+    bottom_long = [lb for lb in bottom if lb.bar.length > 12000.0]
+    assert len(top_long) == 3
+    assert len(bottom_long) == 3
+    for lb in top_long:
+        assert len(lb.splices) == 1
+        assert lb.splices[0].length == pytest.approx(LAP_TOP)
+        assert len(lb.stock_bars) == 2
+        assert all(b.length <= 12000.0 for b in lb.stock_bars)
+        # mid-span of a 12.6 m rib
+        centre = 0.5 * (
+            _s_along(lb.bar, lb.splices[0].p0) + _s_along(lb.bar, lb.splices[0].p1)
+        )
+        assert centre == pytest.approx(6300.0)
+    for lb in bottom_long:
+        assert lb.splices[0].length == pytest.approx(LAP_BOTTOM)
+    # the short vertical ribs are not spliced
+    assert all(lb.splices == () for lb in top if lb.bar.length <= 12000.0)
+
+    with pytest.raises(ValueError, match="same length"):
+        cut_bars_with_laps(layout.bars, layout.bar_pieces[:-1])
+
+
+def test_lap_settings_validation():
+    with pytest.raises(ValueError, match="stock_length"):
+        LapSettings(stock_length=0.0)
+    with pytest.raises(ValueError, match="splice_class"):
+        LapSettings(splice_class="C")
+    with pytest.raises(ValueError, match="lap_length"):
+        LapSettings(lap_length=-1.0)
+    with pytest.raises(ValueError, match="draw_offset"):
+        LapSettings(draw_offset=-1.0)
+    # stock length not larger than the lap
+    with pytest.raises(ValueError, match="greater than the lap"):
+        split_bar_with_laps(
+            Segment((0.0, 0.0), (25000.0, 0.0)),
+            [],
+            AnchorageSettings(),
+            LapSettings(stock_length=500.0),
+        )
