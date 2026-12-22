@@ -1,0 +1,403 @@
+"""Tests for dxf/waffle_reader.py — reading waffle forms and beam faces from DXF."""
+
+from __future__ import annotations
+
+import ezdxf
+import pytest
+
+from civiltools.core.waffle_rebar import extract_rib_axes
+from civiltools.dxf.waffle_reader import (
+    WaffleReadOptions,
+    read_waffle_document,
+    read_waffle_geometry,
+)
+
+
+def _new_doc() -> ezdxf.document.Drawing:
+    doc = ezdxf.new("R2018", setup=True)
+    doc.layers.add("3", color=3)  # green, like the source drawing
+    doc.layers.add("COLS", color=2)
+    return doc
+
+
+def _add_form_block(doc, name: str = "FORM"):
+    block = doc.blocks.new(name)
+    block.add_lwpolyline(
+        [(-0.24, -0.24), (0.24, -0.24), (0.24, 0.24), (-0.24, 0.24)],
+        close=True,
+        dxfattribs={"layer": "3", "color": 1},
+    )
+    return block
+
+
+def _add_form_array_block(doc, name: str, cols: int, rows: int):
+    block = doc.blocks.new(name)
+    for c in range(cols):
+        for r in range(rows):
+            block.add_blockref("FORM", (c * 0.6, r * 0.6))
+    return block
+
+
+def _build_form_drawing() -> ezdxf.document.Drawing:
+    doc = _new_doc()
+    _add_form_block(doc)
+    _add_form_array_block(doc, "*U1", 3, 2)
+    msp = doc.modelspace()
+    # anonymous array block (*U...) holding 6 inserts of the form block
+    msp.add_blockref("*U1", (10.0, 20.0))
+    # a plain insert
+    msp.add_blockref("FORM", (20.0, 20.0))
+    # a MINSERT array (2 x 2)
+    msp.add_blockref(
+        "FORM",
+        (25.0, 20.0),
+        dxfattribs={
+            "row_count": 2,
+            "column_count": 2,
+            "row_spacing": 0.6,
+            "column_spacing": 0.6,
+        },
+    )
+    # a form drawn directly in model space
+    msp.add_lwpolyline(
+        [(30.0, 20.0), (30.48, 20.0), (30.48, 20.48), (30.0, 20.48)],
+        close=True,
+        dxfattribs={"layer": "3", "color": 1},
+    )
+    # distractor: a column on another layer
+    msp.add_lwpolyline(
+        [(0.0, 0.0), (0.4, 0.0), (0.4, 0.4), (0.0, 0.4)],
+        close=True,
+        dxfattribs={"layer": "COLS", "color": 2},
+    )
+    return doc
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Forms
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_reads_forms_through_array_blocks_minsert_and_model_space():
+    doc = _build_form_drawing()
+    options = WaffleReadOptions(unit="m", form_layer="3", form_color=1)
+    geo = read_waffle_document(doc, options)
+
+    assert len(geo.forms) == 6 + 1 + 4 + 1
+    for form in geo.forms:
+        width, height = form.width_height()
+        assert width == pytest.approx(480.0, abs=0.1)
+        assert height == pytest.approx(480.0, abs=0.1)
+
+    centers = {(round(f.center[0], 1), round(f.center[1], 1)) for f in geo.forms}
+    # array block: insert at (10 m, 20 m), 0.6 m pitch
+    assert (10000.0, 20000.0) in centers
+    assert (11200.0, 20600.0) in centers
+    # plain insert at (20 m, 20 m)
+    assert (20000.0, 20000.0) in centers
+    # MINSERT cells at 25.0 and 25.6 m in x, 20.0 and 20.6 m in y
+    assert (25600.0, 20600.0) in centers
+    # top-level form: corners 30.0..30.48 m, centre at (30.24, 20.24) m
+    assert (30240.0, 20240.0) in centers
+
+
+def test_form_selectors_are_independent():
+    doc = _build_form_drawing()
+    by_color = read_waffle_document(doc, WaffleReadOptions(unit="m", form_color=1))
+    assert len(by_color.forms) == 12
+
+    # "FORM" is the block holding the outline; the top-level polyline has no
+    # owner block, so it is not selected by form_block
+    by_block = read_waffle_document(doc, WaffleReadOptions(unit="m", form_block="FORM"))
+    assert len(by_block.forms) == 11
+
+    by_both = read_waffle_document(
+        doc, WaffleReadOptions(unit="m", form_layer="3", form_block="F*")
+    )
+    assert len(by_both.forms) == 11
+
+    none_matched = read_waffle_document(
+        doc, WaffleReadOptions(unit="m", form_layer="COLS", form_color=1)
+    )
+    assert none_matched.forms == []
+
+
+def test_form_options_must_be_explicit():
+    doc = _build_form_drawing()
+    with pytest.raises(ValueError, match="form_layer"):
+        read_waffle_document(doc, WaffleReadOptions(unit="m"))
+    with pytest.raises(ValueError, match="drawing unit"):
+        read_waffle_document(doc, WaffleReadOptions(unit="ft", form_layer="3"))
+    with pytest.raises(ValueError, match="beam_width"):
+        read_waffle_document(
+            doc,
+            WaffleReadOptions(unit="m", form_layer="3", beam_mode="centerline"),
+        )
+
+
+def test_mirrored_and_rotated_array_blocks_place_forms_like_autocad():
+    """Parent INSERTs with extrusion (0,0,-1) mirror their nested array."""
+    doc = _new_doc()
+    _add_form_block(doc)
+    array = doc.blocks.new("HORIZ3")
+    for c in range(3):
+        array.add_blockref("FORM", (0.6 * c, 0.0))
+    msp = doc.modelspace()
+    # mirrored parent: block x grows towards WCS -x (insert point is OCS -10 m)
+    msp.add_blockref("HORIZ3", (-10.0, 0.0), dxfattribs={"extrusion": (0.0, 0.0, -1.0)})
+    # rotated parent (90 deg): block x grows towards WCS +y
+    msp.add_blockref("HORIZ3", (20.0, 5.0), dxfattribs={"rotation": 90.0})
+
+    options = WaffleReadOptions(unit="m", form_block="FORM")
+    geo = read_waffle_document(doc, options)
+    assert len(geo.forms) == 6
+
+    mirrored = sorted(f.center[0] for f in geo.forms if f.center[0] < 15000.0)
+    assert mirrored == pytest.approx([8800.0, 9400.0, 10000.0], abs=0.5)
+    assert all(
+        f.center[1] == pytest.approx(0.0, abs=0.5)
+        for f in geo.forms
+        if f.center[0] < 15000.0
+    )
+
+    rotated = sorted(f.center[1] for f in geo.forms if f.center[0] > 15000.0)
+    assert rotated == pytest.approx([5000.0, 5600.0, 6200.0], abs=0.5)
+    assert all(
+        f.center[0] == pytest.approx(20000.0, abs=0.5)
+        for f in geo.forms
+        if f.center[0] > 15000.0
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Beams
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_pairs_parallel_beam_faces_and_expands_mlines():
+    doc = _new_doc()
+    msp = doc.modelspace()
+    # vertical beam: two face lines 0.6 m apart, colour ByLayer (green)
+    msp.add_line((12.4, 19.4), (12.4, 22.0), dxfattribs={"layer": "3"})
+    msp.add_line((13.0, 19.4), (13.0, 22.0), dxfattribs={"layer": "3"})
+    # horizontal beam drawn as a two-line MLINE
+    msp.add_mline(
+        [(10.4, 21.5), (14.0, 21.5)],
+        dxfattribs={"layer": "3", "color": 3, "scale_factor": 0.6},
+    )
+    # distractors: a red line and a closed polyline on the beam layer
+    msp.add_line((0.0, 0.0), (5.0, 0.0), dxfattribs={"layer": "3", "color": 1})
+    msp.add_lwpolyline(
+        [(5.0, 5.0), (6.0, 5.0), (6.0, 6.0), (5.0, 6.0)],
+        close=True,
+        dxfattribs={"layer": "3"},
+    )
+    options = WaffleReadOptions(
+        unit="m", form_layer="3", beam_layers=("3",), beam_color=3
+    )
+    geo = read_waffle_document(doc, options)
+
+    assert len(geo.beams) == 2
+    for beam in geo.beams:
+        assert beam.width == pytest.approx(600.0, abs=1.0)
+
+    vertical = [b for b in geo.beams if abs(b.p1[0] - b.p0[0]) < 1.0]
+    assert len(vertical) == 1
+    assert vertical[0].p0[0] == pytest.approx(12700.0, abs=1.0)
+    assert vertical[0].p1[0] == pytest.approx(12700.0, abs=1.0)
+    assert min(vertical[0].p0[1], vertical[0].p1[1]) == pytest.approx(19400.0, abs=1.0)
+    assert max(vertical[0].p0[1], vertical[0].p1[1]) == pytest.approx(22000.0, abs=1.0)
+
+    horizontal = [b for b in geo.beams if abs(b.p1[1] - b.p0[1]) < 1.0]
+    assert len(horizontal) == 1
+    assert horizontal[0].p0[1] == pytest.approx(21200.0, abs=1.0)
+    assert horizontal[0].p1[1] == pytest.approx(21200.0, abs=1.0)
+
+
+def test_face_pairing_prefers_the_long_overlap_over_a_nearer_stray_line():
+    doc = _new_doc()
+    msp = doc.modelspace()
+    # the real beam: two faces 0.6 m apart running 10 m
+    msp.add_line((0.0, 1.0), (10.0, 1.0), dxfattribs={"layer": "3", "color": 3})
+    msp.add_line((0.0, 1.6), (10.0, 1.6), dxfattribs={"layer": "3", "color": 3})
+    # a stray edge line only 0.1 m from one face over 1 m: narrower, but short
+    msp.add_line((0.0, 0.9), (1.0, 0.9), dxfattribs={"layer": "3", "color": 3})
+    options = WaffleReadOptions(unit="m", form_layer="3", beam_layers=("3",), beam_color=3)
+    geo = read_waffle_document(doc, options)
+
+    assert len(geo.beams) == 1
+    beam = geo.beams[0]
+    assert beam.width == pytest.approx(600.0, abs=1.0)
+    assert beam.length == pytest.approx(10000.0, abs=1.0)
+
+
+def test_beam_band_that_covers_forms_is_discarded():
+    doc = _new_doc()
+    msp = doc.modelspace()
+    # 3 x 2 waffle forms at 0.6 m pitch
+    for c in range(3):
+        for r in range(2):
+            cx = 240.0 + c * 600.0
+            cy = 240.0 + r * 600.0
+            msp.add_lwpolyline(
+                [
+                    ((cx - 240.0) / 1000.0, (cy - 240.0) / 1000.0),
+                    ((cx + 240.0) / 1000.0, (cy - 240.0) / 1000.0),
+                    ((cx + 240.0) / 1000.0, (cy + 240.0) / 1000.0),
+                    ((cx - 240.0) / 1000.0, (cy + 240.0) / 1000.0),
+                ],
+                close=True,
+                dxfattribs={"layer": "3", "color": 1},
+            )
+    # two lines 1.4 m apart straddling the whole strip: an opening, not a beam
+    msp.add_line((-0.2, -0.1), (2.2, -0.1), dxfattribs={"layer": "3", "color": 3})
+    msp.add_line((-0.2, 1.3), (2.2, 1.3), dxfattribs={"layer": "3", "color": 3})
+    # a real beam beside the strip: faces 0.6 m apart, clear of every form
+    msp.add_line((2.4, -0.1), (2.4, 1.3), dxfattribs={"layer": "3", "color": 3})
+    msp.add_line((3.0, -0.1), (3.0, 1.3), dxfattribs={"layer": "3", "color": 3})
+    options = WaffleReadOptions(
+        unit="m", form_layer="3", form_color=1, beam_layers=("3",), beam_color=3
+    )
+    geo = read_waffle_document(doc, options)
+
+    assert len(geo.forms) == 6
+    assert all(beam.width < 1000.0 for beam in geo.beams)
+    assert any(
+        beam.width == pytest.approx(600.0, abs=1.0)
+        and abs(beam.p0[0] - 2700.0) < 1.0
+        for beam in geo.beams
+    )
+
+
+def test_beam_width_filter_rejects_other_pairs():
+    doc = _new_doc()
+    msp = doc.modelspace()
+    msp.add_line((12.4, 19.4), (12.4, 22.0), dxfattribs={"layer": "3"})
+    msp.add_line((13.0, 19.4), (13.0, 22.0), dxfattribs={"layer": "3"})
+    options = WaffleReadOptions(
+        unit="m", form_layer="3", beam_layers=("3",), beam_width=500.0
+    )
+    assert read_waffle_document(doc, options).beams == []
+
+
+def test_centerline_mode_uses_the_given_beam_width():
+    doc = _new_doc()
+    msp = doc.modelspace()
+    msp.add_line((0.0, 1.0), (5.0, 1.0), dxfattribs={"layer": "3", "color": 3})
+    msp.add_line((5.0, 1.0), (9.0, 1.0), dxfattribs={"layer": "3", "color": 3})
+    options = WaffleReadOptions(
+        unit="m",
+        form_layer="3",
+        beam_layers=("3",),
+        beam_color=3,
+        beam_mode="centerline",
+        beam_width=600.0,
+    )
+    geo = read_waffle_document(doc, options)
+    assert len(geo.beams) == 1
+    assert geo.beams[0].width == pytest.approx(600.0)
+    assert geo.beams[0].length == pytest.approx(9000.0)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# End to end: DXF -> forms + beams -> bars
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _build_two_panel_drawing() -> ezdxf.document.Drawing:
+    """Two 3x2 waffle panels separated by a 0.6 m wide beam (metres)."""
+    doc = _new_doc()
+    form = _add_form_block(doc)
+
+    def panel_block(name: str, y_origin: float):
+        block = doc.blocks.new(name)
+        for c in range(3):
+            for r in range(2):
+                block.add_blockref(
+                    "FORM",
+                    (0.24 + c * 0.6, y_origin + 0.24 + r * 0.6),
+                )
+        return block
+
+    panel_block("BOTTOM", 0.0)
+    panel_block("TOP", 1.92)
+    msp = doc.modelspace()
+    msp.add_blockref("BOTTOM", (0.0, 0.0))
+    msp.add_blockref("TOP", (0.0, 0.0))
+    # beam centre-line y = 1.5 m, width 0.6 m -> faces at y = 1.2 and 1.8 m
+    for y in (1.2, 1.8):
+        msp.add_line((-0.5, y), (2.5, y), dxfattribs={"layer": "3", "color": 3})
+    assert form is not None
+    return doc
+
+
+def test_end_to_end_dxf_to_continuous_bars(tmp_path):
+    doc = _build_two_panel_drawing()
+    path = tmp_path / "waffle_plan.dxf"
+    doc.saveas(path)
+
+    options = WaffleReadOptions(
+        unit="m",
+        form_layer="3",
+        form_color=1,
+        beam_layers=("3",),
+        beam_color=3,
+    )
+    geo = read_waffle_geometry(path, options)
+    assert len(geo.forms) == 12
+    assert len(geo.beams) == 1
+    assert geo.beams[0].width == pytest.approx(600.0, abs=1.0)
+
+    layout = extract_rib_axes(geo.forms, geo.beams)
+    assert layout.rib_width == pytest.approx(120.0, abs=0.5)
+    assert len(layout.bars) == 10
+    long_bars = [s for s in layout.bars if s.length > 3000.0]
+    assert len(long_bars) == 4
+    assert all(s.length == pytest.approx(3120.0, abs=0.5) for s in long_bars)
+    short_bars = [s for s in layout.bars if s.length <= 3000.0]
+    assert len(short_bars) == 6
+    assert all(s.length == pytest.approx(1800.0, abs=0.5) for s in short_bars)
+
+
+def test_try_script_writes_bars_onto_the_plan(tmp_path, capsys):
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import waffle_rebar_try
+
+    source = tmp_path / "plan.dxf"
+    _build_two_panel_drawing().saveas(source)
+    out = tmp_path / "bars.dxf"
+    rc = waffle_rebar_try.main(
+        [
+            str(source),
+            "--unit",
+            "m",
+            "--form-layer",
+            "3",
+            "--form-color",
+            "1",
+            "--beam-layer",
+            "3",
+            "--beam-color",
+            "3",
+            "--out",
+            str(out),
+        ]
+    )
+    assert rc == 0
+    assert "Bars: 10" in capsys.readouterr().out
+
+    doc = ezdxf.readfile(out)
+    bars = [
+        e
+        for e in doc.modelspace().query("LINE")
+        if e.dxf.layer == waffle_rebar_try.BAR_LAYER
+    ]
+    assert len(bars) == 10
+    lengths = sorted(round((e.dxf.end - e.dxf.start).magnitude, 2) for e in bars)
+    assert lengths.count(3.12) == 4
+    assert lengths.count(1.8) == 6

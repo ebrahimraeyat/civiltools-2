@@ -1,0 +1,648 @@
+"""
+Waffle-slab rebar skeleton — pure geometry (stages 1-4).
+
+A waffle (joist) floor is drawn as a field of form blocks (قالب‌ها); the ribs
+(تیرچه‌ها) are the strips between them and the rebar runs along the rib
+centre-lines.  This module turns the form rectangles and the beam bands into
+straight bar lines:
+
+1. every form is offset outward by half the rib width, so two neighbouring
+   forms share the same rib centre-line (and the perimeter gets its edge rib);
+2. collinear offset segments are merged into one segment per rib line;
+3. segments are cut where they cross a beam band (the band is the beam
+   centre-line ± half its width, extended half its width past both ends
+   because the drawing trims beam lines at the form edges, not at the joint);
+4. segments that continue across a beam — collinear within the line tolerance
+   and each end next to a beam face — are joined into one continuous bar.
+
+Everything is in millimetres; angles are in degrees (0 = +X, CCW).
+No DXF/COM/Qt imports: ``civiltools.dxf.waffle_reader`` feeds this module.
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+Point = tuple[float, float]
+
+_EPS = 1e-9
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Data containers
+# ═══════════════════════════════════════════════════════════════════════════
+
+@dataclass(frozen=True)
+class Segment:
+    """A straight segment in plan (mm)."""
+
+    p0: Point
+    p1: Point
+
+    @property
+    def length(self) -> float:
+        return math.hypot(self.p1[0] - self.p0[0], self.p1[1] - self.p0[1])
+
+    @property
+    def angle_deg(self) -> float:
+        """Undirected direction, ``0 <= angle < 180``."""
+        return math.degrees(math.atan2(self.p1[1] - self.p0[1], self.p1[0] - self.p0[0])) % 180.0
+
+    @property
+    def midpoint(self) -> Point:
+        return (
+            0.5 * (self.p0[0] + self.p1[0]),
+            0.5 * (self.p0[1] + self.p1[1]),
+        )
+
+
+@dataclass(frozen=True)
+class FormRect:
+    """One waffle form (قالب) as a four-corner polygon in mm.
+
+    Corners are stored in order (clockwise or counter-clockwise); any convex
+    quadrilateral is accepted, although a rectangular form is the normal case.
+    """
+
+    corners: tuple[Point, Point, Point, Point]
+
+    def __post_init__(self) -> None:
+        if len(self.corners) != 4:
+            raise ValueError("A waffle form needs exactly four corners.")
+        area2 = 0.0
+        for (x0, y0), (x1, y1) in zip(self.corners, self.corners[1:] + self.corners[:1]):
+            area2 += x0 * y1 - x1 * y0
+        if abs(area2) < 1e-6:
+            raise ValueError("A waffle form with zero area was supplied.")
+
+    @property
+    def center(self) -> Point:
+        xs = [p[0] for p in self.corners]
+        ys = [p[1] for p in self.corners]
+        return (sum(xs) / 4.0, sum(ys) / 4.0)
+
+    def edges(self) -> tuple[tuple[Point, Point], ...]:
+        c = self.corners
+        return ((c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[3], c[0]))
+
+    def width_height(self) -> tuple[float, float]:
+        """Average lengths of the two pairs of opposite sides."""
+        c = self.corners
+        width = 0.5 * (_dist(c[0], c[1]) + _dist(c[2], c[3]))
+        height = 0.5 * (_dist(c[1], c[2]) + _dist(c[3], c[0]))
+        return width, height
+
+    @classmethod
+    def rectangle(
+        cls,
+        center: Point,
+        width: float,
+        height: float,
+        angle_deg: float = 0.0,
+    ) -> FormRect:
+        """Build an axis-rotated rectangle centred at *center*."""
+        cx, cy = center
+        rad = math.radians(angle_deg)
+        ux, uy = math.cos(rad), math.sin(rad)
+        vx, vy = -uy, ux
+        hw, hh = width / 2.0, height / 2.0
+        corners = tuple(
+            (cx + sx * hw * ux + sy * hh * vx, cy + sx * hw * uy + sy * hh * vy)
+            for sx, sy in ((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0))
+        )
+        return cls(corners)  # type: ignore[arg-type]
+
+
+@dataclass(frozen=True)
+class Beam:
+    """A beam centre-line segment plus its width — the band that cuts ribs."""
+
+    p0: Point
+    p1: Point
+    width: float
+
+    def __post_init__(self) -> None:
+        if self.width <= 0:
+            raise ValueError("Beam width must be positive.")
+        if _dist(self.p0, self.p1) < 1e-6:
+            raise ValueError("A zero-length beam centre-line was supplied.")
+
+    @property
+    def length(self) -> float:
+        return _dist(self.p0, self.p1)
+
+
+@dataclass(frozen=True)
+class WaffleOptions:
+    """Tolerances for the lattice / merge stages (all lengths in mm)."""
+
+    rib_width: float | None = None
+    """Rib width; inferred from the form gaps when ``None``."""
+
+    angle_tolerance_deg: float = 1.0
+    """Two edges whose directions differ by at most this are parallel."""
+
+    line_tolerance: float = 20.0
+    """Lateral distance under which two axis segments are on the same line."""
+
+    end_gap_tolerance: float | None = None
+    """Longitudinal gap bridged while merging one rib line; ``None`` = rib width."""
+
+    beam_gap_tolerance: float | None = None
+    """Max distance from a bar end to a beam face to join across that beam.
+    ``None`` = the width of that beam."""
+
+    min_segment_length: float = 1.0
+    """Numerical slivers shorter than this are dropped."""
+
+
+@dataclass
+class WaffleRebarLayout:
+    """Result of stages 1-4."""
+
+    rib_width: float
+    axes: list[Segment] = field(default_factory=list)
+    """Rib centre-line segments after offsetting and collinear merging."""
+
+    bars: list[Segment] = field(default_factory=list)
+    """Continuous straight bars after cutting at beams and joining across them."""
+
+    direction_families_deg: list[float] = field(default_factory=list)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Small vector helpers
+# ═══════════════════════════════════════════════════════════════════════════
+
+def _dist(a: Point, b: Point) -> float:
+    return math.hypot(b[0] - a[0], b[1] - a[1])
+
+
+def _dot(a: Point, b: Point) -> float:
+    return a[0] * b[0] + a[1] * b[1]
+
+
+def _point_on_frame(e: Point, n: Point, c: float, s: float) -> Point:
+    return (e[0] * s + n[0] * c, e[1] * s + n[1] * c)
+
+
+def _world_segment(e: Point, n: Point, c: float, s0: float, s1: float) -> Segment:
+    return Segment(_point_on_frame(e, n, c, s0), _point_on_frame(e, n, c, s1))
+
+
+def _frame(theta_deg: float) -> tuple[Point, Point]:
+    rad = math.radians(theta_deg)
+    e = (math.cos(rad), math.sin(rad))
+    return e, (-e[1], e[0])
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Direction clustering
+# ═══════════════════════════════════════════════════════════════════════════
+
+def _mean_angle_deg(angles: Sequence[float], weights: Sequence[float]) -> float:
+    """Length-weighted circular mean of undirected angles (mod 180°)."""
+    sx = sum(w * math.sin(math.radians(2.0 * a)) for a, w in zip(angles, weights))
+    cx = sum(w * math.cos(math.radians(2.0 * a)) for a, w in zip(angles, weights))
+    if abs(sx) < _EPS and abs(cx) < _EPS:
+        return angles[0] % 180.0
+    return (0.5 * math.degrees(math.atan2(sx, cx))) % 180.0
+
+
+def direction_families(
+    samples: Sequence[tuple[float, float]],
+    tolerance_deg: float,
+) -> list[tuple[float, list[int]]]:
+    """Group undirected directions (angle mod 180°) into parallel families.
+
+    *samples* is a sequence of ``(angle_deg, weight)``.  Returns a list of
+    ``(mean_angle_deg, indices)``; directions whose angle differs by at most
+    *tolerance_deg* are in the same family.  The wrap-around at 0°/180° is
+    handled by cutting the circular order at its largest gap.
+    """
+    if not samples:
+        return []
+    count = len(samples)
+    order = sorted(range(count), key=lambda i: samples[i][0] % 180.0)
+
+    best_gap = -1.0
+    cut = 0
+    for k in range(count):
+        a0 = samples[order[k]][0] % 180.0
+        a1 = samples[order[(k + 1) % count]][0] % 180.0
+        if k == count - 1:
+            a1 += 180.0
+        gap = a1 - a0
+        if gap > best_gap:
+            best_gap = gap
+            cut = k
+
+    rotated = order[cut + 1:] + order[:cut + 1]
+    unwrapped: list[tuple[float, int]] = []
+    prev: float | None = None
+    for idx in rotated:
+        angle = samples[idx][0] % 180.0
+        if prev is not None and angle < prev:
+            angle += 180.0
+        unwrapped.append((angle, idx))
+        prev = angle
+
+    groups: list[list[tuple[float, int]]] = []
+    current: list[tuple[float, int]] = []
+    for item in unwrapped:
+        if current and item[0] - current[-1][0] > tolerance_deg:
+            groups.append(current)
+            current = []
+        current.append(item)
+    if current:
+        groups.append(current)
+
+    result: list[tuple[float, list[int]]] = []
+    for group in groups:
+        indices = [idx for _, idx in group]
+        angles = [samples[idx][0] % 180.0 for idx in indices]
+        weights = [samples[idx][1] for idx in indices]
+        result.append((_mean_angle_deg(angles, weights), indices))
+    return result
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Interval / linear helpers
+# ═══════════════════════════════════════════════════════════════════════════
+
+def merge_intervals(
+    intervals: Sequence[tuple[float, float]],
+    gap_tolerance: float,
+) -> list[tuple[float, float]]:
+    """Union of 1-D intervals, bridging gaps up to *gap_tolerance*."""
+    if not intervals:
+        return []
+    ordered = sorted((min(a, b), max(a, b)) for a, b in intervals)
+    merged: list[list[float]] = [[ordered[0][0], ordered[0][1]]]
+    for s0, s1 in ordered[1:]:
+        if s0 <= merged[-1][1] + gap_tolerance:
+            merged[-1][1] = max(merged[-1][1], s1)
+        else:
+            merged.append([s0, s1])
+    return [(a, b) for a, b in merged]
+
+
+def intersect_intervals(
+    a: Sequence[tuple[float, float]],
+    b: Sequence[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Pairwise intersection of two sorted, disjoint interval lists."""
+    out: list[tuple[float, float]] = []
+    i = j = 0
+    while i < len(a) and j < len(b):
+        lo = max(a[i][0], b[j][0])
+        hi = min(a[i][1], b[j][1])
+        if hi > lo:
+            out.append((lo, hi))
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def _subtract_intervals(
+    intervals: Sequence[tuple[float, float]],
+    cuts: Sequence[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Remove every *cuts* interval from *intervals*."""
+    if not intervals or not cuts:
+        return [(min(a, b), max(a, b)) for a, b in intervals]
+    merged_cuts = merge_intervals(cuts, 0.0)
+    result: list[tuple[float, float]] = []
+    for s0, s1 in intervals:
+        pieces: list[tuple[float, float]] = [(min(s0, s1), max(s0, s1))]
+        for u, v in merged_cuts:
+            next_pieces: list[tuple[float, float]] = []
+            for a, b in pieces:
+                if v <= a or u >= b:
+                    next_pieces.append((a, b))
+                    continue
+                if u > a:
+                    next_pieces.append((a, min(u, b)))
+                if v < b:
+                    next_pieces.append((max(v, a), b))
+            pieces = next_pieces
+        result.extend(pieces)
+    return result
+
+
+def _linear_interval(a: float, b: float, lo: float, hi: float) -> tuple[float, float] | None:
+    """Solve ``lo <= a + b*s <= hi`` for *s* (``None`` when impossible)."""
+    if abs(b) < 1e-12:
+        return (float("-inf"), float("inf")) if lo <= a <= hi else None
+    t1 = (lo - a) / b
+    t2 = (hi - a) / b
+    return (t1, t2) if t1 <= t2 else (t2, t1)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 1-2: forms -> rib width and rib axis lines
+# ═══════════════════════════════════════════════════════════════════════════
+
+@dataclass(frozen=True)
+class _FormEdge:
+    a: Point
+    b: Point
+    angle: float
+    length: float
+    center: Point
+
+
+def _form_edges(forms: Sequence[FormRect]) -> list[_FormEdge]:
+    edges: list[_FormEdge] = []
+    for form in forms:
+        center = form.center
+        for a, b in form.edges():
+            length = _dist(a, b)
+            if length <= _EPS:
+                continue
+            edges.append(
+                _FormEdge(
+                    a=a,
+                    b=b,
+                    angle=math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 180.0,
+                    length=length,
+                    center=center,
+                )
+            )
+    return edges
+
+
+def _cluster_sorted(values: Sequence[float], tolerance: float) -> list[list[float]]:
+    """Single-linkage clusters of sorted 1-D values, separated by > tolerance."""
+    groups: list[list[float]] = []
+    for value in sorted(values):
+        if groups and abs(value - groups[-1][-1]) <= tolerance:
+            groups[-1].append(value)
+        else:
+            groups.append([value])
+    return groups
+
+
+def infer_rib_width(
+    forms: Sequence[FormRect],
+    options: WaffleOptions | None = None,
+) -> float:
+    """Infer the rib width from the gaps between consecutive form edges.
+
+    In a waffle grid the edge offsets of one direction alternate between the
+    form size and the rib width ``w``; the small differences are ``w``.
+    Raises ``ValueError`` when no regular gap can be found (pass ``rib_width``).
+    """
+    opts = options or WaffleOptions()
+    form_list = list(forms)
+    if not form_list:
+        raise ValueError("No waffle forms were supplied.")
+    edges = _form_edges(form_list)
+    families = direction_families(
+        [(edge.angle, edge.length) for edge in edges],
+        opts.angle_tolerance_deg,
+    )
+    typical = statistics.median(min(form.width_height()) for form in form_list)
+    small_limit = 0.5 * typical
+
+    candidates: list[float] = []
+    for theta, indices in families:
+        _, n = _frame(theta)
+        offsets = []
+        for i in indices:
+            edge = edges[i]
+            offsets.append(0.5 * (_dot(edge.a, n) + _dot(edge.b, n)))
+        line_centers = [sum(g) / len(g) for g in _cluster_sorted(offsets, opts.line_tolerance)]
+        for c0, c1 in zip(line_centers, line_centers[1:]):
+            diff = c1 - c0
+            if opts.line_tolerance < diff < small_limit:
+                candidates.append(diff)
+
+    if not candidates:
+        raise ValueError(
+            "Could not infer the rib width from the form layout; pass rib_width explicitly."
+        )
+    return float(statistics.median(candidates))
+
+
+def _axis_candidates(
+    edges: Sequence[_FormEdge],
+    member_indices: Sequence[int],
+    theta: float,
+    rib_width: float,
+) -> list[tuple[float, float, float]]:
+    """Offset each form edge outward by ``rib_width / 2``.
+
+    The offset is a square-miter offset of the whole form: the edge is moved
+    perpendicularly by ``rib_width / 2`` and extended by ``rib_width / 2`` at
+    both ends, so offset cells of neighbouring forms meet on the same rib axis.
+    Returns ``(c_axis, s0, s1)`` tuples in the family frame.
+    """
+    e, n = _frame(theta)
+    half = rib_width / 2.0
+    out: list[tuple[float, float, float]] = []
+    for i in member_indices:
+        edge = edges[i]
+        sa = _dot(edge.a, e)
+        sb = _dot(edge.b, e)
+        c_edge = 0.5 * (_dot(edge.a, n) + _dot(edge.b, n))
+        c_center = _dot(edge.center, n)
+        outward = 1.0 if c_edge >= c_center else -1.0
+        c_axis = c_edge + outward * half
+        s0, s1 = (sa, sb) if sa <= sb else (sb, sa)
+        out.append((c_axis, s0 - half, s1 + half))
+    return out
+
+
+def extract_rib_axes(
+    forms: Sequence[FormRect],
+    beams: Sequence[Beam] = (),
+    options: WaffleOptions | None = None,
+) -> WaffleRebarLayout:
+    """Stages 1-4: form outlines + beam bands -> rib axes and continuous bars."""
+    opts = options or WaffleOptions()
+    form_list = list(forms)
+    beam_list = list(beams)
+    if not form_list:
+        raise ValueError("No waffle forms were supplied.")
+    if opts.line_tolerance <= 0 or opts.angle_tolerance_deg <= 0:
+        raise ValueError("angle_tolerance_deg and line_tolerance must be positive.")
+
+    if opts.rib_width is None:
+        rib_width = infer_rib_width(form_list, opts)
+    else:
+        rib_width = float(opts.rib_width)
+        if rib_width <= 0:
+            raise ValueError("rib_width must be positive.")
+
+    end_gap_tol = (
+        float(opts.end_gap_tolerance) if opts.end_gap_tolerance is not None else rib_width
+    )
+    if end_gap_tol < 0:
+        raise ValueError("end_gap_tolerance must not be negative.")
+
+    edges = _form_edges(form_list)
+    families = direction_families(
+        [(edge.angle, edge.length) for edge in edges],
+        opts.angle_tolerance_deg,
+    )
+
+    axes: list[Segment] = []
+    bars: list[Segment] = []
+    for theta, indices in families:
+        e, n = _frame(theta)
+        candidates = _axis_candidates(edges, indices, theta, rib_width)
+
+        # group axis candidates that land on the same rib centre-line
+        candidates.sort(key=lambda item: item[0])
+        line_groups: list[list[tuple[float, float, float]]] = []
+        for cand in candidates:
+            if line_groups:
+                group_c = sum(item[0] for item in line_groups[-1]) / len(line_groups[-1])
+                if abs(cand[0] - group_c) <= opts.line_tolerance:
+                    line_groups[-1].append(cand)
+                    continue
+            line_groups.append([cand])
+
+        for group in line_groups:
+            c_line = sum(item[0] for item in group) / len(group)
+            merged = merge_intervals([(s0, s1) for _, s0, s1 in group], end_gap_tol)
+            merged = [
+                (s0, s1) for s0, s1 in merged if s1 - s0 > opts.min_segment_length
+            ]
+            if not merged:
+                continue
+            for s0, s1 in merged:
+                axes.append(_world_segment(e, n, c_line, s0, s1))
+
+            # stage 3: beam bands that cross this line.  Beam lines are trimmed
+            # at the form edges in the drawing, so each band is extended half its
+            # width past both ends to cover the joint with the beam it meets.
+            line_point = (n[0] * c_line, n[1] * c_line)
+            beam_intervals: list[tuple[float, float, Beam]] = []
+            for beam in beam_list:
+                interval = _beam_band_interval(
+                    beam, line_point, e, end_extension=beam.width / 2.0
+                )
+                if interval is not None:
+                    beam_intervals.append((interval[0], interval[1], beam))
+
+            cut = _subtract_intervals(
+                merged,
+                [(u, v) for u, v, _ in beam_intervals],
+            )
+            cut = [(s0, s1) for s0, s1 in cut if s1 - s0 > opts.min_segment_length]
+
+            # stage 4: join pieces that continue across a beam
+            joined = _join_across_beams(cut, beam_intervals, end_gap_tol, opts)
+            for s0, s1 in joined:
+                bars.append(_world_segment(e, n, c_line, s0, s1))
+
+    return WaffleRebarLayout(
+        rib_width=rib_width,
+        axes=axes,
+        bars=bars,
+        direction_families_deg=[theta for theta, _ in families],
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 3-4: beam band cutting and joining across beams
+# ═══════════════════════════════════════════════════════════════════════════
+
+def point_in_beam_band(
+    beam: Beam,
+    point: Point,
+    end_extension: float = 0.0,
+) -> bool:
+    """True when *point* lies inside the beam band (optionally extended at both ends)."""
+    length = beam.length
+    bx = (beam.p1[0] - beam.p0[0]) / length
+    by = (beam.p1[1] - beam.p0[1]) / length
+    dx = point[0] - beam.p0[0]
+    dy = point[1] - beam.p0[1]
+    along = dx * bx + dy * by
+    across = -dx * by + dy * bx
+    return -end_extension <= along <= length + end_extension and abs(across) <= beam.width / 2.0
+
+
+def _beam_band_interval(
+    beam: Beam,
+    line_point: Point,
+    line_dir: Point,
+    end_extension: float = 0.0,
+) -> tuple[float, float] | None:
+    """Interval of ``s`` where ``line_point + s*line_dir`` lies inside the beam band."""
+    length = beam.length
+    bx = (beam.p1[0] - beam.p0[0]) / length
+    by = (beam.p1[1] - beam.p0[1]) / length
+    mx, my = -by, bx
+    dx = line_point[0] - beam.p0[0]
+    dy = line_point[1] - beam.p0[1]
+
+    along = _linear_interval(
+        dx * bx + dy * by,
+        _dot(line_dir, (bx, by)),
+        -end_extension,
+        length + end_extension,
+    )
+    if along is None:
+        return None
+    half = beam.width / 2.0
+    across = _linear_interval(dx * mx + dy * my, _dot(line_dir, (mx, my)), -half, half)
+    if across is None:
+        return None
+    lo = max(along[0], across[0])
+    hi = min(along[1], across[1])
+    if hi - lo <= _EPS:
+        return None
+    return lo, hi
+
+
+def _gap_bridged_by_beam(
+    gap_start: float,
+    gap_end: float,
+    beam_intervals: Sequence[tuple[float, float, Beam]],
+    options: WaffleOptions,
+) -> bool:
+    """True when the gap lies across a beam band with both ends near its faces."""
+    for u, v, beam in beam_intervals:
+        tolerance = (
+            float(options.beam_gap_tolerance)
+            if options.beam_gap_tolerance is not None
+            else beam.width
+        )
+        if gap_end < u - _EPS or gap_start > v + _EPS:
+            continue  # the gap does not overlap the beam band
+        if gap_start >= u - tolerance and gap_end <= v + tolerance:
+            return True
+    return False
+
+
+def _join_across_beams(
+    intervals: Sequence[tuple[float, float]],
+    beam_intervals: Sequence[tuple[float, float, Beam]],
+    end_gap_tolerance: float,
+    options: WaffleOptions,
+) -> list[tuple[float, float]]:
+    """Merge sorted intervals when the gap is touched off by beams on both sides."""
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    joined: list[list[float]] = [[ordered[0][0], ordered[0][1]]]
+    for s0, s1 in ordered[1:]:
+        current = joined[-1]
+        gap = s0 - current[1]
+        if gap <= end_gap_tolerance:
+            current[1] = max(current[1], s1)
+            continue
+        if _gap_bridged_by_beam(current[1], s0, beam_intervals, options):
+            current[1] = max(current[1], s1)
+            continue
+        joined.append([s0, s1])
+    return [(a, b) for a, b in joined]
