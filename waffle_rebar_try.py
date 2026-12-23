@@ -60,6 +60,7 @@ four-corner polylines (the candidate form blocks).
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from collections import Counter
 from dataclasses import replace
@@ -267,25 +268,34 @@ def _schedule_to_listofer_rows(rows: list[ScheduleRow]) -> list:
 
     The listofer works in centimetres: the length and the hook tail of each
     row are passed in cm.  ``TU``/``TS`` keep their two-hook shape code and
-    leg lengths explicitly; ``TC`` is the closed-tie (link) shape.
+    leg lengths explicitly; ``TC`` is the closed-tie (link) shape.  The leg
+    lengths written on the shape sketch have no decimal digits: every leg is
+    rounded up to a whole centimetre, and the straight leg is the row length
+    minus the rounded legs, so the leg numbers still add up to the listed
+    length.
     """
     from civiltools.building.longitudinal_rebar_from_dwg import LongitudinalRebarData
 
     shape_types = {"TI": "I", "TL": "L", "TU": "U", "TS": "S", "TC": "I"}
     result = []
     for row in rows:
+        length_cm = row.length / 10.0
+        bend_cm = row.bend / 10.0
+        leg_cm = float(math.ceil(bend_cm - 1e-9)) if bend_cm > 0.0 else 0.0
         rebar = LongitudinalRebarData(
             count=int(row.count),
             diameter=int(round(row.diameter)),
-            length=row.length / 10.0,
+            length=length_cm,
             shape_type=shape_types.get(row.shape, "I"),
-            bend_length=row.bend / 10.0,
+            bend_length=bend_cm,
             pos="",
         )
-        if row.shape in ("TU", "TS"):
-            tail_cm = row.bend / 10.0
+        if row.shape == "TL":
+            rebar.shape_code = "TL"
+            rebar.shape_params = [leg_cm]
+        elif row.shape in ("TU", "TS"):
             rebar.shape_code = row.shape
-            rebar.shape_params = [tail_cm, tail_cm]
+            rebar.shape_params = [leg_cm, leg_cm]
         elif row.shape == "TC":
             rebar.shape_code = "TC"
         result.append(rebar)

@@ -742,3 +742,35 @@ def test_try_script_writes_the_three_plans_sheet(tmp_path, capsys):
     # summary rows of the existing listofer: total length, weight, percentage
     assert texts().count("TOTAL LENGTH (m)") == 3
     assert texts().count("GRAND TOTAL (Kg)") == 3
+
+
+def test_listofer_shape_legs_are_rounded_up_whole_centimetres():
+    """The numbers written on the listofer shape sketches have no decimals."""
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import waffle_rebar_try
+    from civiltools.building.longitudinal_rebar_from_dwg import LongitudinalRebarFromDwg
+    from civiltools.core.waffle_rebar import ScheduleRow
+
+    rows = [
+        ScheduleRow(14.0, "TL", 1410.0, 168.0, 1),  # 140.8 cm + hook 16.8 cm
+        ScheduleRow(14.0, "TU", 1410.0, 168.0, 1),
+        ScheduleRow(14.0, "TS", 1410.0, 168.0, 1),
+        ScheduleRow(14.0, "TI", 1410.0, 0.0, 1),
+        ScheduleRow(12.0, "TC", 160.0, 0.0, 1),
+    ]
+    rebars = waffle_rebar_try._schedule_to_listofer_rows(rows)
+    attrs = [LongitudinalRebarFromDwg._shape_attr_values(rd) for rd in rebars]
+    # every leg is rounded up to a whole cm and the legs still add up to L
+    assert attrs[0] == {"L1": "124", "L2": "17"}
+    assert attrs[1] == {"L1": "107", "L2": "17", "L3": "17"}
+    assert attrs[2] == {"L1": "107", "L2": "17", "L3": "17"}
+    assert attrs[3] == {"L1": "141"}
+    assert attrs[4] == {"L1": "16"}
+    for values in attrs:
+        for tag, text in values.items():
+            assert "." not in text, f"{tag}={text} has a decimal"
