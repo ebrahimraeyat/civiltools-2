@@ -508,7 +508,7 @@ def test_try_script_writes_bars_onto_the_plan(tmp_path, capsys):
     circles = list(links_doc.modelspace().query("CIRCLE[layer=='WAFFLE_LINKS']"))
     assert len(circles) == 4 * 2 * 8 + 6 * 12
     assert {round(c.dxf.radius, 6) for c in circles} == {0.025}  # 50 mm circle
-    assert "Links (d12 @ 150 mm, circle d=50 mm): 136 links" in output
+    assert "Links (d12 @ 150 mm, circle d=50 mm, length 47 cm): 136 links" in output
     on_vertical_rib = sorted(
         c.dxf.center.y for c in circles if abs(c.dxf.center.x - (-0.06)) < 1e-6
     )
@@ -728,7 +728,7 @@ def test_try_script_writes_the_three_plans_sheet(tmp_path, capsys):
         "4T14 L=439",  # 4 top vertical bars: 3120 + 2 * 632.9 = 4385.8 mm
         "4T8 L=253",  # 4 between-rib horizontal bars: 1800 + 2 * 361.7 = 2523.3 mm
         "3T8 L=385",  # 3 between-rib vertical bars: 3120 + 2 * 361.7 = 3843.3 mm
-        "136T12 L=16",  # 136 links: circumference of the 50 mm circle = 157 mm
+        "136T12 L=47",  # 136 links, default link bar length 47 cm
     } <= descriptions
 
     # the listofer shape blocks are inserted: TI straight and TC closed tie
@@ -804,3 +804,38 @@ def test_listofer_shape_legs_are_rounded_up_whole_centimetres():
     assert [rd.pos for rd in rebars] == ["1", "2", "3", "4", "5"]
     shifted = waffle_rebar_try._schedule_to_listofer_rows(rows[:2], pos_start=8)
     assert [rd.pos for rd in shifted] == ["8", "9"]
+
+
+def test_try_script_link_length_is_centimetres_with_auto_placeholder(tmp_path, capsys):
+    """--link-length takes cm (default 47); 'auto' is accepted but not implemented."""
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import waffle_rebar_try
+
+    source = tmp_path / "plan.dxf"
+    _build_two_panel_drawing().saveas(source)
+    assert waffle_rebar_try.build_parser().parse_args([str(source)]).link_length == (
+        pytest.approx(470.0)
+    )
+    base_args = [
+        str(source),
+        "--unit",
+        "m",
+        "--form-layer",
+        "3",
+        "--form-color",
+        "1",
+        "--beam-layer",
+        "3",
+        "--beam-color",
+        "3",
+        "--no-draw",
+    ]
+    assert waffle_rebar_try.main([*base_args, "--link-length", "40"]) == 0
+    assert "length 40 cm" in capsys.readouterr().out
+    assert waffle_rebar_try.main([*base_args, "--link-length", "auto"]) == 1
+    assert "auto link length is not implemented" in capsys.readouterr().out

@@ -1274,25 +1274,29 @@ def test_bar_schedule_validation():
 
 
 def test_link_schedule_row_is_the_closed_tie_of_all_links():
-    rows = link_schedule(100, 12.0, 50.0)
+    rows = link_schedule(100, 12.0, 470.0)
     assert len(rows) == 1
     row = rows[0]
     assert row.diameter == pytest.approx(12.0)
     assert row.shape == "TC"
-    # circumference of the 50 mm circle = 157.08 mm, rounded up to 16 cm
-    assert row.length == pytest.approx(160.0)
+    # the link bar length is given (default 47 cm = 470 mm)
+    assert row.length == pytest.approx(470.0)
     assert row.bend == pytest.approx(0.0)
     assert row.count == 100
-    assert row.total_length == pytest.approx(16000.0)
-    assert link_schedule(0, 12.0, 50.0) == []
+    assert row.total_length == pytest.approx(47000.0)
+    assert link_schedule(0, 12.0, 470.0) == []
+    # the length is rounded up to the length step
+    assert link_schedule(1, 12.0, 471.0)[0].length == pytest.approx(480.0)
 
 
 def test_link_schedule_validation():
     with pytest.raises(ValueError, match="count"):
-        link_schedule(-1, 12.0, 50.0)
+        link_schedule(-1, 12.0, 470.0)
     with pytest.raises(ValueError, match="diameter"):
-        link_schedule(1, 0.0, 50.0)
-    with pytest.raises(ValueError, match="circle_diameter"):
+        link_schedule(1, 0.0, 470.0)
+    with pytest.raises(ValueError, match="link_length"):
         link_schedule(1, 12.0, 0.0)
     with pytest.raises(ValueError, match="length_step"):
-        link_schedule(1, 12.0, 50.0, length_step=0.0)
+        link_schedule(1, 12.0, 470.0, length_step=0.0)
+    with pytest.raises(NotImplementedError, match="auto"):
+        link_schedule(1, 12.0, None)

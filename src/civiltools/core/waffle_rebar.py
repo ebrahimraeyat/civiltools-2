@@ -1764,29 +1764,34 @@ def stock_bar_schedule(
 def link_schedule(
     count: int,
     diameter: float,
-    circle_diameter: float,
+    link_length: float | None,
     *,
     length_step: float = 10.0,
 ) -> list[ScheduleRow]:
     """One listofer row for the rib links (سنجاقی) drawn as circles.
 
-    Each link is drawn in plan as a circle of *circle_diameter* mm; taken as
-    the link's closed shape, the row lists *count* bars of *diameter* mm with
-    shape ``"TC"`` (closed tie) whose length is the circle's circumference,
-    rounded up to *length_step*.  No row is returned when *count* is zero.
+    The links are drawn in plan as small circles; the listofer lists *count*
+    bars of *diameter* mm with shape ``"TC"`` (closed tie) whose length is
+    the given bar length *link_length* mm, rounded up to *length_step*.  No
+    row is returned when *count* is zero.  ``link_length=None`` is the
+    ``auto`` option (length derived from the geometry), not implemented yet
+    and rejected with :class:`NotImplementedError`.
     """
     if count < 0:
         raise ValueError("count must not be negative.")
     if diameter <= 0:
         raise ValueError("diameter must be positive.")
-    if circle_diameter <= 0:
-        raise ValueError("circle_diameter must be positive.")
+    if link_length is None:
+        raise NotImplementedError(
+            "auto link length is not implemented yet; pass a link length in mm."
+        )
+    if link_length <= 0:
+        raise ValueError("link_length must be positive.")
     if length_step <= 0:
         raise ValueError("length_step must be positive.")
     if count == 0:
         return []
-    length = math.pi * circle_diameter
-    steps = int(math.ceil(length / length_step - 1e-9))
+    steps = int(math.ceil(link_length / length_step - 1e-9))
     return [
         ScheduleRow(
             diameter=float(diameter),

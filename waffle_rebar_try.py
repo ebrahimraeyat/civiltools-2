@@ -26,8 +26,10 @@ What it does:
   third points of the span; over a lap the second bar is drawn parallel beside
   the first and jogs back to the rib line after the overlap;
 * places the rib links (سنجاقی) every ``--link-spacing`` mm along every rib
-  piece (default 150 mm, bar d12) and draws them as small circles in a
-  separate plan, ``<plan>_waffle_links.dxf``, on layer ``WAFFLE_LINKS``;
+  piece (default 150 mm, bar d12, bar length 47 cm) and draws them as small
+  circles in a separate plan, ``<plan>_waffle_links.dxf``, on layer
+  ``WAFFLE_LINKS``; ``--link-length`` takes the link bar length in cm (default
+  47) or ``auto`` (length from the geometry, not implemented yet);
 * prints a summary (forms, beams, rib width, axes, bars, length histogram,
   anchorage lengths and end counts, lap lengths and counts, link count);
 * writes ``<plan>_waffle_rebar.dxf`` next to the input, with the bottom bars
@@ -47,7 +49,7 @@ What it does:
   the stock bars actually drawn (a lapped bar is listed as its pieces, each
   within the 12 m stock, with the hooks of a bar end on its end piece and the
   pieces between laps straight), and the links are listed as one group of
-  closed ties (``TC``) whose length is the circumference of the drawn circle.
+  closed ties (``TC``) whose length is ``--link-length`` (default 47 cm).
   Pass ``--out``, ``--bottom-out``, ``--top-out``, ``--links-out`` or
   ``--plans-out`` to choose other files, or ``--no-draw`` to skip the output
   drawings.
@@ -403,6 +405,7 @@ def _write_plans_sheet(
     extra_diameter: float,
     link_diameter: float,
     link_circle_diameter: float,
+    link_length: float | None = 470.0,
     show_axes: bool,
 ) -> None:
     """Write the bottom, top and links plans side by side in one DXF.
@@ -507,7 +510,7 @@ def _write_plans_sheet(
             (extra_diameter, layers[TOP_EXTRA_LAYER]),
         ]
     )
-    link_rows = link_schedule(len(centres), link_diameter, link_circle_diameter)
+    link_rows = link_schedule(len(centres), link_diameter, link_length)
 
     # POS numbers run on through the three tables (bottom, top, links), so
     # every bar group of the sheet has its own POS
@@ -578,6 +581,7 @@ def run(
     link_spacing: float = 150.0,
     link_diameter: float = 12.0,
     link_circle_diameter: float = 50.0,
+    link_length: float | None = 470.0,
     links_out_path: str | Path | None = None,
     bottom_out_path: str | Path | None = None,
     top_out_path: str | Path | None = None,
@@ -674,11 +678,18 @@ def run(
         raise ValueError("link_diameter must be positive.")
     if link_circle_diameter <= 0:
         raise ValueError("link_circle_diameter must be positive.")
+    if link_length is None:
+        raise NotImplementedError(
+            "auto link length is not implemented yet; pass --link-length <cm>."
+        )
+    if link_length <= 0:
+        raise ValueError("link_length must be positive.")
     rib_pieces = [piece for member_pieces in layout.bar_pieces for piece in member_pieces]
     centres = link_centres(rib_pieces, link_spacing)
     print(
         f"Links (d{link_diameter:g} @ {link_spacing:g} mm, "
-        f"circle d={link_circle_diameter:g} mm): {len(centres)} links"
+        f"circle d={link_circle_diameter:g} mm, length {link_length / 10.0:g} cm): "
+        f"{len(centres)} links"
     )
 
     if out_path is not None:
@@ -730,6 +741,7 @@ def run(
             extra_diameter=extra_settings.bar_diameter,
             link_diameter=link_diameter,
             link_circle_diameter=link_circle_diameter,
+            link_length=link_length,
             show_axes=show_axes,
         )
         print(
@@ -752,7 +764,25 @@ def run(
         "link_centres": centres,
         "link_spacing": link_spacing,
         "link_diameter": link_diameter,
+        "link_length": link_length,
     }
+
+
+def _parse_link_length_cm(value: str) -> float | None:
+    """Parse ``--link-length``: a length in cm, or ``auto`` (returns ``None``).
+
+    ``auto`` is accepted as an option but not implemented yet: ``run`` raises
+    a clear error when it is selected.
+    """
+    text = str(value).strip()
+    if text.lower() == "auto":
+        return None
+    try:
+        return float(text) * 10.0
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid link length {value!r}: give centimetres (e.g. 47) or 'auto'"
+        ) from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -846,6 +876,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=50.0,
         help="Diameter of the circle drawn for a link in the links plan, mm (default 50)",
+    )
+    parser.add_argument(
+        "--link-length",
+        type=_parse_link_length_cm,
+        default=470.0,
+        metavar="CM|auto",
+        help="Length of one rib link (سنجاقی) bar, cm, or 'auto' "
+        "(not implemented yet) (default 47)",
     )
     parser.add_argument(
         "--stock-length", type=float, default=12000.0, help="Stock bar length, mm"
@@ -978,6 +1016,7 @@ def main(argv: list[str] | None = None) -> int:
             link_spacing=args.link_spacing,
             link_diameter=args.link_diameter,
             link_circle_diameter=args.link_circle_diameter,
+            link_length=args.link_length,
             links_out_path=links_out_path,
             bottom_out_path=bottom_out_path,
             top_out_path=top_out_path,
