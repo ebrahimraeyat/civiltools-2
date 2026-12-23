@@ -287,7 +287,7 @@ def _schedule_to_listofer_rows(rows: list[ScheduleRow]) -> list:
             diameter=int(round(row.diameter)),
             length=length_cm,
             shape_type=shape_types.get(row.shape, "I"),
-            bend_length=bend_cm,
+            bend_length=leg_cm,
             pos="",
         )
         if row.shape == "TL":
@@ -300,6 +300,27 @@ def _schedule_to_listofer_rows(rows: list[ScheduleRow]) -> list:
             rebar.shape_code = "TC"
         result.append(rebar)
     return result
+
+
+def _make_waffle_listofer_class():
+    """Return the listofer drawer subclass for the waffle tables.
+
+    The shared drawer formats the Bend column with one decimal (``16.8``);
+    the waffle listofer writes the hook legs as whole centimetres rounded up
+    (:func:`_schedule_to_listofer_rows`), so that column shows the same
+    integer as the shape sketch.
+    """
+    from civiltools.building.longitudinal_rebar_from_dwg import LongitudinalRebarFromDwg
+
+    class WaffleListofer(LongitudinalRebarFromDwg):
+        @staticmethod
+        def _longitudinal_row_values(row_no, rd, dias):
+            values = LongitudinalRebarFromDwg._longitudinal_row_values(row_no, rd, dias)
+            if rd.bend_length:
+                values[6] = str(int(round(rd.bend_length)))
+            return values
+
+    return WaffleListofer
 
 
 def _draw_schedule_table(
@@ -319,12 +340,11 @@ def _draw_schedule_table(
     *text_h* are already in drawing units.
     """
     from civiltools.building import longitudinal_rebar_from_dwg as listofer
-    from civiltools.building.longitudinal_rebar_from_dwg import LongitudinalRebarFromDwg
 
     rebars = _schedule_to_listofer_rows(rows)
     if not rebars:
         return y_top
-    drawer = LongitudinalRebarFromDwg(doc=msp.doc, block_scale=0.0)
+    drawer = _make_waffle_listofer_class()(doc=msp.doc, block_scale=0.0)
     dias = drawer._used_diameters(rebars)
     _headers, fixed = drawer._longitudinal_table_headers(dias)
     widths = [

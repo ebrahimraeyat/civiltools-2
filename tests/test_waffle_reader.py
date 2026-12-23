@@ -774,3 +774,10 @@ def test_listofer_shape_legs_are_rounded_up_whole_centimetres():
     for values in attrs:
         for tag, text in values.items():
             assert "." not in text, f"{tag}={text} has a decimal"
+    # the Bend column shows the same whole-centimetre value as the sketch
+    drawer = waffle_rebar_try._make_waffle_listofer_class()
+    bend_cells = [
+        drawer._longitudinal_row_values(i + 1, rd, [14, 12])[6]
+        for i, rd in enumerate(rebars)
+    ]
+    assert bend_cells == ["17", "17", "17", "0", "0"]
