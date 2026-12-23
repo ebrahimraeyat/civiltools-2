@@ -16,9 +16,11 @@ What it does:
   strip, through the form centres; ``--top-extra-count`` and
   ``--top-extra-diameter``), anchored and lapped like the top bars;
 * anchors every free bar end (ACI 318-19): the bar extends straight ``ld``
-  and, when it meets a beam-layer line within ``ld`` (beam face, slab edge,
-  opening outline), stops 40 mm before the first line and bends 90 degrees
-  along it (``12 db`` tail); ``--anchor-mode hook-all`` hooks every end;
+  from its end; when it runs into a beam it enters the beam and goes
+  straight ``ld`` inside it or bends 90 degrees at the far face minus the
+  cover (``12 db`` tail); when it meets a slab edge or an opening outline
+  that is not a beam it stops 40 mm before it and bends along it;
+  ``--anchor-mode hook-all`` hooks every end;
 * cuts bars longer than the stock length (12 m) into stock bars with tension
   lap splices, again per layer: top bars lap at midspan, bottom bars at the
   third points of the span; over a lap the second bar is drawn parallel beside
@@ -238,8 +240,12 @@ def run(
     top_settings = replace(base, top_bars=True)
     extra_settings = replace(base, top_bars=True, bar_diameter=extra_diameter)
     anchored = {
-        BOTTOM_LAYER: anchor_bar_ends(layout.bars, geometry.beam_lines, bottom_settings),
-        TOP_LAYER: anchor_bar_ends(layout.bars, geometry.beam_lines, top_settings),
+        BOTTOM_LAYER: anchor_bar_ends(
+            layout.bars, geometry.beam_lines, bottom_settings, geometry.beams
+        ),
+        TOP_LAYER: anchor_bar_ends(
+            layout.bars, geometry.beam_lines, top_settings, geometry.beams
+        ),
     }
     layer_settings = {BOTTOM_LAYER: bottom_settings, TOP_LAYER: top_settings}
     layers: dict[str, list[tuple[AnchoredBar, LappedBar]]] = {}
@@ -257,7 +263,9 @@ def run(
         count=extra_count,
         rib_width=layout.rib_width,
     )
-    anchored_extra = anchor_bar_ends(extra_bars, geometry.beam_lines, extra_settings)
+    anchored_extra = anchor_bar_ends(
+        extra_bars, geometry.beam_lines, extra_settings, geometry.beams
+    )
     lapped_extra = cut_bars_with_laps(
         [bar.segment for bar in anchored_extra], extra_pieces, extra_settings, lap_settings
     )
@@ -419,7 +427,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--cover",
         type=float,
         default=40.0,
-        help="Distance kept before the first obstacle line at a hook bend, mm",
+        help="Cover inside a beam (bend at the far face minus cover) and distance kept "
+        "before a slab edge or opening line at a hook bend, mm",
     )
     parser.add_argument(
         "--anchor-mode",

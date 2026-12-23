@@ -639,6 +639,159 @@ def test_anchorage_of_bars_cut_at_a_beam_in_the_lattice():
         assert [e.kind for e in anchored.ends] == ["straight", "straight"]
 
 
+def test_bars_join_across_a_beam_wider_than_the_join_limit():
+    # 700 mm beam at y = 1770 (faces 1420 / 2120); the rib pieces stop 280 mm
+    # below the near face and 310 mm above the far face.  The 1290 mm gap is
+    # wider than the 1 m join limit, but it is the beam band plus the form
+    # strip beside its faces: the rib runs into the beam from both sides.
+    bottom = _panel(0.0, 0.0, cols=3, rows=2)  # top rib end y = 1140
+    top = _panel(0.0, 2490.0, cols=3, rows=2)  # bottom rib end y = 2430
+    beam = Beam((-500.0, 1770.0), (2300.0, 1770.0), width=700.0)
+    assert 2430.0 - 1140.0 > WaffleOptions().bar_join_gap
+
+    layout = extract_rib_axes(bottom + top, [beam])
+    vertical = _vertical(layout.bars)
+    assert len(vertical) == 4
+    for segment in vertical:
+        assert segment.length == pytest.approx(3690.0)
+        assert min(segment.p0[1], segment.p1[1]) == pytest.approx(-60.0)
+        assert max(segment.p0[1], segment.p1[1]) == pytest.approx(3630.0)
+
+    # without the beam the same 1290 mm gap stays open
+    assert len(_vertical(extract_rib_axes(bottom + top).bars)) == 8
+
+
+def test_bars_do_not_join_when_the_pieces_stop_more_than_a_beam_width_away():
+    # same 700 mm beam, but the upper rib ends 720 mm past its far face: more
+    # than a beam width of strip on one side, so the gap is not the beam
+    bottom = _panel(0.0, 0.0, cols=3, rows=2)
+    top = _panel(0.0, 2900.0, cols=3, rows=2)  # bottom rib end y = 2840
+    beam = Beam((-500.0, 1770.0), (2300.0, 1770.0), width=700.0)
+
+    layout = extract_rib_axes(bottom + top, [beam])
+    vertical = _vertical(layout.bars)
+    assert len(vertical) == 8
+    assert all(segment.length == pytest.approx(1200.0) for segment in vertical)
+
+
+def test_a_beam_running_along_the_bar_does_not_bridge_a_gap():
+    # pieces 1200 mm apart on the same line, with a beam lying along that line
+    # between them: only a beam the bar crosses fills the gap
+    from civiltools.core.waffle_rebar import join_aligned_bars
+
+    pieces = [Segment((0.0, 0.0), (1000.0, 0.0)), Segment((2200.0, 0.0), (3200.0, 0.0))]
+    along = Beam((1000.0, 0.0), (2200.0, 0.0), width=600.0)
+    assert len(join_aligned_bars(pieces, None, [along])) == 2
+
+    across = Beam((1600.0, -1000.0), (1600.0, 1000.0), width=600.0)
+    joined = join_aligned_bars(pieces, None, [across])
+    assert len(joined) == 1
+    assert joined[0][0].length == pytest.approx(3200.0)
+    assert len(joined[0][1]) == 2
+
+
+def _beam_in_x(x_near: float, x_far: float) -> tuple[Beam, list[Segment]]:
+    """A vertical beam (axis along y) with faces at x_near / x_far and their lines."""
+    width = x_far - x_near
+    centre = 0.5 * (x_near + x_far)
+    beam = Beam((centre, -1000.0), (centre, 1000.0), width=width)
+    faces = [_face_line(x_near), _face_line(x_far)]
+    return beam, faces
+
+
+def test_bar_enters_a_wide_beam_straight_for_ld():
+    # faces 1250 / 1950 (700 mm beam): ld = 487 fits before the far face minus
+    # the 40 mm cover (660 mm), so the bar goes straight into the beam
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    beam, faces = _beam_in_x(1250.0, 1950.0)
+    [anchored] = anchor_bar_ends(
+        [bar], faces, AnchorageSettings(top_bars=False), [beam]
+    )
+    assert [e.kind for e in anchored.ends] == ["straight", "straight"]
+    assert anchored.ends[1].length == pytest.approx(LD_BOTTOM)
+    assert anchored.segment.p1 == pytest.approx((1250.0 + LD_BOTTOM, 0.0))
+    assert anchored.hooks == ()
+
+
+def test_bar_hooks_inside_a_narrow_beam_at_the_far_face():
+    # faces 1250 / 1650 (400 mm beam): 400 - 40 = 360 < ld, the bar runs to the
+    # far face minus the cover and bends 90 degrees along the beam
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    beam, faces = _beam_in_x(1250.0, 1650.0)
+    [anchored] = anchor_bar_ends(
+        [bar], faces, AnchorageSettings(top_bars=False), [beam]
+    )
+    assert [e.kind for e in anchored.ends] == ["straight", "hook"]
+    assert anchored.ends[1].length == pytest.approx(LDH)
+    assert anchored.segment.p1 == pytest.approx((1650.0 - 40.0, 0.0))
+    [hook] = anchored.hooks
+    assert hook.p0 == pytest.approx((1610.0, 0.0))
+    # the leg follows the beam axis (y), on the side with more beam left
+    assert hook.p1 == pytest.approx((1610.0, TAIL))
+    assert hook.length == pytest.approx(TAIL)
+
+
+def test_bottom_bar_reaches_straight_in_a_600_beam_while_the_top_bar_hooks():
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    beam, faces = _beam_in_x(1250.0, 1850.0)  # 600 - 40 = 560 mm of beam
+    [bottom] = anchor_bar_ends([bar], faces, AnchorageSettings(top_bars=False), [beam])
+    assert bottom.ends[1].kind == "straight"
+    assert bottom.segment.p1 == pytest.approx((1250.0 + LD_BOTTOM, 0.0))
+    assert bottom.hooks == ()
+
+    [top] = anchor_bar_ends([bar], faces, AnchorageSettings(top_bars=True), [beam])
+    assert top.ends[1].kind == "hook"
+    assert top.segment.p1 == pytest.approx((1850.0 - 40.0, 0.0))
+    assert top.hooks[0].p1 == pytest.approx((1810.0, TAIL))
+
+
+def test_a_line_in_front_of_the_beam_still_hooks_the_bar_before_it():
+    # an opening outline 100 mm before the beam's near face: the first line
+    # the bar meets is not the beam face, so the bar stops 40 mm before it
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    beam, faces = _beam_in_x(1250.0, 1950.0)
+    edge = _face_line(1150.0)
+    [anchored] = anchor_bar_ends(
+        [bar], [edge, *faces], AnchorageSettings(top_bars=False), [beam]
+    )
+    assert anchored.ends[1].kind == "hook"
+    assert anchored.segment.p1 == pytest.approx((1150.0 - 40.0, 0.0))
+    assert anchored.hooks[0].p1 == pytest.approx((1110.0, TAIL))
+
+
+def test_beam_face_within_tolerance_of_the_raw_line_is_still_entered():
+    # the raw face line sits 20 mm before the averaged beam band: the end
+    # still enters the beam rather than hooking before the line
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    beam, _ = _beam_in_x(1250.0, 1950.0)
+    face = _face_line(1230.0)
+    [anchored] = anchor_bar_ends(
+        [bar], [face], AnchorageSettings(top_bars=False), [beam]
+    )
+    assert anchored.ends[1].kind == "straight"
+    assert anchored.segment.p1 == pytest.approx((1250.0 + LD_BOTTOM, 0.0))
+
+
+def test_hook_all_mode_adds_a_leg_after_the_straight_ld_in_a_beam():
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    beam, faces = _beam_in_x(1250.0, 1950.0)
+    [anchored] = anchor_bar_ends(
+        [bar],
+        faces,
+        AnchorageSettings(top_bars=False, mode="hook_all"),
+        [beam],
+    )
+    assert [e.kind for e in anchored.ends] == ["hook", "hook"]
+    assert anchored.segment.p1 == pytest.approx((1250.0 + LD_BOTTOM, 0.0))
+    assert len(anchored.hooks) == 2
+    # the left end has nothing in its way: ld then the usual left-of-bar leg;
+    # the right end has reached into the beam: the leg follows the beam axis
+    assert anchored.hooks[0].p0 == pytest.approx((-LD_BOTTOM, 0.0))
+    assert anchored.hooks[0].p1 == pytest.approx((-LD_BOTTOM, TAIL))
+    assert anchored.hooks[1].p0 == pytest.approx((1250.0 + LD_BOTTOM, 0.0))
+    assert anchored.hooks[1].p1 == pytest.approx((1250.0 + LD_BOTTOM, TAIL))
+
+
 def test_anchorage_settings_validation_and_lengths():
     settings = AnchorageSettings(top_bars=False)
     assert settings.development_length() == pytest.approx(LD_BOTTOM)

@@ -235,6 +235,28 @@ def test_face_pairing_prefers_the_long_overlap_over_a_nearer_stray_line():
     assert beam.length == pytest.approx(10000.0, abs=1.0)
 
 
+def test_line_left_on_layer_zero_is_read_by_its_colour():
+    """A green slab-edge line drafted on layer 0 is a beam-layer line too."""
+    doc = _new_doc()
+    msp = doc.modelspace()
+    msp.add_line((12.4, 19.4), (12.4, 22.0), dxfattribs={"layer": "3"})
+    msp.add_line((13.0, 19.4), (13.0, 22.0), dxfattribs={"layer": "3"})
+    # the slab edge: layer 0, drawn in the beam colour (green)
+    msp.add_line((10.0, 19.0), (10.0, 23.0), dxfattribs={"layer": "0", "color": 3})
+    # distractors on layer 0: another colour, and ByLayer (white on layer 0)
+    msp.add_line((9.0, 19.0), (9.0, 23.0), dxfattribs={"layer": "0", "color": 1})
+    msp.add_line((8.0, 19.0), (8.0, 23.0), dxfattribs={"layer": "0"})
+    options = WaffleReadOptions(
+        unit="m", form_layer="3", beam_layers=("3",), beam_color=3
+    )
+    geo = read_waffle_document(doc, options)
+
+    xs = sorted(round(line.p0[0], 1) for line in geo.beam_lines)
+    assert xs == [10000.0, 12400.0, 13000.0]
+    # the edge line is a single line, not a pair: only the beam is detected
+    assert len(geo.beams) == 1
+
+
 def test_beam_band_that_covers_forms_is_discarded():
     doc = _new_doc()
     msp = doc.modelspace()
@@ -271,6 +293,41 @@ def test_beam_band_that_covers_forms_is_discarded():
         and abs(beam.p0[0] - 2700.0) < 1.0
         for beam in geo.beams
     )
+
+
+def test_beam_band_whose_end_extension_reaches_a_form_is_discarded():
+    """A short opening outline pairs into a band reaching the forms beside it."""
+    doc = _new_doc()
+    msp = doc.modelspace()
+    # 3 x 2 waffle forms at 0.6 m pitch, centres (0.24 / 0.84 / 1.44, 0.24 / 0.84)
+    for c in range(3):
+        for r in range(2):
+            cx = 240.0 + c * 600.0
+            cy = 240.0 + r * 600.0
+            msp.add_lwpolyline(
+                [
+                    ((cx - 240.0) / 1000.0, (cy - 240.0) / 1000.0),
+                    ((cx + 240.0) / 1000.0, (cy - 240.0) / 1000.0),
+                    ((cx + 240.0) / 1000.0, (cy + 240.0) / 1000.0),
+                    ((cx - 240.0) / 1000.0, (cy + 240.0) / 1000.0),
+                ],
+                close=True,
+                dxfattribs={"layer": "3", "color": 1},
+            )
+    # two 0.2 m lines 0.6 m apart: a small opening, not a beam.  The band
+    # itself (y -0.1..0.1) covers no form centre, but extended half its width
+    # (y -0.4..0.4) it reaches the centre of the form at (0.84, 0.24).
+    msp.add_line((0.54, -0.1), (0.54, 0.1), dxfattribs={"layer": "3", "color": 3})
+    msp.add_line((1.14, -0.1), (1.14, 0.1), dxfattribs={"layer": "3", "color": 3})
+    options = WaffleReadOptions(
+        unit="m", form_layer="3", form_color=1, beam_layers=("3",), beam_color=3
+    )
+    geo = read_waffle_document(doc, options)
+
+    assert len(geo.forms) == 6
+    assert geo.beams == []
+    # the lines stay as raw obstacles for the end anchorage
+    assert len(geo.beam_lines) == 2
 
 
 def test_beam_width_filter_rejects_other_pairs():

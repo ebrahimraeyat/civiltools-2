@@ -9,10 +9,13 @@ colour / block selectors.
 
 Beams are read from the user's beam layers, either as pairs of parallel face
 lines (the default: the centre-line and the width are derived) or as single
-centre-lines with an explicit width (``beam_mode="centerline"``).  Face pairs
-are accepted by longest shared overlap first, and a pair whose band would
-cover a waffle form is discarded — such a pair is two unrelated lines (an
-opening, a parapet, an edge strip), not a beam.
+centre-lines with an explicit width (``beam_mode="centerline"``).  Lines on
+the neutral layer ``0`` are selected by their colour alone when
+``beam_color`` is given (a slab edge left on layer 0 in the beam colour).
+Face pairs are accepted by longest shared overlap first, and a pair whose
+band (extended half its width at both ends) would cover a waffle form centre
+is discarded — such a pair is two unrelated lines (an opening, a parapet, an
+edge strip), not a beam.
 
 The raw lines of those layers are returned too (``WaffleGeometry.beam_lines``):
 the end anchorage in :mod:`civiltools.core.waffle_rebar` needs every line a
@@ -319,9 +322,15 @@ def _beam_band_contains_form(beam: Beam, forms: Sequence[FormRect]) -> bool:
 
     A beam band that swallows a form is not a real beam: it is two unrelated
     parallel lines (an opening, a parapet, an edge strip) that happen to be
-    a plausible width apart.  Real beams run between the form panels.
+    a plausible width apart.  Real beams run between the form panels.  The
+    band is extended half its width at both ends, as when the rib lines are
+    cut: the outline of a small opening drawn on the beam layer pairs into
+    bands whose end extension reaches the forms right beside the opening.
     """
-    return any(point_in_beam_band(beam, form.center) for form in forms)
+    return any(
+        point_in_beam_band(beam, form.center, end_extension=beam.width / 2.0)
+        for form in forms
+    )
 
 
 def _collect_beam_segments(
@@ -339,6 +348,14 @@ def _collect_beam_segments(
             return True
         return _effective_color(entity, _DEFAULT_COLOR, layer_colors) == options.beam_color
 
+    def selected(entity) -> bool:
+        layer = entity.dxf.layer.casefold()
+        if layer in layers:
+            return color_ok(entity)
+        # lines left on the neutral layer 0 are matched by their colour alone
+        # (drafting leftovers such as a slab edge drawn on layer 0 in green)
+        return layer == "0" and options.beam_color is not None and color_ok(entity)
+
     def add(p0: tuple[float, float], p1: tuple[float, float]) -> None:
         seg = Segment((p0[0] * scale, p0[1] * scale), (p1[0] * scale, p1[1] * scale))
         if seg.length > options.min_segment_length:
@@ -352,9 +369,7 @@ def _collect_beam_segments(
             add(p0, p1)
 
     for entity in msp:
-        if entity.dxf.layer.casefold() not in layers:
-            continue
-        if not color_ok(entity):
+        if not selected(entity):
             continue
         kind = entity.dxftype()
         if kind == "LINE":

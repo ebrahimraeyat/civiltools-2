@@ -14,15 +14,20 @@ straight bar lines:
    because the drawing trims beam lines at the form edges, not at the joint);
 4. bar pieces that continue each other are joined into one continuous bar:
    same direction, lateral offset within ``bar_join_tolerance`` and end-to-end
-   gap within ``bar_join_gap`` — so a piece is joined across a beam, and a
-   short gap is bridged, without looking at the beam at all;
+   gap within ``bar_join_gap``.  A wider gap is still bridged when a beam
+   crosses the line there and the pieces stop in the strip beside its faces
+   (at most one beam width past each face): the rib runs into the beam from
+   both sides, while a real opening leaves the pieces apart;
 5. every free end of a bar is anchored (``anchor_bar_ends``): the bar is
-   extended straight for ``ld`` from its end; if that extension meets a line
-   of the beam layer (beam face, slab edge, opening outline — no beam
-   detection is needed) the bar stops ``cover`` (40 mm) before the first such
-   line and bends 90 degrees along it for the hook tail ``12 db``; the
-   optional ``mode="hook_all"`` hooks every end, also when nothing is in the
-   way (straight ``ld``, then ``12 db``).  ``ld``, ``ldh`` and the tail come
+   extended by the tension development length ``ld``; if the extension runs
+   into a detected beam band the bar enters the beam — straight ``ld`` from
+   the near face when it fits before the far face minus ``cover``, otherwise
+   a 90-degree hook bent at the far face minus ``cover`` along the beam;
+   if it meets another line of the beam layer/colour (slab edge, opening
+   outline) the bar stops ``cover`` (40 mm) before that line and bends 90
+   degrees along it for the hook tail ``12 db``; the optional
+   ``mode="hook_all"`` hooks every end, also when nothing is in the way
+   (straight ``ld``, then ``12 db``).  ``ld``, ``ldh`` and the tail come
    from :mod:`civiltools.core.aci_rebar` (ACI 318-19, tension bars);
 6. bars longer than the stock length are cut into stock bars that overlap by
    the lap splice length (``cut_bars_with_laps``): the splices are placed at
@@ -63,6 +68,10 @@ _EPS = 1e-9
 
 #: |sin(angle)| below which a bar runs along an obstacle line instead of into it
 _CROSSING_DOT = 0.3
+
+#: How far (mm) a beam's averaged face may lie from the first obstacle line
+#: for that line to count as the beam's near face
+_BEAM_FACE_TOL = 25.0
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -699,7 +708,7 @@ def extract_rib_axes(
 
     # stage 4: join bar pieces that continue each other (same direction, lateral
     # offset within the tolerance, longitudinal gap within the limit)
-    joined_bars = join_aligned_bars(pieces, opts)
+    joined_bars = join_aligned_bars(pieces, opts, beam_list)
     return WaffleRebarLayout(
         rib_width=rib_width,
         axes=axes,
@@ -797,7 +806,7 @@ def extract_between_rib_bars(
             for s0, s1 in cut:
                 pieces.append(_world_segment(e, n, c_line, s0, s1))
 
-    joined_bars = join_aligned_bars(pieces, opts)
+    joined_bars = join_aligned_bars(pieces, opts, beam_list)
     return (
         [segment for segment, _ in joined_bars],
         [member_pieces for _, member_pieces in joined_bars],
@@ -883,9 +892,44 @@ def _beam_band_interval(
     return lo, hi
 
 
+def _gap_bridged_by_beam(
+    beams: Sequence[Beam],
+    line_point: Point,
+    line_dir: Point,
+    gap_lo: float,
+    gap_hi: float,
+) -> bool:
+    """True when a beam band crossing *line_dir* fills the gap ``[gap_lo, gap_hi]``.
+
+    The beam must cross the line (not run along it), its band must lie inside
+    the gap, and the gap must not reach more than the beam width past either
+    face: the pieces then stop in the strip between the form row and the beam
+    face, which is still the same rib continued across the beam.  A much
+    wider gap is an opening and is never bridged.
+    """
+    for beam in beams:
+        length = beam.length
+        if length <= _EPS:
+            continue
+        bx = (beam.p1[0] - beam.p0[0]) / length
+        by = (beam.p1[1] - beam.p0[1]) / length
+        if abs(_dot(line_dir, (-by, bx))) < _CROSSING_DOT:
+            continue
+        interval = _beam_band_interval(beam, line_point, line_dir, end_extension=beam.width / 2.0)
+        if interval is None:
+            continue
+        u, v = interval
+        if u < gap_lo - 1.0 or v > gap_hi + 1.0:
+            continue
+        if u - gap_lo <= beam.width + 1.0 and gap_hi - v <= beam.width + 1.0:
+            return True
+    return False
+
+
 def join_aligned_segments(
     segments: Sequence[Segment],
     options: WaffleOptions | None = None,
+    beams: Sequence[Beam] = (),
 ) -> list[Segment]:
     """Join bar pieces that continue each other into continuous bars.
 
@@ -895,15 +939,18 @@ def join_aligned_segments(
     (negative = overlap).  The pieces are processed from one end to the other
     and each one is attached to the nearest open bar end that qualifies, so a
     beam band in between or a slightly shifted panel does not break the bar.
-    Gaps are not filled across openings: a stair or lift shaft larger than the
-    gap limit leaves the pieces separate.
+    A wider gap is still bridged when it is a beam crossing the line with the
+    pieces stopping in the strip beside its faces (the rib runs into the beam
+    from both sides); otherwise gaps are not filled across openings: a stair
+    or lift shaft larger than the gap limit leaves the pieces separate.
     """
-    return [segment for segment, _ in join_aligned_bars(segments, options)]
+    return [segment for segment, _ in join_aligned_bars(segments, options, beams)]
 
 
 def join_aligned_bars(
     segments: Sequence[Segment],
     options: WaffleOptions | None = None,
+    beams: Sequence[Beam] = (),
 ) -> list[tuple[Segment, list[Segment]]]:
     """Like :func:`join_aligned_segments` but keeps the pieces of every bar.
 
@@ -916,6 +963,7 @@ def join_aligned_bars(
         return []
     tol = opts.bar_join_tolerance
     max_gap = opts.bar_join_gap
+    beam_list = list(beams)
 
     result: list[tuple[Segment, list[Segment]]] = []
     families = direction_families(
@@ -946,7 +994,12 @@ def join_aligned_bars(
                 if abs(c - bc) > tol:
                     continue
                 gap = s0 - b1
-                if gap > max_gap or s1 < b0:
+                if s1 < b0:
+                    continue
+                if gap > max_gap and not (
+                    beam_list
+                    and _gap_bridged_by_beam(beam_list, (n[0] * c, n[1] * c), e, b1, s0)
+                ):
                     continue
                 # attach to the nearest qualifying bar end
                 nearest = min(abs(gap), abs(s0 - b0))
@@ -1038,21 +1091,87 @@ def _hook_leg_direction(obstacle: Segment, hit: Point, bar_dir: Point) -> Point:
     return (dx, dy) if room_plus > room_minus else (-dx, -dy)
 
 
+def _beam_axis(beam: Beam) -> tuple[Point, Point]:
+    """Unit direction of the beam axis and its unit normal."""
+    length = beam.length
+    bx = (beam.p1[0] - beam.p0[0]) / length
+    by = (beam.p1[1] - beam.p0[1]) / length
+    return (bx, by), (-by, bx)
+
+
+def _first_beam_ahead(
+    beams: Sequence[Beam],
+    origin: Point,
+    direction: Point,
+    reach: float,
+) -> tuple[float, float, Beam] | None:
+    """Nearest beam band the ray ``origin + s * direction`` runs into up to *reach*.
+
+    Returns ``(u, v, beam)``: the interval of the ray inside the beam band
+    (``u`` the near face and ``v`` the far face, measured from *origin*; ``u``
+    may be negative when the end is already inside the band).  Beams the ray
+    runs along rather than across are ignored, as are bands lying behind the
+    end or whose near face is farther than *reach*.
+    """
+    best: tuple[float, float, Beam] | None = None
+    for beam in beams:
+        _, normal = _beam_axis(beam)
+        if abs(_dot(direction, normal)) < _CROSSING_DOT:
+            continue
+        interval = _beam_band_interval(beam, origin, direction, end_extension=beam.width / 2.0)
+        if interval is None:
+            continue
+        u, v = interval
+        if v <= _EPS or u > reach + _EPS:
+            continue
+        if best is None or u < best[0]:
+            best = (u, v, beam)
+    return best
+
+
+def _beam_leg_direction(beam: Beam, point: Point, bar_dir: Point) -> Point:
+    """Unit direction of the 90-degree hook leg at *point*, along the beam axis.
+
+    The leg is perpendicular to the bar and lies on the beam axis; the side
+    with more of the beam left (including the half-width joint extension) is
+    taken so the hook stays inside the beam.
+    """
+    axis, _ = _beam_axis(beam)
+    along = _dot((point[0] - beam.p0[0], point[1] - beam.p0[1]), axis)
+    extension = beam.width / 2.0
+    room_plus = beam.length + extension - along
+    room_minus = along + extension
+    side = axis if room_plus >= room_minus else (-axis[0], -axis[1])
+    perp = (-bar_dir[1], bar_dir[0])
+    if _dot(perp, side) >= 0.0:
+        return perp
+    return (-perp[0], -perp[1])
+
+
 def anchor_bar_ends(
     bars: Sequence[Segment],
     obstacles: Sequence[Segment],
     settings: AnchorageSettings | None = None,
+    beams: Sequence[Beam] = (),
 ) -> list[AnchoredBar]:
     """Stage 5: anchor both ends of every bar.
 
-    No beam detection is involved: *obstacles* are the raw lines of the beam
-    layer (beam faces, slab edges, opening outlines).  Each end of a bar is
-    extended straight for the tension development length ``ld``.
+    *obstacles* are the raw lines of the beam layer/colour (beam faces, slab
+    edges, opening outlines) and *beams* the detected beam bands among them.
+    Each end of a bar is extended by the tension development length ``ld``:
 
-    * If that extension meets an obstacle line, the bar stops ``cover``
-      (40 mm) before the first line it meets and bends 90 degrees along that
-      line with the standard hook tail ``12 db`` (``"hook"``).  A bar end that
-      already lies on a line hooks from the end itself.
+    * If the extension runs into a beam band, the bar enters the beam: it
+      goes straight for ``ld`` from the near face when that fits before the
+      far face minus ``cover`` (``"straight"``); otherwise it runs to the far
+      face minus ``cover`` and bends 90 degrees along the beam with the hook
+      tail ``12 db`` (``"hook"``).  With ``settings.mode == "hook_all"`` a 90
+      degree leg is added at the end of the straight ``ld`` as well, along
+      the beam.
+    * If it meets any other obstacle line — a slab edge or an opening outline
+      that is not the face of a beam — the bar stops ``cover`` (40 mm) before
+      the first line it meets and bends 90 degrees along that line
+      (``"hook"``).  A bar end that already lies on a line hooks from the end
+      itself.
     * Otherwise the bar is extended straight for ``ld`` (``"straight"``).
 
     With ``settings.mode == "hook_all"`` every end is hooked, also when
@@ -1063,6 +1182,7 @@ def anchor_bar_ends(
     ld = cfg.development_length()
     ldh = cfg.hooked_development_length()
     tail = cfg.hook_tail
+    beam_list = list(beams)
     anchored: list[AnchoredBar] = []
     for bar in bars:
         length = bar.length
@@ -1075,6 +1195,52 @@ def anchor_bar_ends(
         hooks: list[Segment] = []
         for index, origin, direction in ((0, bar.p0, (-ux, -uy)), (1, bar.p1, (ux, uy))):
             obstacle = _first_obstacle(obstacles, origin, direction, ld)
+            beam_support = _first_beam_ahead(beam_list, origin, direction, ld)
+            # the beam band starts at the first line the end meets (the face
+            # position of a paired beam is the average of its face lines)
+            if beam_support is not None and (
+                obstacle is None or beam_support[0] <= obstacle[0] + _BEAM_FACE_TOL
+            ):
+                u, v, beam = beam_support
+                band = v - u
+                if ld <= band - cfg.cover + _EPS:
+                    advance = u + ld
+                    if advance > 0.0:
+                        points[index] = (
+                            origin[0] + direction[0] * advance,
+                            origin[1] + direction[1] * advance,
+                        )
+                    if cfg.mode == "hook_all":
+                        leg = _beam_leg_direction(beam, points[index], direction)
+                        hooks.append(
+                            Segment(
+                                points[index],
+                                (
+                                    points[index][0] + leg[0] * tail,
+                                    points[index][1] + leg[1] * tail,
+                                ),
+                            )
+                        )
+                        ends.append(BarEnd(kind="hook", length=ldh))
+                    else:
+                        ends.append(BarEnd(kind="straight", length=ld))
+                    continue
+                # too narrow for a straight ld: bend at the far face minus
+                # the cover, inside the beam
+                advance = v - cfg.cover
+                bend = origin
+                if advance > 0.0:
+                    bend = (
+                        origin[0] + direction[0] * advance,
+                        origin[1] + direction[1] * advance,
+                    )
+                    points[index] = bend
+                leg = _beam_leg_direction(beam, bend, direction)
+                hooks.append(
+                    Segment(bend, (bend[0] + leg[0] * tail, bend[1] + leg[1] * tail))
+                )
+                ends.append(BarEnd(kind="hook", length=ldh))
+                continue
             if obstacle is not None:
                 t, line, hit = obstacle
                 advance = max(0.0, t - cfg.cover)
