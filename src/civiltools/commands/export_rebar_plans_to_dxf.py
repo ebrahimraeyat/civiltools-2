@@ -12,7 +12,7 @@ from civiltools.commands.base import BaseCommand, CommandResult
 class ExportRebarPlansToDxfCommand(BaseCommand):
     command_id = "export_rebar_plans_to_dxf"
     label = "Export Rebar Plans to DXF"
-    menu_path = "Tools"
+    menu_path = "Drawing"
     tooltip = "Draw beam rebar plans with the design moments and write them to a DXF"
     dialog_class = (
         "civiltools.gui.dialogs.export_rebar_plans_to_dxf_dialog."

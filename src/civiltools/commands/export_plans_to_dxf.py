@@ -12,7 +12,7 @@ from civiltools.commands.base import BaseCommand, CommandResult
 class ExportPlansToDxfCommand(BaseCommand):
     command_id = "export_plans_to_dxf"
     label = "Export Plans to DXF"
-    menu_path = "Tools"
+    menu_path = "Drawing"
     tooltip = "Draw every story plan and write it to a single DXF file"
     dialog_class = (
         "civiltools.gui.dialogs.export_plans_to_dxf_dialog.ExportPlansToDxfDialog"

@@ -66,12 +66,12 @@ def test_with_dxf_suffix(typed, expected):
     assert with_dxf_suffix(typed) == expected
 
 
-def test_command_is_registered_under_tools():
+def test_command_is_registered_under_drawing():
     from civiltools.commands import REGISTRY
 
     assert "export_plans_to_dxf" in REGISTRY
     cmd = REGISTRY["export_plans_to_dxf"]
-    assert cmd.menu_path == "Tools"
+    assert cmd.menu_path == "Drawing"
     assert cmd.dialog_class.endswith("ExportPlansToDxfDialog")
 
 

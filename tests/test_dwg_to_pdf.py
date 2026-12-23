@@ -64,12 +64,12 @@ def test_describe_order_is_empty_without_blocks():
 
 
 # ── the command ────────────────────────────────────────────────────────
-def test_command_is_registered_under_tools_and_needs_no_etabs():
+def test_command_is_registered_under_drawing_and_needs_no_etabs():
     from civiltools.commands import REGISTRY
 
     assert "dwg_to_pdf" in REGISTRY
     cmd = REGISTRY["dwg_to_pdf"]
-    assert cmd.menu_path == "Tools"
+    assert cmd.menu_path == "Drawing"
     assert cmd.requires_etabs is False
     assert cmd.dialog_class.endswith("DwgToPdfDialog")
 

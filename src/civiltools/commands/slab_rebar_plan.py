@@ -1,6 +1,6 @@
 """Slab Rebar Plan command — generate DXF plans with optimized reinforcement.
 
-Command registration for "Slab Rebar Plan" tool under Tools menu.
+Command registration for "Slab Rebar Plan" under the Drawing menu.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ class SlabRebarPlanCommand(BaseCommand):
 
     command_id = "slab_rebar_plan"
     label = "Slab Rebar Plan"
-    menu_path = "Tools"
+    menu_path = "Drawing"
     tooltip = (
         "Optimize slab reinforcement from ETABS design data, export DXF plans "
         "and the station summary table"

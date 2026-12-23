@@ -93,6 +93,7 @@ COMMAND_ICONS: dict[str, str] = {
     "expand_load_sets": "expand_area_load_sets.jpg",
     "export_plans_to_dxf": "dxf.svg",
     "export_rebar_plans_to_dxf": "beam_rebar.svg",
+    "export_steel_frame_plan_to_dxf": "dxf.svg",
     "load_combinations_to_f2k": "load_combinations_to_f2k.svg",
     "nonlinear_deflection_combinations": "create_load_combinations_for_nonlinear_deflection.svg",
     "optimization": "run_concrete_design.svg",

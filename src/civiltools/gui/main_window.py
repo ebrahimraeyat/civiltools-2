@@ -719,7 +719,9 @@ class MainWindow(QMainWindow):
 
         # ── Dynamic menus from REGISTRY ─────────────────────────────
         # Menu order matches civilTools: Edit, Control, Assign, Define, Tools, Shear Wall
-        menu_order = ["Edit", "Control", "Assign", "Define", "Tools", "Shear Wall", "Wind"]
+        menu_order = [
+            "Edit", "Control", "Assign", "Define", "Tools", "Drawing", "Shear Wall", "Wind",
+        ]
         menus: dict[str, Any] = {}
         nested: dict[str, Any] = {}
 
@@ -999,7 +1001,7 @@ class MainWindow(QMainWindow):
             "About",
             f"<h3>{__app_name__} {__version__}</h3>"
             "<p>Standalone structural engineering application.</p>"
-            f"<p><b>{n_cmds} commands</b> across 6 menus:</p>"
+            f"<p><b>{n_cmds} commands</b> across 8 menus:</p>"
             "<ul>"
             "<li><b>Edit:</b> Project Settings, Frame Sections</li>"
             "<li><b>Control:</b> Torsion, Drift, Joint Shear, Columns, "
@@ -1007,6 +1009,8 @@ class MainWindow(QMainWindow):
             "<li><b>Assign:</b> Earthquake Factor, Beam J, Modifiers, Ev, Wall Load</li>"
             "<li><b>Define:</b> Load Combinations, Spectrum, Section Cuts, Explode Seismic</li>"
             "<li><b>Tools:</b> Match Property, Offset, Report</li>"
+            "<li><b>Drawing:</b> Export Plans to DXF, Export Rebar Plans to DXF, "
+            "Export Steel Frame Plan to DXF, Slab Rebar Plan, DWG to PDF</li>"
             "<li><b>Shear Wall:</b> 25% Stiffness File</li>"
             "</ul>"
             "<p><b>Stack:</b> Python 3.12+ · PySide6 (Qt 6) · etabs_api</p>"

@@ -88,6 +88,7 @@ Last full comparison: 2026-12-14.
 | `civiltoos_dwg_to_pdf` | `py_widget/import_export/export_dwg_to_pdf.py` | `commands/dwg_to_pdf.py` | ⚠️ | Engine in `dxf/autocad_plot.py`: sorts the selected title blocks, plots each to a page and merges with pypdf. The original's raster preview (QtWebEngine + pdf2image) is replaced by a list of the sheets in plot order. Plot order keeps the original's sign convention. Columns are grouped by half a sheet width instead of `int()`. Sheet numbers are padded to the digit count of the total, reversed for RTL text styles, and cleared before each run. |
 | `civiltoos_export_plans_to_dxf` | `py_widget/import_export/export_plans_to_dxf.py` | `commands/export_plans_to_dxf.py` | ✅ | Dialog only collects the name and the two options; the drawing is `etabs_api.etabs_api_export.export_plans_to_dxf.export_to_dxf`. |
 | `civiltoos_export_rebar_plans_to_dxf` | `py_widget/import_export/export_rebar_plans_to_dxf.py` | `commands/export_rebar_plans_to_dxf.py` | ✅ | Dialog builds the `3~16+2~12` specs, the `plans/` file name and the frame list; the drawing is `etabs_api_export.export_plans_to_dxf.export_to_dxf_beam_rebars`. |
+| — (new) | `etabs_api.etabs_api_export.export_steel_frame_plan_to_dxf` | `commands/export_steel_frame_plan_to_dxf.py` | ✅ | Not in the FreeCAD addon. Dialog collects the file name (`plan/` folder), stories and options; the drawing is `etabs_api.etabs_api_export.export_steel_frame_plan_to_dxf`. |
 | `civiltoos_aparat_site` | — | ➖ | Opens a website. |
 
 ## Shear Wall / Report / Help

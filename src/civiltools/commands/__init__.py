@@ -61,10 +61,12 @@ from civiltools.commands import (  # noqa: E402, F401
     fast_listofer,
     listofer_checks,
     optimization,
-    slab_rebar_plan,
     zip_files,
+    # ── Drawing ─────────────────────────────────────────────────
     export_plans_to_dxf,
     export_rebar_plans_to_dxf,
+    export_steel_frame_plan_to_dxf,
+    slab_rebar_plan,
     dwg_to_pdf,
     # ── Shear Wall ──────────────────────────────────────────────
     shearwall_commands,

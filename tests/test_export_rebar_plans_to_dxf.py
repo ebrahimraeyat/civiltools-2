@@ -128,12 +128,12 @@ def test_all_mode_uses_every_beam_and_ignores_the_selection():
 
 
 # ── registration and the dialog ────────────────────────────────────────
-def test_command_is_registered_under_tools():
+def test_command_is_registered_under_drawing():
     from civiltools.commands import REGISTRY
 
     assert "export_rebar_plans_to_dxf" in REGISTRY
     cmd = REGISTRY["export_rebar_plans_to_dxf"]
-    assert cmd.menu_path == "Tools"
+    assert cmd.menu_path == "Drawing"
     assert cmd.dialog_class.endswith("ExportRebarPlansToDxfDialog")
 
 
