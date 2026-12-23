@@ -44,12 +44,14 @@ equal spacing between the two ribs.
 Stage 7 (``link_centres``) places the rib links (سنجاقی) along every rib piece
 at a regular spacing; they are drawn as small circles in a separate plan.
 
-Stage 8 (``bar_schedule``, ``link_schedule``) groups the anchored bars into
-listofer rows: same diameter, shape (straight ``TI``, one hook ``TL``, two
-hooks on the same side ``TU``, two hooks on opposite sides ``TS``) and cut
-length rounded up to a 1 cm step, with the counts summed.  A bar that is cut
-into stock pieces with a lap splice is listed once with its full anchored
-length (like a straight continuous bar).
+Stage 8 (``bar_schedule``, ``stock_bar_schedule``, ``link_schedule``) groups
+the bars into listofer rows: same diameter, shape (straight ``TI``, one hook
+``TL``, two hooks on the same side ``TU``, two hooks on opposite sides
+``TS``) and cut length rounded up to a 1 cm step, with the counts summed.
+The listofer is taken from the stock bars actually drawn: a bar cut at its
+lap splices is listed as its separate stock pieces, each no longer than the
+stock length, with the hooks of a bar end on the stock piece that holds that
+end and the lapped pieces in between straight.
 
 Everything is in millimetres; angles are in degrees (0 = +X, CCW).
 No DXF/COM/Qt imports: ``civiltools.dxf.waffle_reader`` feeds this module.
@@ -79,6 +81,9 @@ _CROSSING_DOT = 0.3
 #: How far (mm) a beam's averaged face may lie from the first obstacle line
 #: for that line to count as the beam's near face
 _BEAM_FACE_TOL = 25.0
+
+#: Distance (mm) within which a hook leg's start is taken to be a bar end
+_HOOK_MATCH_TOL = 1e-6
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -352,6 +357,21 @@ class AnchoredBar:
     def lines(self) -> tuple[Segment, ...]:
         """All plan segments of the bar: the bar line followed by its hook legs."""
         return (self.segment, *self.hooks)
+
+
+def hook_leg_lengths(bar: AnchoredBar) -> tuple[float, float]:
+    """Total hook-leg length at the ``p0`` end and the ``p1`` end of *bar*, mm.
+
+    A hook leg is bent from the bar end it starts at (``hook.p0`` equals that
+    end); ``(0.0, 0.0)`` for a bar with straight ends.
+    """
+    start = end = 0.0
+    for hook in bar.hooks:
+        if _dist(hook.p0, bar.segment.p0) <= _HOOK_MATCH_TOL:
+            start += hook.length
+        elif _dist(hook.p0, bar.segment.p1) <= _HOOK_MATCH_TOL:
+            end += hook.length
+    return start, end
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1402,6 +1422,7 @@ def split_bar_with_laps(
     laps: LapSettings | None = None,
     *,
     manual_centres: Sequence[float] | None = None,
+    hook_lengths: tuple[float, float] = (0.0, 0.0),
 ) -> LappedBar:
     """Cut one continuous (anchored) bar into stock bars with lap splices.
 
@@ -1412,7 +1433,10 @@ def split_bar_with_laps(
     ``laps.position_offset``.  A splice is placed only where the stock bar it
     ends still fits ``laps.stock_length``; otherwise the bar is cut at the
     stock length.  *manual_centres* (positions along the bar from its ``p0``)
-    replace the automatic placement for this bar.
+    replace the automatic placement for this bar.  *hook_lengths* are the
+    hook-leg lengths at the ``p0`` and ``p1`` ends of the bar
+    (:func:`hook_leg_lengths`): a stock bar must hold its straight part plus
+    the hook at its end within the stock length.
     """
     cfg = anchorage or AnchorageSettings()
     lap_cfg = laps or LapSettings()
@@ -1420,6 +1444,11 @@ def split_bar_with_laps(
     stock = lap_cfg.stock_length
     if stock <= lap:
         raise ValueError("stock_length must be greater than the lap length.")
+    hook_p0, hook_p1 = float(hook_lengths[0]), float(hook_lengths[1])
+    if hook_p0 < 0.0 or hook_p1 < 0.0:
+        raise ValueError("hook_lengths must not be negative.")
+    if stock <= lap + max(hook_p0, hook_p1) + _EPS:
+        raise ValueError("stock_length must exceed the lap length plus the end hook.")
     total = bar.length
     if total <= _EPS:
         raise ValueError("A zero-length bar has no laps to place.")
@@ -1430,7 +1459,7 @@ def split_bar_with_laps(
     def at(s: float, off: float = 0.0) -> Point:
         return (bar.p0[0] + ux * s + nx * off, bar.p0[1] + uy * s + ny * off)
 
-    if manual_centres is None and total <= stock + _EPS:
+    if manual_centres is None and total + hook_p0 + hook_p1 <= stock + _EPS:
         segment = Segment(bar.p0, bar.p1)
         polyline = (bar.p0, bar.p1)
         return LappedBar(
@@ -1447,18 +1476,23 @@ def split_bar_with_laps(
         if any(c < lap / 2.0 - _EPS or c > total - lap / 2.0 + _EPS for c in centres):
             raise ValueError("Manual splice centre is outside the bar.")
         intervals = _stock_intervals(total, centres, lap)
-        for a, b in intervals:
-            if b - a > stock + _EPS:
+        for index, (a, b) in enumerate(intervals):
+            head = hook_p0 if index == 0 else 0.0
+            tail = hook_p1 if index == len(intervals) - 1 else 0.0
+            if b - a + head + tail > stock + _EPS:
                 raise ValueError(
-                    f"Stock bar length {b - a:.0f} mm exceeds the stock length "
-                    f"{stock:.0f} mm; add or move a splice."
+                    f"Stock bar length {b - a + head + tail:.0f} mm exceeds the stock "
+                    f"length {stock:.0f} mm; add or move a splice."
                 )
     else:
         candidates = _preferred_splice_centres(bar, pieces, cfg.top_bars, lap_cfg.position_offset)
         centres = []
         start = 0.0
-        while total - start > stock + _EPS:
-            limit = start + stock - lap / 2.0
+        while True:
+            head = hook_p0 if start <= _EPS else 0.0
+            if total + hook_p1 - start + head <= stock + _EPS:
+                break
+            limit = start + stock - head - lap / 2.0
             feasible = [
                 c for c in candidates if start + lap / 2.0 + _EPS < c <= limit + _EPS
             ]
@@ -1497,19 +1531,31 @@ def cut_bars_with_laps(
     laps: LapSettings | None = None,
     *,
     manual_centres: Mapping[int, Sequence[float]] | None = None,
+    hook_lengths: Sequence[tuple[float, float]] | None = None,
 ) -> list[LappedBar]:
     """Stage 6: cut each continuous (anchored) bar into stock bars with laps.
 
     *bar_pieces* is :attr:`WaffleRebarLayout.bar_pieces` (one list per bar, in
     the same order as *bars*).  *manual_centres* maps the index of a bar to
     explicit splice centres (mm from its ``p0``) for bars whose laps the user
-    places by hand.
+    places by hand.  *hook_lengths* optionally gives per bar the hook-leg
+    lengths at its ``p0`` and ``p1`` ends (:func:`hook_leg_lengths`), so the
+    stock bars stay within the stock length including the end hooks.
     """
     if len(bars) != len(bar_pieces):
         raise ValueError("bars and bar_pieces must have the same length.")
+    if hook_lengths is not None and len(hook_lengths) != len(bars):
+        raise ValueError("bars and hook_lengths must have the same length.")
     manual = manual_centres or {}
     return [
-        split_bar_with_laps(bar, pieces, anchorage, laps, manual_centres=manual.get(index))
+        split_bar_with_laps(
+            bar,
+            pieces,
+            anchorage,
+            laps,
+            manual_centres=manual.get(index),
+            hook_lengths=(hook_lengths[index] if hook_lengths is not None else (0.0, 0.0)),
+        )
         for index, (bar, pieces) in enumerate(zip(bars, bar_pieces))
     ]
 
@@ -1617,38 +1663,25 @@ def bar_shape_code(bar: AnchoredBar) -> str:
     return "TU" if len(sides) == 1 else "TS"
 
 
-def bar_schedule(
-    groups: Sequence[tuple[float, Sequence[AnchoredBar]]],
-    *,
-    length_step: float = 10.0,
+def _schedule_rows(
+    entries: Sequence[tuple[float, AnchoredBar]],
+    length_step: float,
 ) -> list[ScheduleRow]:
-    """Group anchored bars into listofer rows (stage 8).
-
-    *groups* pairs each bar diameter (mm) with its bars — the continuous
-    anchored bars after stage 5, before they are cut into stock bars at the
-    lap splices, so a bar that will be lapped is listed once with its full
-    length like a straight continuous bar.  Bars are grouped by diameter,
-    shape (:func:`bar_shape_code`), hook leg length and cut length rounded up
-    to *length_step* (default 10 mm = 1 cm, the length precision of the
-    listofer table); bars that differ only by a few millimetres, such as the
-    slightly sloping beam lines, fall into one group.  Rows are ordered by
-    diameter, shape and length.
-    """
+    """Group ``(diameter, bar)`` entries into ordered listofer rows."""
     if length_step <= 0:
         raise ValueError("length_step must be positive.")
     buckets: dict[tuple[float, str, float, int], int] = {}
-    for diameter, bars in groups:
+    for diameter, bar in entries:
         if diameter <= 0:
             raise ValueError("bar diameter must be positive.")
-        for bar in bars:
-            if bar.segment.length <= _EPS:
-                continue
-            shape = bar_shape_code(bar)
-            cut = bar_cut_length(bar)
-            bend = max((hook.length for hook in bar.hooks), default=0.0)
-            steps = int(math.ceil(cut / length_step - 1e-9))
-            key = (round(float(diameter), 2), shape, round(bend, 2), steps)
-            buckets[key] = buckets.get(key, 0) + 1
+        if bar.segment.length <= _EPS:
+            continue
+        shape = bar_shape_code(bar)
+        cut = bar_cut_length(bar)
+        bend = max((hook.length for hook in bar.hooks), default=0.0)
+        steps = int(math.ceil(cut / length_step - 1e-9))
+        key = (round(float(diameter), 2), shape, round(bend, 2), steps)
+        buckets[key] = buckets.get(key, 0) + 1
     rows = [
         ScheduleRow(
             diameter=diameter,
@@ -1668,6 +1701,73 @@ def bar_schedule(
         )
     )
     return rows
+
+
+def bar_schedule(
+    groups: Sequence[tuple[float, Sequence[AnchoredBar]]],
+    *,
+    length_step: float = 10.0,
+) -> list[ScheduleRow]:
+    """Group anchored bars into listofer rows (stage 8).
+
+    *groups* pairs each bar diameter (mm) with its bars.  Bars are grouped by
+    diameter, shape (:func:`bar_shape_code`), hook leg length and cut length
+    rounded up to *length_step* (default 10 mm = 1 cm, the length precision
+    of the listofer table); bars that differ only by a few millimetres, such
+    as the slightly sloping beam lines, fall into one group.  Rows are ordered
+    by diameter, shape and length.  This lists each bar whole; the listofer
+    of the drawn bars is :func:`stock_bar_schedule`, which lists the stock
+    pieces a lapped bar is cut into.
+    """
+    entries = [(diameter, bar) for diameter, bars in groups for bar in bars]
+    return _schedule_rows(entries, length_step)
+
+
+def stock_bar_pieces(anchored: AnchoredBar, lapped: LappedBar) -> list[AnchoredBar]:
+    """The drawn stock bars of a lapped bar as separate anchored bars.
+
+    *lapped* cuts *anchored* at its lap splices; the hooks bent from the
+    ``p0`` end stay on the first stock bar and the hooks at the ``p1`` end
+    on the last one, so every stock piece carries the hooks it is drawn with
+    and the pieces in between are straight.
+    """
+    start_hooks = tuple(
+        hook for hook in anchored.hooks if _dist(hook.p0, anchored.segment.p0) <= _HOOK_MATCH_TOL
+    )
+    end_hooks = tuple(
+        hook for hook in anchored.hooks if _dist(hook.p0, anchored.segment.p1) <= _HOOK_MATCH_TOL
+    )
+    last = len(lapped.stock_bars) - 1
+    pieces: list[AnchoredBar] = []
+    for index, stock in enumerate(lapped.stock_bars):
+        hooks = (start_hooks if index == 0 else ()) + (end_hooks if index == last else ())
+        pieces.append(AnchoredBar(segment=stock.segment, ends=anchored.ends, hooks=hooks))
+    return pieces
+
+
+def stock_bar_schedule(
+    groups: Sequence[tuple[float, Sequence[tuple[AnchoredBar, LappedBar]]]],
+    *,
+    length_step: float = 10.0,
+) -> list[ScheduleRow]:
+    """Group the stock bars actually drawn into listofer rows (stage 8).
+
+    *groups* pairs each bar diameter (mm) with its ``(anchored, lapped)``
+    bars as drawn.  Every stock bar of :func:`stock_bar_pieces` — the pieces
+    a continuous bar is cut into at its lap splices, each within the stock
+    length — is one entry: an end piece carries the hooks of the bar end it
+    holds (shape ``TL``/``TU``/``TS``) and the pieces between laps are
+    straight (``TI``), so a lapped bar is listed as its stock pieces, not as
+    one bar longer than the stock.  Grouping, rounding and ordering are as in
+    :func:`bar_schedule`.
+    """
+    entries = [
+        (diameter, piece)
+        for diameter, pairs in groups
+        for anchored, lapped in pairs
+        for piece in stock_bar_pieces(anchored, lapped)
+    ]
+    return _schedule_rows(entries, length_step)
 
 
 def link_schedule(

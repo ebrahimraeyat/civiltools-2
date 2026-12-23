@@ -24,10 +24,12 @@ from civiltools.core.waffle_rebar import (
     direction_families,
     extract_between_rib_bars,
     extract_rib_axes,
+    hook_leg_lengths,
     infer_rib_width,
     link_centres,
     link_schedule,
     split_bar_with_laps,
+    stock_bar_schedule,
 )
 
 FORM = 480.0
@@ -1172,18 +1174,72 @@ def test_bar_schedule_rows_are_ordered_and_totals_add_up():
     assert isinstance(tl, ScheduleRow)
 
 
-def test_bar_schedule_lists_a_lapped_bar_once_with_its_full_length():
-    # a 25 m straight bar is cut into three stock bars, but in the listofer it
-    # is one continuous straight bar of its full length
+def test_stock_bar_schedule_lists_the_drawn_stock_bars():
+    # a 25 m straight bar is cut into three stock bars; the listofer lists
+    # those three pieces (each within the 12 m stock), not the 25 m bar
+    anchorage = AnchorageSettings(top_bars=False)
+    lap = anchorage.lap_splice_length("B")
     bar = Segment((0.0, 0.0), (25000.0, 0.0))
-    lapped = split_bar_with_laps(bar, [], AnchorageSettings(top_bars=False))
+    lapped = split_bar_with_laps(bar, [], anchorage)
     assert len(lapped.stock_bars) == 3
     anchored = _anchored((0.0, 0.0), (25000.0, 0.0))
-    rows = bar_schedule([(14.0, [anchored])])
-    assert len(rows) == 1
-    assert rows[0].shape == "TI"
-    assert rows[0].count == 1
-    assert rows[0].length == pytest.approx(25000.0)
+    rows = stock_bar_schedule([(14.0, [(anchored, lapped)])])
+    assert [r.shape for r in rows] == ["TI", "TI"]
+    assert [r.count for r in rows] == [1, 2]
+    # the two full stock bars and the remainder 25 m - 2 * 12 m + 2 * lap
+    assert rows[0].length == pytest.approx(math.ceil((1000.0 + 2.0 * lap) / 10.0 - 1e-9) * 10.0)
+    assert rows[1].length == pytest.approx(12000.0)
+    assert max(r.length for r in rows) <= 12000.0
+    assert sum(r.count for r in rows) == 3
+
+
+def test_stock_bar_schedule_puts_the_end_hooks_on_the_end_pieces():
+    anchorage = AnchorageSettings(top_bars=False)
+    bar = Segment((0.0, 0.0), (25000.0, 0.0))
+    lapped = split_bar_with_laps(bar, [], anchorage, hook_lengths=(168.0, 168.0))
+    anchored = _anchored(
+        (0.0, 0.0),
+        (25000.0, 0.0),
+        (((0.0, 0.0), (0.0, 168.0)), ((25000.0, 0.0), (25000.0, 168.0))),
+    )
+    assert hook_leg_lengths(anchored) == pytest.approx((168.0, 168.0))
+    assert hook_leg_lengths(_anchored((0.0, 0.0), (1000.0, 0.0))) == (0.0, 0.0)
+    rows = stock_bar_schedule([(14.0, [(anchored, lapped)])])
+    last_cut = lapped.stock_bars[-1].length + 168.0
+    last_row = math.ceil(last_cut / 10.0 - 1e-9) * 10.0
+    # first piece: hook at p0 only; middle piece: straight; last piece: hook at p1
+    assert sorted((r.shape, int(round(r.length)), r.count) for r in rows) == [
+        ("TI", 12000, 1),
+        ("TL", int(round(last_row)), 1),
+        ("TL", 12000, 1),
+    ]
+    assert all(r.length <= 12000.0 for r in rows)
+    assert all(r.bend == pytest.approx(168.0) for r in rows if r.shape == "TL")
+
+
+def test_stock_bars_stay_within_the_stock_length_including_the_end_hooks():
+    # 11900 mm straight + a 168 mm hook exceeds the 12 m stock: it is cut so
+    # both pieces (with their hooks) fit the stock
+    anchorage = AnchorageSettings(top_bars=False)
+    bar = Segment((0.0, 0.0), (11900.0, 0.0))
+    lapped = split_bar_with_laps(bar, [], anchorage, hook_lengths=(168.0, 0.0))
+    assert len(lapped.stock_bars) == 2
+    assert lapped.stock_bars[0].length + 168.0 == pytest.approx(12000.0)
+    lap = anchorage.lap_splice_length("B")
+    # the second bar starts half a lap before the overlap, so it reaches the
+    # bar end with a lap of overlap: 11900 - (12000 - 168 - lap)
+    assert lapped.stock_bars[1].length == pytest.approx(11900.0 - (12000.0 - 168.0 - lap))
+    # without hooks the same bar is not cut
+    assert len(split_bar_with_laps(bar, [], anchorage).stock_bars) == 1
+    # manual splice positions are checked against stock + end hooks
+    with pytest.raises(ValueError, match="exceeds the stock"):
+        split_bar_with_laps(
+            bar,
+            [],
+            anchorage,
+            manual_centres=[11900.0 - 633.0 / 2.0 - 10.0],
+            hook_lengths=(168.0, 0.0),
+        )
 
 
 def test_bar_schedule_counts_a_lattice_of_bars_by_shape():

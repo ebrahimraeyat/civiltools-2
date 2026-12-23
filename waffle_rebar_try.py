@@ -43,10 +43,11 @@ What it does:
   listofer table below it.  The tables use the app's listofer drawer
   (:class:`civiltools.building.longitudinal_rebar_from_dwg.LongitudinalRebarFromDwg`):
   bars are grouped by diameter, shape (straight / one hook / U / Z) and cut
-  length rounded up to 1 cm, with counts summed; a bar that is lapped is
-  listed once with its full length like a straight continuous bar, and the
-  links are listed as one group of closed ties (``TC``) whose length is the
-  circumference of the drawn circle.
+  length rounded up to 1 cm, with counts summed; the listofer is taken from
+  the stock bars actually drawn (a lapped bar is listed as its pieces, each
+  within the 12 m stock, with the hooks of a bar end on its end piece and the
+  pieces between laps straight), and the links are listed as one group of
+  closed ties (``TC``) whose length is the circumference of the drawn circle.
   Pass ``--out``, ``--bottom-out``, ``--top-out``, ``--links-out`` or
   ``--plans-out`` to choose other files, or ``--no-draw`` to skip the output
   drawings.
@@ -81,12 +82,13 @@ from civiltools.core.waffle_rebar import (  # noqa: E402
     WaffleOptions,
     WaffleRebarLayout,
     anchor_bar_ends,
-    bar_schedule,
     cut_bars_with_laps,
     extract_between_rib_bars,
     extract_rib_axes,
+    hook_leg_lengths,
     link_centres,
     link_schedule,
+    stock_bar_schedule,
 )
 from civiltools.dxf.waffle_reader import (  # noqa: E402
     WaffleReadOptions,
@@ -377,7 +379,9 @@ def _write_plans_sheet(
     each plan its listofer table is drawn with the existing listofer drawer
     (:class:`LongitudinalRebarFromDwg`): one row per group of bars with the
     same diameter, shape and length (cut length rounded up to 1 cm), counts
-    summed, lapped bars listed once with their full anchored length.
+    summed.  The rows come from the stock bars actually drawn (each within
+    the stock length; a lapped bar is listed as its stock pieces with the
+    hooks of a bar end on its end piece).
     """
     from civiltools.building import longitudinal_rebar_from_dwg as listofer
 
@@ -461,13 +465,11 @@ def _write_plans_sheet(
         _add_axes(msp, layout.axes, unit_scale, offsets[0])
         _add_axes(msp, layout.axes, unit_scale, offsets[1])
 
-    bottom_rows = bar_schedule(
-        [(bottom_diameter, [anchored for anchored, _ in layers[BOTTOM_LAYER]])]
-    )
-    top_rows = bar_schedule(
+    bottom_rows = stock_bar_schedule([(bottom_diameter, layers[BOTTOM_LAYER])])
+    top_rows = stock_bar_schedule(
         [
-            (top_diameter, [anchored for anchored, _ in layers[TOP_LAYER]]),
-            (extra_diameter, [anchored for anchored, _ in layers[TOP_EXTRA_LAYER]]),
+            (top_diameter, layers[TOP_LAYER]),
+            (extra_diameter, layers[TOP_EXTRA_LAYER]),
         ]
     )
     link_rows = link_schedule(len(centres), link_diameter, link_circle_diameter)
@@ -561,7 +563,11 @@ def run(
     layers: dict[str, list[tuple[AnchoredBar, LappedBar]]] = {}
     for layer, bars in anchored.items():
         lapped = cut_bars_with_laps(
-            [bar.segment for bar in bars], layout.bar_pieces, layer_settings[layer], lap_settings
+            [bar.segment for bar in bars],
+            layout.bar_pieces,
+            layer_settings[layer],
+            lap_settings,
+            hook_lengths=[hook_leg_lengths(bar) for bar in bars],
         )
         layers[layer] = list(zip(bars, lapped))
 
@@ -577,7 +583,11 @@ def run(
         extra_bars, geometry.beam_lines, extra_settings, geometry.beams
     )
     lapped_extra = cut_bars_with_laps(
-        [bar.segment for bar in anchored_extra], extra_pieces, extra_settings, lap_settings
+        [bar.segment for bar in anchored_extra],
+        extra_pieces,
+        extra_settings,
+        lap_settings,
+        hook_lengths=[hook_leg_lengths(bar) for bar in anchored_extra],
     )
     layers[TOP_EXTRA_LAYER] = list(zip(anchored_extra, lapped_extra))
 
