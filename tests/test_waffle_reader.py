@@ -868,3 +868,48 @@ def test_closed_opening_outline_stops_the_bar_ends():
     assert anchored.ends[1].kind == "hook"
     assert anchored.segment.p1 == pytest.approx((2000.0 - 40.0, 0.0))
     assert anchored.hooks[0].p1 == pytest.approx((2000.0 - 40.0, 168.0))
+
+
+def test_beam_faces_on_several_layers_are_read_together():
+    """--beam-layer can name several layers, e.g. 3 and BEAM, of the beam colour."""
+    doc = _new_doc()
+    doc.layers.add("BEAM", color=3)
+    msp = doc.modelspace()
+    # one vertical beam on layer 3, another on layer BEAM (both ByLayer green)
+    msp.add_line((12.4, 19.4), (12.4, 22.0), dxfattribs={"layer": "3"})
+    msp.add_line((13.0, 19.4), (13.0, 22.0), dxfattribs={"layer": "3"})
+    msp.add_line((15.0, 19.4), (15.0, 22.0), dxfattribs={"layer": "BEAM"})
+    msp.add_line((15.6, 19.4), (15.6, 22.0), dxfattribs={"layer": "BEAM"})
+    options = WaffleReadOptions(
+        unit="m", form_layer="3", beam_layers=("3", "BEAM"), beam_color=3
+    )
+    geo = read_waffle_document(doc, options)
+    assert len(geo.beams) == 2
+    assert sorted(round(beam.p0[0]) for beam in geo.beams) == [12700, 15300]
+    # with only layer 3, the BEAM-layer pair is not read
+    only_3 = WaffleReadOptions(
+        unit="m", form_layer="3", beam_layers=("3",), beam_color=3
+    )
+    assert len(read_waffle_document(doc, only_3).beams) == 1
+
+
+def test_beam_layer_option_accepts_several_layers():
+    import waffle_rebar_try
+
+    parser = waffle_rebar_try.build_parser()
+    # several names after one option, the option repeated, or comma-separated
+    assert parser.parse_args(["plan.dxf", "--beam-layer", "3", "BEAM"]).beam_layer == [
+        "3",
+        "BEAM",
+    ]
+    assert parser.parse_args(
+        ["plan.dxf", "--beam-layer", "3", "--beam-layer", "BEAM"]
+    ).beam_layer == ["3", "BEAM"]
+    comma = parser.parse_args(["plan.dxf", "--beam-layer", "3,BEAM"]).beam_layer
+    assert waffle_rebar_try._split_layer_names(comma) == ("3", "BEAM")
+    assert waffle_rebar_try._split_layer_names(["3", "BEAM", "3"]) == ("3", "BEAM")
+    # other options after the layer list still parse
+    args = parser.parse_args(
+        ["plan.dxf", "--beam-layer", "3", "BEAM", "--beam-color", "3"]
+    )
+    assert args.beam_color == 3

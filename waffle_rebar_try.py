@@ -3,7 +3,11 @@
 Usage, from the repository root::
 
     python waffle_rebar_try.py plan.dxf --unit m --form-layer 3 --form-color 1 \\
-        --beam-layer 3 --beam-color 3
+        --beam-layer 3 BEAM --beam-color 3
+
+``--beam-layer`` takes one or more layer names (``--beam-layer 3 BEAM``,
+``--beam-layer 3,BEAM`` or the option repeated), so beam faces may live on
+several layers of the same colour.
 
 What it does:
 
@@ -801,9 +805,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--form-block", help="Block name (fnmatch wildcards) holding the outline")
     parser.add_argument(
         "--beam-layer",
-        action="append",
+        action="extend",
+        nargs="+",
         default=[],
-        help="Beam layer (repeat the option for several layers)",
+        metavar="LAYER",
+        help="Beam layer(s): several names after the option (--beam-layer 3 BEAM), "
+        "comma-separated (--beam-layer 3,BEAM) or the option repeated",
     )
     parser.add_argument("--beam-color", type=int, help="AutoCAD colour index of the beam entities")
     parser.add_argument(
@@ -932,6 +939,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _split_layer_names(values: list[str]) -> tuple[str, ...]:
+    """Split ``--beam-layer`` values on commas; keep order and drop duplicates."""
+    names: list[str] = []
+    for value in values:
+        for part in str(value).split(","):
+            name = part.strip()
+            if name and name not in names:
+                names.append(name)
+    return tuple(names)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.inspect:
@@ -942,7 +960,7 @@ def main(argv: list[str] | None = None) -> int:
         form_layer=args.form_layer,
         form_color=args.form_color,
         form_block=args.form_block,
-        beam_layers=tuple(args.beam_layer),
+        beam_layers=_split_layer_names(args.beam_layer),
         beam_color=args.beam_color,
         beam_mode=args.beam_mode,
         beam_width=args.beam_width,
