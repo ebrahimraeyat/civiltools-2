@@ -611,9 +611,35 @@ def test_both_ends_are_anchored_at_their_lines():
     assert anchored.segment.p1 == pytest.approx((5200.0 - 40.0, 0.0))
     assert [hook.length for hook in anchored.hooks] == pytest.approx([TAIL, TAIL])
     # the left bar end points to -x, so the left side of the bar is down: the
-    # hook at the left edge turns down; the right end turns up
+    # hook at the left edge turns down; the right hook is drawn on the same
+    # side (U shape), down too
     assert anchored.hooks[0].p1 == pytest.approx((-60.0, -TAIL))
-    assert anchored.hooks[1].p1 == pytest.approx((5160.0, TAIL))
+    assert anchored.hooks[1].p1 == pytest.approx((5160.0, -TAIL))
+
+
+def test_two_hooks_of_a_bar_are_drawn_on_the_same_side():
+    # two vertical beams with their long side opposite at the two ends: left
+    # end's more room is up, right end's is down.  The bar is anchored with
+    # its bends at the far faces minus cover, then the right leg is mirrored
+    # about its bend so both hooks point up (U shape)
+    bar = Segment((100.0, 0.0), (900.0, 0.0))
+    left = Beam((-300.0, -300.0), (-300.0, 2000.0), width=400.0)
+    right = Beam((1300.0, 300.0), (1300.0, -2000.0), width=400.0)
+    faces = [
+        Segment((-500.0, -1000.0), (-500.0, 3000.0)),
+        Segment((-100.0, -1000.0), (-100.0, 3000.0)),
+        Segment((1100.0, -1000.0), (1100.0, 3000.0)),
+        Segment((1500.0, -1000.0), (1500.0, 3000.0)),
+    ]
+    [anchored] = anchor_bar_ends([bar], faces, AnchorageSettings(top_bars=False), [left, right])
+    assert [e.kind for e in anchored.ends] == ["hook", "hook"]
+    left_hook, right_hook = anchored.hooks
+    assert left_hook.p0 == pytest.approx((-460.0, 0.0))
+    assert left_hook.p1 == pytest.approx((-460.0, TAIL))
+    assert right_hook.p0 == pytest.approx((1460.0, 0.0))
+    assert right_hook.p1 == pytest.approx((1460.0, TAIL))
+    assert [hook.length for hook in anchored.hooks] == pytest.approx([TAIL, TAIL])
+    assert bar_shape_code(anchored) == "TU"
 
 
 def test_anchorage_of_bars_cut_at_a_beam_in_the_lattice():

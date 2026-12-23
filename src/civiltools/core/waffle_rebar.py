@@ -27,7 +27,9 @@ straight bar lines:
    outline) the bar stops ``cover`` (40 mm) before that line and bends 90
    degrees along it for the hook tail ``12 db``; the optional
    ``mode="hook_all"`` hooks every end, also when nothing is in the way
-   (straight ``ld``, then ``12 db``).  ``ld``, ``ldh`` and the tail come
+   (straight ``ld``, then ``12 db``).  The two hooks of a bar are always
+   drawn on the same side (U shape): a hook that would fall on the other
+   side is mirrored about its bend.  ``ld``, ``ldh`` and the tail come
    from :mod:`civiltools.core.aci_rebar` (ACI 318-19, tension bars);
 6. bars longer than the stock length are cut into stock bars that overlap by
    the lap splice length (``cut_bars_with_laps``): the splices are placed at
@@ -1175,6 +1177,34 @@ def _beam_leg_direction(beam: Beam, point: Point, bar_dir: Point) -> Point:
     return (-perp[0], -perp[1])
 
 
+def _same_side_hooks(bar: Segment, hooks: Sequence[Segment]) -> tuple[Segment, ...]:
+    """Put the two hooks of one bar on the same side of the bar line (U shape).
+
+    Each end is anchored on its own (along the beam or obstacle line it meets,
+    towards the side with more room), so the two hook legs of a bar can end up
+    on opposite sides (S shape).  The plan and the listofer draw every
+    two-hook bar as a U: the hook at the ``p0`` end stays as anchored and,
+    when the ``p1`` end hook bends to the other side, it is mirrored about its
+    bend point: same bend, same leg length and same line, the other way along
+    it.
+    """
+    if len(hooks) != 2:
+        return tuple(hooks)
+    length = bar.length
+    if length <= _EPS:
+        return tuple(hooks)
+    ux = (bar.p1[0] - bar.p0[0]) / length
+    uy = (bar.p1[1] - bar.p0[1]) / length
+    first, second = hooks[0], hooks[1]
+    first_side = ux * (first.p1[1] - first.p0[1]) - uy * (first.p1[0] - first.p0[0])
+    second_side = ux * (second.p1[1] - second.p0[1]) - uy * (second.p1[0] - second.p0[0])
+    if first_side * second_side >= 0.0:
+        return (first, second)
+    bend = second.p0
+    flipped = Segment(bend, (2.0 * bend[0] - second.p1[0], 2.0 * bend[1] - second.p1[1]))
+    return (first, flipped)
+
+
 def anchor_bar_ends(
     bars: Sequence[Segment],
     obstacles: Sequence[Segment],
@@ -1204,6 +1234,11 @@ def anchor_bar_ends(
     With ``settings.mode == "hook_all"`` every end is hooked, also when
     nothing is in the way: the bar extends ``ld`` straight and then bends
     ``12 db`` perpendicular to itself (to the left of the bar direction).
+
+    When both ends of a bar are hooked and the two legs would fall on
+    opposite sides of the bar line (S shape), the leg at the ``p1`` end is
+    mirrored about its bend (:func:`_same_side_hooks`), so a two-hook bar is
+    always drawn as a U with both hooks on the same side.
     """
     cfg = settings or AnchorageSettings()
     ld = cfg.development_length()
@@ -1296,7 +1331,7 @@ def anchor_bar_ends(
             AnchoredBar(
                 segment=Segment(points[0], points[1]),
                 ends=(ends[0], ends[1]),
-                hooks=tuple(hooks),
+                hooks=_same_side_hooks(Segment(points[0], points[1]), hooks),
             )
         )
     return anchored
