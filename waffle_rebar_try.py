@@ -42,7 +42,7 @@ What it does:
   side by side in one drawing, spaced so they never overlap, each with its
   listofer table below it.  The tables use the app's listofer drawer
   (:class:`civiltools.building.longitudinal_rebar_from_dwg.LongitudinalRebarFromDwg`):
-  bars are grouped by diameter, shape (straight / one hook / U / Z) and cut
+  bars are grouped by diameter, shape (straight / one hook / U) and cut
   length rounded up to 1 cm, with counts summed; the listofer is taken from
   the stock bars actually drawn (a lapped bar is listed as its pieces, each
   within the 12 m stock, with the hooks of a bar end on its end piece and the
@@ -267,8 +267,9 @@ def _schedule_to_listofer_rows(rows: list[ScheduleRow], *, pos_start: int = 1) -
     """Convert schedule rows to the listofer's ``LongitudinalRebarData`` rows.
 
     The listofer works in centimetres: the length and the hook tail of each
-    row are passed in cm.  ``TU``/``TS`` keep their two-hook shape code and
-    leg lengths explicitly; ``TC`` is the closed-tie (link) shape.  The leg
+    row are passed in cm.  Two-hook rows keep their shape code ``TU`` and
+    leg lengths explicitly, drawn with both hooks on one side (U shape, not
+    the S shape); ``TC`` is the closed-tie (link) shape.  The leg
     lengths written on the shape sketch have no decimal digits: every leg is
     rounded up to a whole centimetre, and the straight leg is the row length
     minus the rounded legs, so the leg numbers still add up to the listed
@@ -277,7 +278,7 @@ def _schedule_to_listofer_rows(rows: list[ScheduleRow], *, pos_start: int = 1) -
     """
     from civiltools.building.longitudinal_rebar_from_dwg import LongitudinalRebarData
 
-    shape_types = {"TI": "I", "TL": "L", "TU": "U", "TS": "S", "TC": "I"}
+    shape_types = {"TI": "I", "TL": "L", "TU": "U", "TS": "U", "TC": "I"}
     result = []
     for index, row in enumerate(rows):
         length_cm = row.length / 10.0
@@ -295,7 +296,8 @@ def _schedule_to_listofer_rows(rows: list[ScheduleRow], *, pos_start: int = 1) -
             rebar.shape_code = "TL"
             rebar.shape_params = [leg_cm]
         elif row.shape in ("TU", "TS"):
-            rebar.shape_code = row.shape
+            # two hooks are always drawn on one side (U shape, never S)
+            rebar.shape_code = "TU"
             rebar.shape_params = [leg_cm, leg_cm]
         elif row.shape == "TC":
             rebar.shape_code = "TC"

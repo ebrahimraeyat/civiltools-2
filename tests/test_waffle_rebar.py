@@ -1126,7 +1126,8 @@ def test_schedule_shape_codes_follow_the_hook_legs():
         (1000.0, 0.0),
         (((0.0, 0.0), (0.0, -168.0)), ((1000.0, 0.0), (1000.0, 168.0))),
     )
-    assert bar_shape_code(opposite) == "TS"
+    # two hooks are always drawn on one side in the listofer (U, never S)
+    assert bar_shape_code(opposite) == "TU"
 
     # a bar drawn the other way round has the same shape class
     reversed_bar = _anchored(
@@ -1135,6 +1136,9 @@ def test_schedule_shape_codes_follow_the_hook_legs():
         (((0.0, 0.0), (0.0, 168.0)), ((1000.0, 0.0), (1000.0, 168.0))),
     )
     assert bar_shape_code(reversed_bar) == "TU"
+    # same diameter, length and hook length: U and Z hooks fall into one row
+    rows = bar_schedule([(14.0, [same_side, opposite])])
+    assert [(r.shape, r.count) for r in rows] == [("TU", 2)]
 
 
 def test_bar_schedule_groups_by_diameter_shape_and_rounded_length():

@@ -786,6 +786,8 @@ def test_listofer_shape_legs_are_rounded_up_whole_centimetres():
     assert attrs[0] == {"L1": "124", "L2": "17"}
     assert attrs[1] == {"L1": "107", "L2": "17", "L3": "17"}
     assert attrs[2] == {"L1": "107", "L2": "17", "L3": "17"}
+    # a row still coded TS is drawn as the U shape, never the S shape
+    assert LongitudinalRebarFromDwg._shape_block_name(rebars[2]) == "TU"
     assert attrs[3] == {"L1": "141"}
     assert attrs[4] == {"L1": "16"}
     for values in attrs:

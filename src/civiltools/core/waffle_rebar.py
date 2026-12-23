@@ -46,12 +46,12 @@ at a regular spacing; they are drawn as small circles in a separate plan.
 
 Stage 8 (``bar_schedule``, ``stock_bar_schedule``, ``link_schedule``) groups
 the bars into listofer rows: same diameter, shape (straight ``TI``, one hook
-``TL``, two hooks on the same side ``TU``, two hooks on opposite sides
-``TS``) and cut length rounded up to a 1 cm step, with the counts summed.
-The listofer is taken from the stock bars actually drawn: a bar cut at its
-lap splices is listed as its separate stock pieces, each no longer than the
-stock length, with the hooks of a bar end on the stock piece that holds that
-end and the lapped pieces in between straight.
+``TL``, two hooks always drawn on the same side ``TU``) and cut length
+rounded up to a 1 cm step, with the counts summed.  The listofer is taken
+from the stock bars actually drawn: a bar cut at its lap splices is listed
+as its separate stock pieces, each no longer than the stock length, with
+the hooks of a bar end on the stock piece that holds that end and the
+lapped pieces in between straight.
 
 Everything is in millimetres; angles are in degrees (0 = +X, CCW).
 No DXF/COM/Qt imports: ``civiltools.dxf.waffle_reader`` feeds this module.
@@ -1601,8 +1601,9 @@ def link_centres(
 # ═══════════════════════════════════════════════════════════════════════════
 
 #: Listofer shape codes in table order: straight (TI), one 90-degree hook
-#: (TL), two hooks on the same side (TU), two hooks on opposite sides (TS),
-#: closed tie / link (TC).
+#: (TL), two 90-degree hooks (TU, always drawn on the same side, U shape),
+#: closed tie / link (TC).  ``TS`` (hooks on opposite sides) is no longer
+#: produced; it stays in the order so older rows still sort after ``TU``.
 _SHAPE_ORDER = {"TI": 0, "TL": 1, "TU": 2, "TS": 3, "TC": 4}
 
 
@@ -1615,8 +1616,7 @@ class ScheduleRow:
 
     shape: str
     """Listofer shape code: ``"TI"`` straight, ``"TL"`` one hook, ``"TU"`` two
-    hooks on the same side, ``"TS"`` two hooks on opposite sides, ``"TC"``
-    closed tie / link."""
+    hooks (drawn on the same side, U shape), ``"TC"`` closed tie / link."""
 
     length: float
     """Cut length of one bar, mm: the straight line plus its hook legs, rounded
@@ -1642,25 +1642,16 @@ def bar_cut_length(bar: AnchoredBar) -> float:
 def bar_shape_code(bar: AnchoredBar) -> str:
     """Listofer shape code of an anchored bar, from its 90-degree hooks.
 
-    ``TI`` straight (no hook), ``TL`` one hook, ``TU`` two hooks on the same
-    side of the bar line, ``TS`` two hooks on opposite sides (Z shape).  The
-    hook legs are perpendicular to the bar line in plan.
+    ``TI`` straight (no hook), ``TL`` one hook, ``TU`` two hooks.  The
+    listofer sketch draws the two hooks of a bar on the same side (U shape,
+    whatever side each hook leg is drawn on in the plan), so a bar with two
+    hooks on opposite sides is also ``TU``, never the S shape ``TS``.
     """
     if not bar.hooks:
         return "TI"
     if len(bar.hooks) == 1:
         return "TL"
-    length = bar.segment.length
-    if length <= _EPS:
-        return "TU"
-    ux = (bar.segment.p1[0] - bar.segment.p0[0]) / length
-    uy = (bar.segment.p1[1] - bar.segment.p0[1]) / length
-    sides = set()
-    for hook in bar.hooks:
-        hx = hook.p1[0] - hook.p0[0]
-        hy = hook.p1[1] - hook.p0[1]
-        sides.add(ux * hy - uy * hx > 0.0)
-    return "TU" if len(sides) == 1 else "TS"
+    return "TU"
 
 
 def _schedule_rows(
@@ -1756,7 +1747,7 @@ def stock_bar_schedule(
     bars as drawn.  Every stock bar of :func:`stock_bar_pieces` — the pieces
     a continuous bar is cut into at its lap splices, each within the stock
     length — is one entry: an end piece carries the hooks of the bar end it
-    holds (shape ``TL``/``TU``/``TS``) and the pieces between laps are
+    holds (shape ``TL``/``TU``) and the pieces between laps are
     straight (``TI``), so a lapped bar is listed as its stock pieces, not as
     one bar longer than the stock.  Grouping, rounding and ordering are as in
     :func:`bar_schedule`.
