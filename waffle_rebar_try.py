@@ -263,7 +263,7 @@ def _import_schedule_blocks(doc) -> None:
     importer.finalize()
 
 
-def _schedule_to_listofer_rows(rows: list[ScheduleRow]) -> list:
+def _schedule_to_listofer_rows(rows: list[ScheduleRow], *, pos_start: int = 1) -> list:
     """Convert schedule rows to the listofer's ``LongitudinalRebarData`` rows.
 
     The listofer works in centimetres: the length and the hook tail of each
@@ -272,13 +272,14 @@ def _schedule_to_listofer_rows(rows: list[ScheduleRow]) -> list:
     lengths written on the shape sketch have no decimal digits: every leg is
     rounded up to a whole centimetre, and the straight leg is the row length
     minus the rounded legs, so the leg numbers still add up to the listed
-    length.
+    length.  The POS column numbers the groups of the sheet from *pos_start*,
+    one number per row.
     """
     from civiltools.building.longitudinal_rebar_from_dwg import LongitudinalRebarData
 
     shape_types = {"TI": "I", "TL": "L", "TU": "U", "TS": "S", "TC": "I"}
     result = []
-    for row in rows:
+    for index, row in enumerate(rows):
         length_cm = row.length / 10.0
         bend_cm = row.bend / 10.0
         leg_cm = float(math.ceil(bend_cm - 1e-9)) if bend_cm > 0.0 else 0.0
@@ -288,7 +289,7 @@ def _schedule_to_listofer_rows(rows: list[ScheduleRow]) -> list:
             length=length_cm,
             shape_type=shape_types.get(row.shape, "I"),
             bend_length=leg_cm,
-            pos="",
+            pos=str(pos_start + index),
         )
         if row.shape == "TL":
             rebar.shape_code = "TL"
@@ -332,16 +333,18 @@ def _draw_schedule_table(
     cell_h: float,
     text_h: float,
     title: str,
+    pos_start: int = 1,
 ) -> float:
     """Draw one listofer table with the existing longitudinal listofer drawer.
 
     Returns the y of the bottom of the table.  *scale* scales the listofer's
     column widths and row height (its ``scale`` parameter); *cell_h* and
-    *text_h* are already in drawing units.
+    *text_h* are already in drawing units.  *pos_start* is the POS number of
+    the first row.
     """
     from civiltools.building import longitudinal_rebar_from_dwg as listofer
 
-    rebars = _schedule_to_listofer_rows(rows)
+    rebars = _schedule_to_listofer_rows(rows, pos_start=pos_start)
     if not rebars:
         return y_top
     drawer = _make_waffle_listofer_class()(doc=msp.doc, block_scale=0.0)
@@ -504,10 +507,14 @@ def _write_plans_sheet(
     )
     link_rows = link_schedule(len(centres), link_diameter, link_circle_diameter)
 
+    # POS numbers run on through the three tables (bottom, top, links), so
+    # every bar group of the sheet has its own POS
+    top_start = 1 + len(bottom_rows)
+    link_start = top_start + len(top_rows)
     panels = (
-        ("BOTTOM BARS PLAN", "BOTTOM BARS LISTOFER", bottom_rows),
-        ("TOP BARS PLAN", "TOP BARS LISTOFER", top_rows),
-        ("LINKS (SENJAGHI) PLAN", "LINKS LISTOFER", link_rows),
+        ("BOTTOM BARS PLAN", "BOTTOM BARS LISTOFER", bottom_rows, 1),
+        ("TOP BARS PLAN", "TOP BARS LISTOFER", top_rows, top_start),
+        ("LINKS (SENJAGHI) PLAN", "LINKS LISTOFER", link_rows, link_start),
     )
     title_h = 2.0 * text_h
     content_ymin, content_ymax = ymin, ymax
@@ -517,13 +524,15 @@ def _write_plans_sheet(
             content_ymax = max(content_ymax, bounds[3])
     title_y = content_ymax + 2.0 * text_h
     table_top = content_ymin - 2.0 * cell_h
-    for index, (plan_title, table_title, rows) in enumerate(panels):
+    for index, (plan_title, table_title, rows, pos_start) in enumerate(panels):
         x0 = xmin + offsets[index]
         text = msp.add_text(
             plan_title, dxfattribs={"layer": TITLE_LAYER, "height": title_h}
         )
         text.set_placement((x0, title_y))
-        _draw_schedule_table(msp, rows, x0, table_top, scale, cell_h, text_h, table_title)
+        _draw_schedule_table(
+            msp, rows, x0, table_top, scale, cell_h, text_h, table_title, pos_start
+        )
 
     doc.saveas(str(out_path))
 

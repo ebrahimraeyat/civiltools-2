@@ -743,6 +743,23 @@ def test_try_script_writes_the_three_plans_sheet(tmp_path, capsys):
     assert texts().count("TOTAL LENGTH (m)") == 3
     assert texts().count("GRAND TOTAL (Kg)") == 3
 
+    # POS numbering runs on through the three tables: bottom rows 1-2,
+    # top rows 3-4-5-6 (d8 rows first, then d14), links row 7
+    pos_headers = [e for e in msp.query("TEXT") if e.dxf.text == "POS"]
+    assert len(pos_headers) == 3
+    pos_values = []
+    for header in pos_headers:
+        hx = header.dxf.align_point.x
+        hy = header.dxf.align_point.y
+        cells = [
+            (e.dxf.align_point.y, e.dxf.text)
+            for e in msp.query("TEXT")
+            if abs(e.dxf.align_point.x - hx) < 1e-6 and e.dxf.align_point.y < hy - 1e-6
+        ]
+        cells.sort(reverse=True)
+        pos_values.append([text for _, text in cells])
+    assert pos_values == [["1", "2"], ["3", "4", "5", "6"], ["7"]]
+
 
 def test_listofer_shape_legs_are_rounded_up_whole_centimetres():
     """The numbers written on the listofer shape sketches have no decimals."""
@@ -781,3 +798,7 @@ def test_listofer_shape_legs_are_rounded_up_whole_centimetres():
         for i, rd in enumerate(rebars)
     ]
     assert bend_cells == ["17", "17", "17", "0", "0"]
+    # POS numbers the groups from pos_start, one number per row
+    assert [rd.pos for rd in rebars] == ["1", "2", "3", "4", "5"]
+    shifted = waffle_rebar_try._schedule_to_listofer_rows(rows[:2], pos_start=8)
+    assert [rd.pos for rd in shifted] == ["8", "9"]
