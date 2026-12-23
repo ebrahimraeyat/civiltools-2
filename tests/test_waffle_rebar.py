@@ -8,18 +8,25 @@ import pytest
 
 from civiltools.core.waffle_rebar import (
     AnchorageSettings,
+    AnchoredBar,
+    BarEnd,
     Beam,
     FormRect,
     LapSettings,
+    ScheduleRow,
     Segment,
     WaffleOptions,
     anchor_bar_ends,
+    bar_cut_length,
+    bar_schedule,
+    bar_shape_code,
     cut_bars_with_laps,
     direction_families,
     extract_between_rib_bars,
     extract_rib_axes,
     infer_rib_width,
     link_centres,
+    link_schedule,
     split_bar_with_laps,
 )
 
@@ -1070,3 +1077,162 @@ def test_link_centres_validation():
         link_centres([Segment((0.0, 0.0), (1000.0, 0.0))], spacing=0.0)
     assert link_centres([], spacing=150.0) == []
     assert link_centres([Segment((0.0, 0.0), (100.0, 0.0))], spacing=150.0) == []
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 8: listofer (bar schedule) rows
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _anchored(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    hooks: tuple[tuple[tuple[float, float], tuple[float, float]], ...] = (),
+) -> AnchoredBar:
+    """An anchored bar with 90-degree hook legs given as ``(p0, p1)`` pairs."""
+    kinds = ["straight", "straight"]
+    if len(hooks) == 1:
+        kinds[1 if p1[0] >= p0[0] else 0] = "hook"
+    elif len(hooks) == 2:
+        kinds = ["hook", "hook"]
+    return AnchoredBar(
+        segment=Segment(p0, p1),
+        ends=(BarEnd(kinds[0]), BarEnd(kinds[1])),
+        hooks=tuple(Segment(a, b) for a, b in hooks),
+    )
+
+
+def test_schedule_shape_codes_follow_the_hook_legs():
+    straight = _anchored((0.0, 0.0), (1000.0, 0.0))
+    assert bar_shape_code(straight) == "TI"
+    assert bar_cut_length(straight) == pytest.approx(1000.0)
+
+    one_hook = _anchored((0.0, 0.0), (1000.0, 0.0), (((1000.0, 0.0), (1000.0, 168.0)),))
+    assert bar_shape_code(one_hook) == "TL"
+    assert bar_cut_length(one_hook) == pytest.approx(1168.0)
+
+    same_side = _anchored(
+        (0.0, 0.0),
+        (1000.0, 0.0),
+        (((0.0, 0.0), (0.0, 168.0)), ((1000.0, 0.0), (1000.0, 168.0))),
+    )
+    assert bar_shape_code(same_side) == "TU"
+    assert bar_cut_length(same_side) == pytest.approx(1336.0)
+
+    opposite = _anchored(
+        (0.0, 0.0),
+        (1000.0, 0.0),
+        (((0.0, 0.0), (0.0, -168.0)), ((1000.0, 0.0), (1000.0, 168.0))),
+    )
+    assert bar_shape_code(opposite) == "TS"
+
+    # a bar drawn the other way round has the same shape class
+    reversed_bar = _anchored(
+        (1000.0, 0.0),
+        (0.0, 0.0),
+        (((0.0, 0.0), (0.0, 168.0)), ((1000.0, 0.0), (1000.0, 168.0))),
+    )
+    assert bar_shape_code(reversed_bar) == "TU"
+
+
+def test_bar_schedule_groups_by_diameter_shape_and_rounded_length():
+    bars = [
+        _anchored((0.0, 0.0), (1000.0, 0.0)),
+        _anchored((0.0, 100.0), (1002.0, 100.0)),
+        _anchored((0.0, 200.0), (1004.0, 200.0)),
+        _anchored((0.0, 300.0), (500.0, 300.0)),
+        _anchored((0.0, 400.0), (1000.0, 400.0), (((1000.0, 400.0), (1000.0, 568.0)),)),
+    ]
+    rows = bar_schedule([(14.0, bars)])
+    # 500, 1000, and 1002/1004 -> 1010 (rounded up to 1 cm), same shape;
+    # the hooked bar is a different shape even with the same straight length
+    assert [(r.shape, round(r.length), r.count) for r in rows] == [
+        ("TI", 500, 1),
+        ("TI", 1000, 1),
+        ("TI", 1010, 2),
+        ("TL", 1170, 1),
+    ]
+
+
+def test_bar_schedule_rows_are_ordered_and_totals_add_up():
+    straight_14 = _anchored((0.0, 0.0), (1000.0, 0.0))
+    hook_14 = _anchored((0.0, 0.0), (2000.0, 0.0), (((2000.0, 0.0), (2000.0, 168.0)),))
+    straight_8 = _anchored((0.0, 0.0), (1000.0, 0.0))
+    rows = bar_schedule([(14.0, [straight_14, hook_14]), (8.0, [straight_8])])
+    assert [(r.diameter, r.shape) for r in rows] == [
+        (8.0, "TI"),
+        (14.0, "TI"),
+        (14.0, "TL"),
+    ]
+    tl = rows[2]
+    assert tl.length == pytest.approx(2170.0)
+    assert tl.bend == pytest.approx(168.0)
+    assert tl.count == 1
+    assert tl.total_length == pytest.approx(2170.0)
+    assert isinstance(tl, ScheduleRow)
+
+
+def test_bar_schedule_lists_a_lapped_bar_once_with_its_full_length():
+    # a 25 m straight bar is cut into three stock bars, but in the listofer it
+    # is one continuous straight bar of its full length
+    bar = Segment((0.0, 0.0), (25000.0, 0.0))
+    lapped = split_bar_with_laps(bar, [], AnchorageSettings(top_bars=False))
+    assert len(lapped.stock_bars) == 3
+    anchored = _anchored((0.0, 0.0), (25000.0, 0.0))
+    rows = bar_schedule([(14.0, [anchored])])
+    assert len(rows) == 1
+    assert rows[0].shape == "TI"
+    assert rows[0].count == 1
+    assert rows[0].length == pytest.approx(25000.0)
+
+
+def test_bar_schedule_counts_a_lattice_of_bars_by_shape():
+    forms = _panel()
+    beam = Beam((2000.0, -1000.0), (2000.0, 3000.0), width=400.0)
+    faces = [
+        Segment((1800.0, -1000.0), (1800.0, 3000.0)),
+        Segment((2200.0, -1000.0), (2200.0, 3000.0)),
+    ]
+    layout = extract_rib_axes(forms, [beam])
+    anchored = anchor_bar_ends(layout.bars, faces, AnchorageSettings(top_bars=False), [beam])
+    rows = bar_schedule([(14.0, anchored)])
+    assert sum(row.count for row in rows) == len(anchored)
+    for row in rows:
+        assert row.length >= 0.0 and row.length % 10.0 == 0.0
+    # the four horizontal ribs have hooks on the beam side, the four vertical
+    # ribs run along the beam faces and are straight
+    assert any(row.shape != "TI" for row in rows)
+    assert any(row.shape == "TI" for row in rows)
+
+
+def test_bar_schedule_validation():
+    with pytest.raises(ValueError, match="length_step"):
+        bar_schedule([(14.0, [])], length_step=0.0)
+    with pytest.raises(ValueError, match="diameter"):
+        bar_schedule([(0.0, [_anchored((0.0, 0.0), (1000.0, 0.0))])])
+    assert bar_schedule([]) == []
+
+
+def test_link_schedule_row_is_the_closed_tie_of_all_links():
+    rows = link_schedule(100, 12.0, 50.0)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.diameter == pytest.approx(12.0)
+    assert row.shape == "TC"
+    # circumference of the 50 mm circle = 157.08 mm, rounded up to 16 cm
+    assert row.length == pytest.approx(160.0)
+    assert row.bend == pytest.approx(0.0)
+    assert row.count == 100
+    assert row.total_length == pytest.approx(16000.0)
+    assert link_schedule(0, 12.0, 50.0) == []
+
+
+def test_link_schedule_validation():
+    with pytest.raises(ValueError, match="count"):
+        link_schedule(-1, 12.0, 50.0)
+    with pytest.raises(ValueError, match="diameter"):
+        link_schedule(1, 0.0, 50.0)
+    with pytest.raises(ValueError, match="circle_diameter"):
+        link_schedule(1, 12.0, 0.0)
+    with pytest.raises(ValueError, match="length_step"):
+        link_schedule(1, 12.0, 50.0, length_step=0.0)

@@ -1,5 +1,5 @@
 """
-Waffle-slab rebar skeleton — pure geometry (stages 1-6).
+Waffle-slab rebar skeleton — pure geometry (stages 1-8).
 
 A waffle (joist) floor is drawn as a field of form blocks (قالب‌ها); the ribs
 (تیرچه‌ها) are the strips between them and the rebar runs along the rib
@@ -43,6 +43,13 @@ equal spacing between the two ribs.
 
 Stage 7 (``link_centres``) places the rib links (سنجاقی) along every rib piece
 at a regular spacing; they are drawn as small circles in a separate plan.
+
+Stage 8 (``bar_schedule``, ``link_schedule``) groups the anchored bars into
+listofer rows: same diameter, shape (straight ``TI``, one hook ``TL``, two
+hooks on the same side ``TU``, two hooks on opposite sides ``TS``) and cut
+length rounded up to a 1 cm step, with the counts summed.  A bar that is cut
+into stock pieces with a lap splice is listed once with its full anchored
+length (like a straight continuous bar).
 
 Everything is in millimetres; angles are in degrees (0 = +X, CCW).
 No DXF/COM/Qt imports: ``civiltools.dxf.waffle_reader`` feeds this module.
@@ -1541,3 +1548,160 @@ def link_centres(
             s = (k + 0.5) * spacing
             centres.append((piece.p0[0] + ux * s, piece.p0[1] + uy * s))
     return centres
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 8: listofer (bar schedule) rows
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: Listofer shape codes in table order: straight (TI), one 90-degree hook
+#: (TL), two hooks on the same side (TU), two hooks on opposite sides (TS),
+#: closed tie / link (TC).
+_SHAPE_ORDER = {"TI": 0, "TL": 1, "TU": 2, "TS": 3, "TC": 4}
+
+
+@dataclass(frozen=True)
+class ScheduleRow:
+    """One listofer row (stage 8): a group of identical bars."""
+
+    diameter: float
+    """Bar diameter, mm."""
+
+    shape: str
+    """Listofer shape code: ``"TI"`` straight, ``"TL"`` one hook, ``"TU"`` two
+    hooks on the same side, ``"TS"`` two hooks on opposite sides, ``"TC"``
+    closed tie / link."""
+
+    length: float
+    """Cut length of one bar, mm: the straight line plus its hook legs, rounded
+    up to the length step."""
+
+    bend: float
+    """Hook leg length per bend, mm (0 when the bar has no hook)."""
+
+    count: int
+    """Number of bars in the group."""
+
+    @property
+    def total_length(self) -> float:
+        """Total cut length of the group, mm."""
+        return self.length * self.count
+
+
+def bar_cut_length(bar: AnchoredBar) -> float:
+    """Developed (cut) length of an anchored bar, mm: line plus hook legs."""
+    return bar.segment.length + sum(hook.length for hook in bar.hooks)
+
+
+def bar_shape_code(bar: AnchoredBar) -> str:
+    """Listofer shape code of an anchored bar, from its 90-degree hooks.
+
+    ``TI`` straight (no hook), ``TL`` one hook, ``TU`` two hooks on the same
+    side of the bar line, ``TS`` two hooks on opposite sides (Z shape).  The
+    hook legs are perpendicular to the bar line in plan.
+    """
+    if not bar.hooks:
+        return "TI"
+    if len(bar.hooks) == 1:
+        return "TL"
+    length = bar.segment.length
+    if length <= _EPS:
+        return "TU"
+    ux = (bar.segment.p1[0] - bar.segment.p0[0]) / length
+    uy = (bar.segment.p1[1] - bar.segment.p0[1]) / length
+    sides = set()
+    for hook in bar.hooks:
+        hx = hook.p1[0] - hook.p0[0]
+        hy = hook.p1[1] - hook.p0[1]
+        sides.add(ux * hy - uy * hx > 0.0)
+    return "TU" if len(sides) == 1 else "TS"
+
+
+def bar_schedule(
+    groups: Sequence[tuple[float, Sequence[AnchoredBar]]],
+    *,
+    length_step: float = 10.0,
+) -> list[ScheduleRow]:
+    """Group anchored bars into listofer rows (stage 8).
+
+    *groups* pairs each bar diameter (mm) with its bars — the continuous
+    anchored bars after stage 5, before they are cut into stock bars at the
+    lap splices, so a bar that will be lapped is listed once with its full
+    length like a straight continuous bar.  Bars are grouped by diameter,
+    shape (:func:`bar_shape_code`), hook leg length and cut length rounded up
+    to *length_step* (default 10 mm = 1 cm, the length precision of the
+    listofer table); bars that differ only by a few millimetres, such as the
+    slightly sloping beam lines, fall into one group.  Rows are ordered by
+    diameter, shape and length.
+    """
+    if length_step <= 0:
+        raise ValueError("length_step must be positive.")
+    buckets: dict[tuple[float, str, float, int], int] = {}
+    for diameter, bars in groups:
+        if diameter <= 0:
+            raise ValueError("bar diameter must be positive.")
+        for bar in bars:
+            if bar.segment.length <= _EPS:
+                continue
+            shape = bar_shape_code(bar)
+            cut = bar_cut_length(bar)
+            bend = max((hook.length for hook in bar.hooks), default=0.0)
+            steps = int(math.ceil(cut / length_step - 1e-9))
+            key = (round(float(diameter), 2), shape, round(bend, 2), steps)
+            buckets[key] = buckets.get(key, 0) + 1
+    rows = [
+        ScheduleRow(
+            diameter=diameter,
+            shape=shape,
+            length=steps * length_step,
+            bend=bend,
+            count=count,
+        )
+        for (diameter, shape, bend, steps), count in buckets.items()
+    ]
+    rows.sort(
+        key=lambda row: (
+            row.diameter,
+            _SHAPE_ORDER.get(row.shape, len(_SHAPE_ORDER)),
+            row.length,
+            row.bend,
+        )
+    )
+    return rows
+
+
+def link_schedule(
+    count: int,
+    diameter: float,
+    circle_diameter: float,
+    *,
+    length_step: float = 10.0,
+) -> list[ScheduleRow]:
+    """One listofer row for the rib links (سنجاقی) drawn as circles.
+
+    Each link is drawn in plan as a circle of *circle_diameter* mm; taken as
+    the link's closed shape, the row lists *count* bars of *diameter* mm with
+    shape ``"TC"`` (closed tie) whose length is the circle's circumference,
+    rounded up to *length_step*.  No row is returned when *count* is zero.
+    """
+    if count < 0:
+        raise ValueError("count must not be negative.")
+    if diameter <= 0:
+        raise ValueError("diameter must be positive.")
+    if circle_diameter <= 0:
+        raise ValueError("circle_diameter must be positive.")
+    if length_step <= 0:
+        raise ValueError("length_step must be positive.")
+    if count == 0:
+        return []
+    length = math.pi * circle_diameter
+    steps = int(math.ceil(length / length_step - 1e-9))
+    return [
+        ScheduleRow(
+            diameter=float(diameter),
+            shape="TC",
+            length=steps * length_step,
+            bend=0.0,
+            count=int(count),
+        )
+    ]

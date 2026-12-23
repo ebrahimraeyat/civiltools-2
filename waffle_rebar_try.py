@@ -35,10 +35,21 @@ What it does:
   on ``WAFFLE_BARS_TOP`` and the between-rib top bars as cyan lines on
   ``WAFFLE_BARS_TOP_EXTRA`` over the original plan (open it in AutoCAD to
   check the result); plus separate plans for the layers:
-  ``<plan>_waffle_bottom.dxf`` (bottom bars only) and
-  ``<plan>_waffle_top.dxf`` (top bars and between-rib top bars only).
-  Pass ``--out``, ``--bottom-out``, ``--top-out`` or ``--links-out`` to
-  choose other files, or ``--no-draw`` to skip the output drawings.
+  ``<plan>_waffle_bottom.dxf`` (bottom bars only),
+  ``<plan>_waffle_top.dxf`` (top bars and between-rib top bars only) and
+  ``<plan>_waffle_links.dxf`` (link circles only);
+* writes ``<plan>_waffle_plans.dxf``: the three plans (bottom, top and links)
+  side by side in one drawing, spaced so they never overlap, each with its
+  listofer table below it.  The tables use the app's listofer drawer
+  (:class:`civiltools.building.longitudinal_rebar_from_dwg.LongitudinalRebarFromDwg`):
+  bars are grouped by diameter, shape (straight / one hook / U / Z) and cut
+  length rounded up to 1 cm, with counts summed; a bar that is lapped is
+  listed once with its full length like a straight continuous bar, and the
+  links are listed as one group of closed ties (``TC``) whose length is the
+  circumference of the drawn circle.
+  Pass ``--out``, ``--bottom-out``, ``--top-out``, ``--links-out`` or
+  ``--plans-out`` to choose other files, or ``--no-draw`` to skip the output
+  drawings.
 
 Not sure which layer / colour to pass?  Run ``--inspect`` first: it lists the
 model-space layers with their entity counts and the blocks that contain closed
@@ -59,19 +70,23 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 import ezdxf  # noqa: E402
+from ezdxf import bbox  # noqa: E402
 
 from civiltools.core.waffle_rebar import (  # noqa: E402
     AnchorageSettings,
     AnchoredBar,
     LappedBar,
     LapSettings,
+    ScheduleRow,
     WaffleOptions,
     WaffleRebarLayout,
     anchor_bar_ends,
+    bar_schedule,
     cut_bars_with_laps,
     extract_between_rib_bars,
     extract_rib_axes,
     link_centres,
+    link_schedule,
 )
 from civiltools.dxf.waffle_reader import (  # noqa: E402
     WaffleReadOptions,
@@ -83,12 +98,14 @@ TOP_LAYER = "WAFFLE_BARS_TOP"
 TOP_EXTRA_LAYER = "WAFFLE_BARS_TOP_EXTRA"
 LINK_LAYER = "WAFFLE_LINKS"
 AXIS_LAYER = "WAFFLE_AXES"
+TITLE_LAYER = "WAFFLE_TITLE"
 LAYER_COLORS = {
     BOTTOM_LAYER: 2,  # yellow
     TOP_LAYER: 6,  # magenta
     TOP_EXTRA_LAYER: 4,  # cyan
     LINK_LAYER: 5,  # blue
     AXIS_LAYER: 8,  # grey
+    TITLE_LAYER: 7,  # white / black
 }
 
 
@@ -121,6 +138,62 @@ def inspect_dxf(path: str | Path) -> None:
                 break
 
 
+def _add_bars(
+    msp,
+    layer: str,
+    pairs: list[tuple[AnchoredBar, LappedBar]],
+    unit_scale: float,
+    offset: float = 0.0,
+) -> None:
+    """Draw the stock bars, lap jogs and hook legs of *pairs* on *layer*.
+
+    *offset* shifts everything along x, in drawing units (used to place the
+    same bars in a panel of the combined plan sheet).
+    """
+    for anchored, lapped in pairs:
+        for bar in lapped.stock_bars:
+            points = [
+                (p[0] / unit_scale + offset, p[1] / unit_scale) for p in bar.polyline
+            ]
+            if len(points) == 2:
+                msp.add_line(points[0], points[1], dxfattribs={"layer": layer})
+            else:
+                msp.add_lwpolyline(points, dxfattribs={"layer": layer})
+        for hook in anchored.hooks:
+            msp.add_line(
+                (hook.p0[0] / unit_scale + offset, hook.p0[1] / unit_scale),
+                (hook.p1[0] / unit_scale + offset, hook.p1[1] / unit_scale),
+                dxfattribs={"layer": layer},
+            )
+
+
+def _add_axes(msp, axes, unit_scale: float, offset: float = 0.0) -> None:
+    """Draw the rib axes on the axis layer, shifted along x by *offset*."""
+    for axis in axes:
+        msp.add_line(
+            (axis.p0[0] / unit_scale + offset, axis.p0[1] / unit_scale),
+            (axis.p1[0] / unit_scale + offset, axis.p1[1] / unit_scale),
+            dxfattribs={"layer": AXIS_LAYER},
+        )
+
+
+def _add_links(
+    msp,
+    centres: list[tuple[float, float]],
+    circle_diameter: float,
+    unit_scale: float,
+    offset: float = 0.0,
+) -> None:
+    """Draw one small circle per link, shifted along x by *offset*."""
+    radius = 0.5 * circle_diameter / unit_scale
+    for centre in centres:
+        msp.add_circle(
+            (centre[0] / unit_scale + offset, centre[1] / unit_scale),
+            radius,
+            dxfattribs={"layer": LINK_LAYER},
+        )
+
+
 def _write_output(
     source_path: str | Path,
     out_path: str | Path,
@@ -140,29 +213,10 @@ def _write_output(
     for name in layers:
         _ensure_layer(doc, name)
     for layer, pairs in layers.items():
-        for anchored, lapped in pairs:
-            for bar in lapped.stock_bars:
-                points = [
-                    (p[0] / unit_scale, p[1] / unit_scale) for p in bar.polyline
-                ]
-                if len(points) == 2:
-                    msp.add_line(points[0], points[1], dxfattribs={"layer": layer})
-                else:
-                    msp.add_lwpolyline(points, dxfattribs={"layer": layer})
-            for hook in anchored.hooks:
-                msp.add_line(
-                    (hook.p0[0] / unit_scale, hook.p0[1] / unit_scale),
-                    (hook.p1[0] / unit_scale, hook.p1[1] / unit_scale),
-                    dxfattribs={"layer": layer},
-                )
+        _add_bars(msp, layer, pairs, unit_scale)
     if show_axes:
         _ensure_layer(doc, AXIS_LAYER)
-        for axis in layout.axes:
-            msp.add_line(
-                (axis.p0[0] / unit_scale, axis.p0[1] / unit_scale),
-                (axis.p1[0] / unit_scale, axis.p1[1] / unit_scale),
-                dxfattribs={"layer": AXIS_LAYER},
-            )
+        _add_axes(msp, layout.axes, unit_scale)
     doc.saveas(str(out_path))
 
 
@@ -176,14 +230,269 @@ def _write_links_output(
     """Write the separate links (سنجاقی) plan: one small circle per link."""
     doc = ezdxf.readfile(str(source_path))
     _ensure_layer(doc, LINK_LAYER)
-    radius = 0.5 * circle_diameter / unit_scale
-    msp = doc.modelspace()
-    for centre in centres:
-        msp.add_circle(
-            (centre[0] / unit_scale, centre[1] / unit_scale),
-            radius,
-            dxfattribs={"layer": LINK_LAYER},
+    _add_links(doc.modelspace(), centres, circle_diameter, unit_scale)
+    doc.saveas(str(out_path))
+
+
+def _import_schedule_blocks(doc) -> None:
+    """Copy the listofer shape blocks (TI/TL/TU/TS/TC...) into *doc*."""
+    from ezdxf.addons import Importer
+
+    from civiltools.building.listofer_style import DEFAULT_LISTOFER_TEMPLATE
+    from civiltools.building.longitudinal_rebar_from_dwg import LongitudinalRebarFromDwg
+
+    path = Path(DEFAULT_LISTOFER_TEMPLATE)
+    if not path.exists():
+        return
+    template = ezdxf.readfile(str(path))
+    missing = [
+        name
+        for name in LongitudinalRebarFromDwg.TEMPLATE_BLOCK_NAMES
+        if LongitudinalRebarFromDwg._dxf_block_name(doc, name) is None
+    ]
+    if not missing:
+        return
+    importer = Importer(template, doc)
+    for name in missing:
+        real = LongitudinalRebarFromDwg._dxf_block_name(template, name)
+        if real is not None:
+            importer.import_block(real)
+    importer.finalize()
+
+
+def _schedule_to_listofer_rows(rows: list[ScheduleRow]) -> list:
+    """Convert schedule rows to the listofer's ``LongitudinalRebarData`` rows.
+
+    The listofer works in centimetres: the length and the hook tail of each
+    row are passed in cm.  ``TU``/``TS`` keep their two-hook shape code and
+    leg lengths explicitly; ``TC`` is the closed-tie (link) shape.
+    """
+    from civiltools.building.longitudinal_rebar_from_dwg import LongitudinalRebarData
+
+    shape_types = {"TI": "I", "TL": "L", "TU": "U", "TS": "S", "TC": "I"}
+    result = []
+    for row in rows:
+        rebar = LongitudinalRebarData(
+            count=int(row.count),
+            diameter=int(round(row.diameter)),
+            length=row.length / 10.0,
+            shape_type=shape_types.get(row.shape, "I"),
+            bend_length=row.bend / 10.0,
+            pos="",
         )
+        if row.shape in ("TU", "TS"):
+            tail_cm = row.bend / 10.0
+            rebar.shape_code = row.shape
+            rebar.shape_params = [tail_cm, tail_cm]
+        elif row.shape == "TC":
+            rebar.shape_code = "TC"
+        result.append(rebar)
+    return result
+
+
+def _draw_schedule_table(
+    msp,
+    rows: list[ScheduleRow],
+    x0: float,
+    y_top: float,
+    scale: float,
+    cell_h: float,
+    text_h: float,
+    title: str,
+) -> float:
+    """Draw one listofer table with the existing longitudinal listofer drawer.
+
+    Returns the y of the bottom of the table.  *scale* scales the listofer's
+    column widths and row height (its ``scale`` parameter); *cell_h* and
+    *text_h* are already in drawing units.
+    """
+    from civiltools.building import longitudinal_rebar_from_dwg as listofer
+    from civiltools.building.longitudinal_rebar_from_dwg import LongitudinalRebarFromDwg
+
+    rebars = _schedule_to_listofer_rows(rows)
+    if not rebars:
+        return y_top
+    drawer = LongitudinalRebarFromDwg(doc=msp.doc, block_scale=0.0)
+    dias = drawer._used_diameters(rebars)
+    _headers, fixed = drawer._longitudinal_table_headers(dias)
+    widths = [
+        width * scale for width in listofer.DEFAULT_LONGITUDINAL_TABLE_COL_WIDTHS
+    ] + [listofer.DEFAULT_LONGITUDINAL_TABLE_DIA_COL_WIDTH * scale for _ in dias]
+    return drawer._draw_one_longitudinal_table_dxf(
+        msp,
+        rebars,
+        x0,
+        y_top,
+        widths,
+        cell_h,
+        text_h,
+        dias,
+        fixed,
+        scale,
+        title=title,
+    )
+
+
+def _pairs_bounds(
+    pairs: list[tuple[AnchoredBar, LappedBar]],
+    unit_scale: float,
+) -> tuple[float, float, float, float] | None:
+    """Bounds ``(xmin, ymin, xmax, ymax)`` of the drawn bars and hooks."""
+    xs: list[float] = []
+    ys: list[float] = []
+    for anchored, lapped in pairs:
+        for bar in lapped.stock_bars:
+            for point in bar.polyline:
+                xs.append(point[0] / unit_scale)
+                ys.append(point[1] / unit_scale)
+        for hook in anchored.hooks:
+            xs.extend((hook.p0[0] / unit_scale, hook.p1[0] / unit_scale))
+            ys.extend((hook.p0[1] / unit_scale, hook.p1[1] / unit_scale))
+    if not xs:
+        return None
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _write_plans_sheet(
+    source_path: str | Path,
+    out_path: str | Path,
+    layout: WaffleRebarLayout,
+    layers: dict[str, list[tuple[AnchoredBar, LappedBar]]],
+    centres: list[tuple[float, float]],
+    *,
+    unit_scale: float,
+    bottom_diameter: float,
+    top_diameter: float,
+    extra_diameter: float,
+    link_diameter: float,
+    link_circle_diameter: float,
+    show_axes: bool,
+) -> None:
+    """Write the bottom, top and links plans side by side in one DXF.
+
+    The three panels are copies of the original drawing placed left to right
+    with a gap between their bounding boxes, so they never overlap; each
+    carries its own bars (bottom bars, top + between-rib top bars, link
+    circles) with the same layers and colours as the separate plans.  Below
+    each plan its listofer table is drawn with the existing listofer drawer
+    (:class:`LongitudinalRebarFromDwg`): one row per group of bars with the
+    same diameter, shape and length (cut length rounded up to 1 cm), counts
+    summed, lapped bars listed once with their full anchored length.
+    """
+    from civiltools.building import longitudinal_rebar_from_dwg as listofer
+
+    doc = ezdxf.readfile(str(source_path))
+    msp = doc.modelspace()
+    original = list(msp)
+    ext = bbox.extents(original)
+    if not ext.has_data:
+        raise ValueError("The source drawing has no entities to lay out.")
+    xmin, ymin = float(ext.extmin.x), float(ext.extmin.y)
+    xmax, ymax = float(ext.extmax.x), float(ext.extmax.y)
+    width, height = xmax - xmin, ymax - ymin
+    size = max(width, height)
+    if size <= 0.0:
+        raise ValueError("The source drawing has zero width and height.")
+
+    # the table scale: the widest table (top plan: two diameters) takes 45 %
+    # of the larger plan dimension; cell and text heights follow from it
+    base_table_width = (
+        sum(listofer.DEFAULT_LONGITUDINAL_TABLE_COL_WIDTHS)
+        + 2 * listofer.DEFAULT_LONGITUDINAL_TABLE_DIA_COL_WIDTH
+    )
+    scale = 0.45 * size / base_table_width
+    cell_h = listofer.DEFAULT_LONGITUDINAL_TABLE_CELL_H * scale
+    text_h = listofer.resolve_text_height(
+        scale,
+        None,
+        listofer.DEFAULT_LONGITUDINAL_TABLE_TEXT_FACTOR,
+        listofer.DEFAULT_LONGITUDINAL_TABLE_CELL_H,
+        0.0,
+    )
+    # each panel's footprint along x: the source drawing, its own bars and its
+    # listofer table (at most 45 % of the larger plan dimension wide), so the
+    # panels are spaced by their real extents and never overlap
+    table_width = 0.45 * size
+    radius_du = 0.5 * link_circle_diameter / unit_scale
+    link_xs = [centre[0] / unit_scale for centre in centres]
+    link_ys = [centre[1] / unit_scale for centre in centres]
+    link_bounds = (
+        (
+            min(link_xs) - radius_du,
+            min(link_ys) - radius_du,
+            max(link_xs) + radius_du,
+            max(link_ys) + radius_du,
+        )
+        if link_xs
+        else None
+    )
+    panel_bounds = (
+        _pairs_bounds(layers[BOTTOM_LAYER], unit_scale),
+        _pairs_bounds(layers[TOP_LAYER] + layers[TOP_EXTRA_LAYER], unit_scale),
+        link_bounds,
+    )
+    footprints: list[tuple[float, float]] = []
+    for bounds in panel_bounds:
+        lo, hi = xmin, xmax
+        if bounds is not None:
+            lo, hi = min(lo, bounds[0]), max(hi, bounds[2])
+        footprints.append((lo, max(hi, xmin + table_width)))
+    gap = 0.06 * size
+    offsets: list[float] = []
+    cursor = footprints[0][0]
+    for lo, hi in footprints:
+        offsets.append(cursor - lo)
+        cursor += (hi - lo) + gap
+    for offset in offsets[1:]:
+        for entity in original:
+            clone = entity.copy()
+            clone.translate(offset, 0.0, 0.0)
+            msp.add_entity(clone)
+
+    _import_schedule_blocks(doc)
+    for name in (BOTTOM_LAYER, TOP_LAYER, TOP_EXTRA_LAYER, LINK_LAYER, TITLE_LAYER):
+        _ensure_layer(doc, name)
+    _add_bars(msp, BOTTOM_LAYER, layers[BOTTOM_LAYER], unit_scale, offsets[0])
+    _add_bars(msp, TOP_LAYER, layers[TOP_LAYER], unit_scale, offsets[1])
+    _add_bars(msp, TOP_EXTRA_LAYER, layers[TOP_EXTRA_LAYER], unit_scale, offsets[1])
+    _add_links(msp, centres, link_circle_diameter, unit_scale, offsets[2])
+    if show_axes:
+        _ensure_layer(doc, AXIS_LAYER)
+        _add_axes(msp, layout.axes, unit_scale, offsets[0])
+        _add_axes(msp, layout.axes, unit_scale, offsets[1])
+
+    bottom_rows = bar_schedule(
+        [(bottom_diameter, [anchored for anchored, _ in layers[BOTTOM_LAYER]])]
+    )
+    top_rows = bar_schedule(
+        [
+            (top_diameter, [anchored for anchored, _ in layers[TOP_LAYER]]),
+            (extra_diameter, [anchored for anchored, _ in layers[TOP_EXTRA_LAYER]]),
+        ]
+    )
+    link_rows = link_schedule(len(centres), link_diameter, link_circle_diameter)
+
+    panels = (
+        ("BOTTOM BARS PLAN", "BOTTOM BARS LISTOFER", bottom_rows),
+        ("TOP BARS PLAN", "TOP BARS LISTOFER", top_rows),
+        ("LINKS (SENJAGHI) PLAN", "LINKS LISTOFER", link_rows),
+    )
+    title_h = 2.0 * text_h
+    content_ymin, content_ymax = ymin, ymax
+    for bounds in panel_bounds:
+        if bounds is not None:
+            content_ymin = min(content_ymin, bounds[1])
+            content_ymax = max(content_ymax, bounds[3])
+    title_y = content_ymax + 2.0 * text_h
+    table_top = content_ymin - 2.0 * cell_h
+    for index, (plan_title, table_title, rows) in enumerate(panels):
+        x0 = xmin + offsets[index]
+        text = msp.add_text(
+            plan_title, dxfattribs={"layer": TITLE_LAYER, "height": title_h}
+        )
+        text.set_placement((x0, title_y))
+        _draw_schedule_table(msp, rows, x0, table_top, scale, cell_h, text_h, table_title)
+
     doc.saveas(str(out_path))
 
 
@@ -229,6 +538,7 @@ def run(
     links_out_path: str | Path | None = None,
     bottom_out_path: str | Path | None = None,
     top_out_path: str | Path | None = None,
+    plans_out_path: str | Path | None = None,
 ) -> dict:
     """Read the plan, build the bars, print the summary and optionally draw them."""
     geometry = read_waffle_geometry(source_path, read_options)
@@ -356,6 +666,25 @@ def run(
             source_path, links_out_path, centres, link_circle_diameter, geometry.unit_scale
         )
         print(f"Output links drawing: {links_out_path}  (links on layer {LINK_LAYER})")
+    if out_path is not None and plans_out_path is not None:
+        _write_plans_sheet(
+            source_path,
+            plans_out_path,
+            layout,
+            layers,
+            centres,
+            unit_scale=geometry.unit_scale,
+            bottom_diameter=bottom_settings.bar_diameter,
+            top_diameter=top_settings.bar_diameter,
+            extra_diameter=extra_settings.bar_diameter,
+            link_diameter=link_diameter,
+            link_circle_diameter=link_circle_diameter,
+            show_axes=show_axes,
+        )
+        print(
+            f"Output plans sheet: {plans_out_path}  (bottom, top and links plans "
+            "side by side with listofer tables)"
+        )
     return {
         "forms": len(geometry.forms),
         "beams": len(geometry.beams),
@@ -377,7 +706,7 @@ def run(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Build waffle-slab rebar lines (stages 1-7) from a DXF plan."
+        description="Build waffle-slab rebar lines (stages 1-8) from a DXF plan."
     )
     parser.add_argument("dxf", help="Path to the DXF plan")
     parser.add_argument(
@@ -502,6 +831,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--top-out",
         help="Separate top-bar plan DXF (default: <plan>_waffle_top.dxf)",
     )
+    parser.add_argument(
+        "--plans-out",
+        help="Single DXF holding the bottom, top and links plans side by side, "
+        "each with its listofer table below it (default: <plan>_waffle_plans.dxf)",
+    )
     parser.add_argument("--show-axes", action="store_true", help="Also draw rib axes")
     parser.add_argument(
         "--no-draw", action="store_true", help="Do not write the output drawings"
@@ -538,6 +872,7 @@ def main(argv: list[str] | None = None) -> int:
     links_out_path: Path | None = None
     bottom_out_path: Path | None = None
     top_out_path: Path | None = None
+    plans_out_path: Path | None = None
     if not args.no_draw:
         out_path = (
             Path(args.out)
@@ -558,6 +893,11 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.top_out)
             if args.top_out
             else source.with_name(source.stem + "_waffle_top.dxf")
+        )
+        plans_out_path = (
+            Path(args.plans_out)
+            if args.plans_out
+            else source.with_name(source.stem + "_waffle_plans.dxf")
         )
     anchorage = AnchorageSettings(
         fy=args.fy,
@@ -590,6 +930,7 @@ def main(argv: list[str] | None = None) -> int:
             links_out_path=links_out_path,
             bottom_out_path=bottom_out_path,
             top_out_path=top_out_path,
+            plans_out_path=plans_out_path,
         )
     except Exception as exc:
         print(f"error: {exc}")

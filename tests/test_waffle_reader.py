@@ -632,3 +632,113 @@ def test_try_script_writes_bars_onto_the_plan(tmp_path, capsys):
     assert len(top_lines) == 30
     hook_lengths = [round((e.dxf.end - e.dxf.start).magnitude, 3) for e in top_lines]
     assert hook_lengths.count(0.168) == 20
+
+
+def test_try_script_writes_the_three_plans_sheet(tmp_path, capsys):
+    """One DXF: bottom, top and links plans side by side, a listofer below each."""
+    import sys
+    from pathlib import Path
+
+    from ezdxf import bbox
+
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import waffle_rebar_try
+
+    source = tmp_path / "plan.dxf"
+    _build_two_panel_drawing().saveas(source)
+    out = tmp_path / "plans.dxf"
+    rc = waffle_rebar_try.main(
+        [
+            str(source),
+            "--unit",
+            "m",
+            "--form-layer",
+            "3",
+            "--form-color",
+            "1",
+            "--beam-layer",
+            "3",
+            "--beam-color",
+            "3",
+            "--out",
+            str(tmp_path / "all.dxf"),
+            "--plans-out",
+            str(out),
+        ]
+    )
+    assert rc == 0
+    output = capsys.readouterr().out
+    assert "Output plans sheet:" in output
+
+    doc = ezdxf.readfile(out)
+    msp = doc.modelspace()
+
+    def layer_extents(layer: str):
+        entities = [e for e in msp if e.dxf.layer == layer]
+        assert entities, f"no entity on {layer}"
+        return bbox.extents(entities)
+
+    def texts() -> list[str]:
+        return [e.dxf.text for e in msp.query("TEXT")]
+
+    # three copies of the original drawing (2 beam lines each)
+    beam_lines = msp.query("LINE[layer=='3']")
+    assert len(beam_lines) == 6
+
+    # plan titles and listofer titles, one per panel
+    assert texts().count("BOTTOM BARS PLAN") == 1
+    assert texts().count("TOP BARS PLAN") == 1
+    assert texts().count("LINKS (SENJAGHI) PLAN") == 1
+    assert texts().count("BOTTOM BARS LISTOFER") == 1
+    assert texts().count("TOP BARS LISTOFER") == 1
+    assert texts().count("LINKS LISTOFER") == 1
+    assert texts().count("Row") == 3  # one table per panel
+
+    # the bars of each layer sit in their own panel: the x ranges do not overlap
+    bottom = layer_extents(waffle_rebar_try.BOTTOM_LAYER)
+    top = layer_extents(waffle_rebar_try.TOP_LAYER)
+    extra = layer_extents(waffle_rebar_try.TOP_EXTRA_LAYER)
+    links = layer_extents(waffle_rebar_try.LINK_LAYER)
+    assert bottom.extmax.x < top.extmin.x
+    assert top.extmax.x < links.extmin.x
+    assert top.extmin.x <= extra.extmin.x and extra.extmax.x <= top.extmax.x
+    assert links.extmax.x - links.extmin.x < top.extmax.x - top.extmin.x
+    assert len(msp.query(f"CIRCLE[layer=='{waffle_rebar_try.LINK_LAYER}']")) == 136
+    assert len(msp.query(f"LINE[layer=='{waffle_rebar_try.BOTTOM_LAYER}']")) == 10
+    assert len(msp.query(f"LINE[layer=='{waffle_rebar_try.TOP_LAYER}']")) == 10
+    assert len(msp.query(f"LINE[layer=='{waffle_rebar_try.TOP_EXTRA_LAYER}']")) == 7
+
+    # the listofer tables are below the plans, one row per group: a straight
+    # bar is listed once with its full anchored length in cm (rounded up)
+    plan_bottom_y = min(bottom.extmin.y, top.extmin.y, links.extmin.y)
+    table_texts = [
+        e for e in msp.query("TEXT") if e.dxf.layer == "0" and e.dxf.text == "Row"
+    ]
+    assert len(table_texts) == 3
+    assert all(e.dxf.align_point.y < plan_bottom_y for e in table_texts)
+    row_xs = sorted(e.dxf.align_point.x for e in table_texts)
+    assert row_xs[0] < bottom.extmax.x < row_xs[1] < top.extmax.x < row_xs[2] < links.extmax.x
+    descriptions = set(texts())
+    assert {
+        "6T14 L=278",  # 6 bottom horizontal bars: 1800 + 2 * 486.9 = 2773.7 mm
+        "4T14 L=410",  # 4 bottom vertical bars: 3120 + 2 * 486.9 = 4093.7 mm
+        "6T14 L=307",  # 6 top horizontal bars: 1800 + 2 * 632.9 = 3065.8 mm
+        "4T14 L=439",  # 4 top vertical bars: 3120 + 2 * 632.9 = 4385.8 mm
+        "4T8 L=253",  # 4 between-rib horizontal bars: 1800 + 2 * 361.7 = 2523.3 mm
+        "3T8 L=385",  # 3 between-rib vertical bars: 3120 + 2 * 361.7 = 3843.3 mm
+        "136T12 L=16",  # 136 links: circumference of the 50 mm circle = 157 mm
+    } <= descriptions
+
+    # the listofer shape blocks are inserted: TI straight and TC closed tie
+    shape_names = [e.dxf.name for e in msp.query("INSERT")]
+    assert shape_names.count("TI") == 6
+    assert shape_names.count("TC") == 1
+    # two diameter columns in the top table (d8 and d14), one each elsewhere
+    assert texts().count("T8") == 1
+    assert texts().count("T14") == 2
+    assert texts().count("T12") == 1
+    # summary rows of the existing listofer: total length, weight, percentage
+    assert texts().count("TOTAL LENGTH (m)") == 3
+    assert texts().count("GRAND TOTAL (Kg)") == 3
