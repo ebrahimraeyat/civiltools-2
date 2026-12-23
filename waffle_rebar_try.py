@@ -15,7 +15,13 @@ What it does:
   and the beam faces from the DXF using the selectors you pass;
 * builds the rib centre-line grid, cuts it at the beam bands
   (:mod:`civiltools.core.waffle_rebar`) and joins the aligned bar pieces
-  into continuous bars (lateral tolerance 30 mm, gap limit 1 m);
+  into continuous bars (``--bar-join-tolerance auto`` by default: lateral
+  tolerance 30 mm, plus a 1:6 sloping join — a straight diagonal between the
+  facing ends — when the pieces are shifted sideways by more than 30 mm but
+  the gap between the ends is at least 6 times the shift; gap limit 1 m or a
+  beam bridging the gap).  A bar with such a 1:6 join is drawn along each
+  piece's own line with the slope between them and is still listed as a
+  straight bar;
 * adds the small top-layer bars between two ribs (default one d8 bar per
   strip, through the form centres; ``--top-extra-count`` and
   ``--top-extra-diameter``), anchored and lapped like the top bars;
@@ -594,6 +600,7 @@ def run(
     """Read the plan, build the bars, print the summary and optionally draw them."""
     geometry = read_waffle_geometry(source_path, read_options)
     layout = extract_rib_axes(geometry.forms, geometry.beams, waffle_options)
+    bar_paths = layout.bar_paths if len(layout.bar_paths) == len(layout.bars) else None
 
     base = anchorage or AnchorageSettings()
     lap_settings = laps or LapSettings()
@@ -602,10 +609,10 @@ def run(
     extra_settings = replace(base, top_bars=True, bar_diameter=extra_diameter)
     anchored = {
         BOTTOM_LAYER: anchor_bar_ends(
-            layout.bars, geometry.beam_lines, bottom_settings, geometry.beams
+            layout.bars, geometry.beam_lines, bottom_settings, geometry.beams, paths=bar_paths
         ),
         TOP_LAYER: anchor_bar_ends(
-            layout.bars, geometry.beam_lines, top_settings, geometry.beams
+            layout.bars, geometry.beam_lines, top_settings, geometry.beams, paths=bar_paths
         ),
     }
     layer_settings = {BOTTOM_LAYER: bottom_settings, TOP_LAYER: top_settings}
@@ -617,19 +624,21 @@ def run(
             layer_settings[layer],
             lap_settings,
             hook_lengths=[hook_leg_lengths(bar) for bar in bars],
+            paths=[bar.path for bar in bars],
         )
         layers[layer] = list(zip(bars, lapped))
 
     # small top-layer bars between every pair of ribs, with their own diameter
-    extra_bars, extra_pieces = extract_between_rib_bars(
+    extra_bars, extra_paths, extra_pieces = extract_between_rib_bars(
         geometry.forms,
         geometry.beams,
         waffle_options,
         count=extra_count,
         rib_width=layout.rib_width,
+        with_paths=True,
     )
     anchored_extra = anchor_bar_ends(
-        extra_bars, geometry.beam_lines, extra_settings, geometry.beams
+        extra_bars, geometry.beam_lines, extra_settings, geometry.beams, paths=extra_paths
     )
     lapped_extra = cut_bars_with_laps(
         [bar.segment for bar in anchored_extra],
@@ -637,6 +646,7 @@ def run(
         extra_settings,
         lap_settings,
         hook_lengths=[hook_leg_lengths(bar) for bar in anchored_extra],
+        paths=[bar.path for bar in anchored_extra],
     )
     layers[TOP_EXTRA_LAYER] = list(zip(anchored_extra, lapped_extra))
 
@@ -647,9 +657,16 @@ def run(
         print("  beam widths (mm): " + ", ".join(f"{w} x {c}" for w, c in widths.most_common()))
     print(f"Rib width (mm): {layout.rib_width:.1f}")
     print(f"Rib axes: {len(layout.axes)}")
-    total_m = sum(bar.length for bar in layout.bars) / 1000.0
+    bar_lengths = [
+        sum(math.dist(a, b) for a, b in zip(path, path[1:]))
+        for path in layout.bar_paths
+    ] or [bar.length for bar in layout.bars]
+    total_m = sum(bar_lengths) / 1000.0
     print(f"Bars: {len(layout.bars)}   total length: {total_m:.1f} m")
-    lengths = Counter(round(bar.length / 1000.0, 2) for bar in layout.bars)
+    jogged = sum(1 for path in layout.bar_paths if len(path) > 2)
+    jogs = sum(len(path) - 3 for path in layout.bar_paths if len(path) > 2)
+    print(f"1:6 sloping joins: {jogs} in {jogged} bars")
+    lengths = Counter(round(length / 1000.0, 2) for length in bar_lengths)
     print("Bar lengths (m) x count:")
     for length, count in sorted(lengths.items()):
         print(f"  {length:8.2f}  x {count}")
@@ -772,6 +789,19 @@ def run(
     }
 
 
+def _parse_bar_join_tolerance(value: str) -> float | str:
+    """Parse ``--bar-join-tolerance``: a length in mm, or ``auto`` (returns it)."""
+    text = str(value).strip()
+    if text.lower() == "auto":
+        return "auto"
+    try:
+        return float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid bar join tolerance {value!r}: give millimetres (e.g. 30) or 'auto'"
+        ) from exc
+
+
 def _parse_link_length_cm(value: str) -> float | None:
     """Parse ``--link-length``: a length in cm, or ``auto`` (returns ``None``).
 
@@ -825,9 +855,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--line-tolerance", type=float, default=20.0, help="mm")
     parser.add_argument(
         "--bar-join-tolerance",
-        type=float,
-        default=30.0,
-        help="Lateral tolerance in mm for two bar ends to count as the same bar line",
+        type=_parse_bar_join_tolerance,
+        default="auto",
+        metavar="MM|auto",
+        help="Lateral tolerance in mm for two bar ends to count as the same bar line, "
+        "or 'auto' (default): 30 mm, plus joining ends shifted sideways by more than "
+        "that with a 1:6 slope when the gap between them is at least 6 times the shift",
     )
     parser.add_argument(
         "--bar-join-gap",

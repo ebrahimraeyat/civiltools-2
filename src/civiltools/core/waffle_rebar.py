@@ -17,7 +17,13 @@ straight bar lines:
    gap within ``bar_join_gap``.  A wider gap is still bridged when a beam
    crosses the line there and the pieces stop in the strip beside its faces
    (at most one beam width past each face): the rib runs into the beam from
-   both sides, while a real opening leaves the pieces apart;
+   both sides, while a real opening leaves the pieces apart.  With the
+   ``"auto"`` bar-join tolerance (the default) two pieces shifted sideways by
+   more than the 30 mm straight tolerance are still joined when the gap
+   between their facing ends is at least 6 times the shift: the facing ends
+   are connected by a 1:6 (or flatter) sloping diagonal, the bar becomes a
+   polyline through that diagonal (:attr:`WaffleRebarLayout.bar_paths`) and
+   the listofer still treats it as a straight bar;
 5. every free end of a bar is anchored (``anchor_bar_ends``): the bar is
    extended by the tension development length ``ld``; if the extension runs
    into a detected beam band the bar enters the beam — straight ``ld`` from
@@ -208,14 +214,42 @@ class WaffleOptions:
     end_gap_tolerance: float | None = None
     """Longitudinal gap bridged by the merge stage; ``None`` = rib width."""
 
-    bar_join_tolerance: float = 30.0
-    """Lateral distance under which two bar ends are on the same bar line."""
+    bar_join_tolerance: float | str = "auto"
+    """Lateral distance under which two bar ends are on the same bar line, mm, or
+    ``"auto"`` (the default): the 30 mm straight join plus a 1:6 sloping join —
+    two pieces shifted sideways by more than 30 mm are joined by a straight
+    diagonal between their facing ends when the gap between the ends is at
+    least 6 times the shift (slope 1:6 or flatter)."""
 
     bar_join_gap: float = 1000.0
     """Longest longitudinal gap bridged between two aligned bar ends."""
 
     min_segment_length: float = 1.0
     """Numerical slivers shorter than this are dropped."""
+
+
+_AUTO_BAR_JOIN_TOLERANCE = 30.0
+"""Straight lateral tolerance (mm) used by the ``"auto"`` bar-join option."""
+
+_AUTO_BAR_JOIN_SLOPE = 6.0
+"""1:6 sloping connector: gap between the ends must be this many times the shift."""
+
+
+def _resolve_bar_join_tolerance(value: float | str) -> tuple[float, bool]:
+    """Split ``bar_join_tolerance`` into ``(straight tolerance mm, auto 1:6 join)``.
+
+    A positive number is the lateral tolerance of the straight join only.
+    ``"auto"`` is :data:`_AUTO_BAR_JOIN_TOLERANCE` plus the 1:6 sloping join
+    of offset pieces (:func:`join_aligned_bar_paths`).
+    """
+    if isinstance(value, str):
+        if value.strip().lower() == "auto":
+            return _AUTO_BAR_JOIN_TOLERANCE, True
+        raise ValueError("bar_join_tolerance must be a positive number or 'auto'.")
+    tol = float(value)
+    if not math.isfinite(tol) or tol <= 0:
+        raise ValueError("bar_join_tolerance must be positive and bar_join_gap non-negative.")
+    return tol, False
 
 
 @dataclass
@@ -227,7 +261,18 @@ class WaffleRebarLayout:
     """Rib centre-line segments after offsetting and collinear merging."""
 
     bars: list[Segment] = field(default_factory=list)
-    """Continuous straight bars after cutting at beams and joining across them."""
+    """Continuous bars after cutting at beams and joining across them.
+
+    A bar without a 1:6 jog is its straight line; a bar with one or more
+    1:6 sloping joins is the chord from its first to its last vertex, and its
+    drawn polyline is :attr:`bar_paths`."""
+
+    bar_paths: list[tuple[Point, ...]] = field(default_factory=list)
+    """Centre-line polyline of every bar of :attr:`bars`, in the same order.
+
+    ``(bar.p0, bar.p1)`` for a straight bar; for a bar with 1:6 sloping joins
+    the polyline runs along each straight run and through the diagonal
+    connector between the facing ends of the joined pieces."""
 
     bar_pieces: list[list[Segment]] = field(default_factory=list)
     """The rib pieces each bar of :attr:`bars` was joined from, in order along the bar."""
@@ -347,13 +392,25 @@ class AnchoredBar:
     """A bar after end anchorage (stage 5)."""
 
     segment: Segment
-    """The bar line, extended by its straight ends and up to the hook bends."""
+    """The bar line, extended by its straight ends and up to the hook bends.
+
+    A bar with a 1:6 sloping join is the chord from its first to its last
+    vertex; its drawn centre line is :attr:`polyline`."""
 
     ends: tuple[BarEnd, BarEnd]
     """Anchorage at ``(p0, p1)`` of the original bar."""
 
     hooks: tuple[Segment, ...] = ()
     """90-degree hook legs (``12 db``) bent along the obstacle line at hooked ends."""
+
+    path: tuple[Point, ...] | None = None
+    """Centre-line polyline of the bar including any 1:6 sloping joins, from
+    ``segment.p0`` to ``segment.p1``; ``None`` for a straight bar."""
+
+    @property
+    def polyline(self) -> tuple[Point, ...]:
+        """Centre-line polyline of the bar: its path with the 1:6 joins, else its line."""
+        return self.path if self.path is not None else (self.segment.p0, self.segment.p1)
 
     @property
     def lines(self) -> tuple[Segment, ...]:
@@ -400,6 +457,66 @@ def _frame(theta_deg: float) -> tuple[Point, Point]:
     rad = math.radians(theta_deg)
     e = (math.cos(rad), math.sin(rad))
     return e, (-e[1], e[0])
+
+
+def _polyline_length(points: Sequence[Point]) -> float:
+    """Developed length of the polyline *points*, mm."""
+    return sum(_dist(a, b) for a, b in zip(points, points[1:]))
+
+
+def _polyline_point(points: Sequence[Point], s: float) -> Point:
+    """Point at arclength *s* along the polyline *points* (clamped to its ends)."""
+    if s <= 0.0:
+        return points[0]
+    travelled = 0.0
+    for a, b in zip(points, points[1:]):
+        step = _dist(a, b)
+        if step <= _EPS:
+            continue
+        if travelled + step >= s - _EPS:
+            t = (s - travelled) / step
+            t = min(max(t, 0.0), 1.0)
+            return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        travelled += step
+    return points[-1]
+
+
+def _polyline_slice(points: Sequence[Point], s0: float, s1: float) -> list[Point]:
+    """Vertices of the polyline between arclength *s0* and *s1* (both included)."""
+    if s1 < s0:
+        s0, s1 = s1, s0
+    result = [_polyline_point(points, s0)]
+    travelled = 0.0
+    for a, b in zip(points, points[1:]):
+        step = _dist(a, b)
+        if step <= _EPS:
+            continue
+        travelled += step
+        if s0 + _EPS < travelled < s1 - _EPS:
+            result.append(b)
+    result.append(_polyline_point(points, s1))
+    return result
+
+
+def _polyline_project(points: Sequence[Point], point: Point) -> float:
+    """Arclength of the point of the polyline *points* closest to *point*."""
+    best_s = 0.0
+    best_d = math.inf
+    travelled = 0.0
+    for a, b in zip(points, points[1:]):
+        step = _dist(a, b)
+        if step <= _EPS:
+            continue
+        ux = (b[0] - a[0]) / step
+        uy = (b[1] - a[1]) / step
+        t = (point[0] - a[0]) * ux + (point[1] - a[1]) * uy
+        t = min(max(t, 0.0), step)
+        d = math.hypot(a[0] + ux * t - point[0], a[1] + uy * t - point[1])
+        if d < best_d - _EPS:
+            best_d = d
+            best_s = travelled + t
+        travelled += step
+    return best_s
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -693,8 +810,9 @@ def extract_rib_axes(
     )
     if end_gap_tol < 0:
         raise ValueError("end_gap_tolerance must not be negative.")
-    if opts.bar_join_tolerance <= 0 or opts.bar_join_gap < 0:
-        raise ValueError("bar_join_tolerance must be positive and bar_join_gap non-negative.")
+    if opts.bar_join_gap < 0:
+        raise ValueError("bar_join_gap must not be negative.")
+    _resolve_bar_join_tolerance(opts.bar_join_tolerance)
 
     edges = _form_edges(form_list)
     families = direction_families(
@@ -736,13 +854,15 @@ def extract_rib_axes(
                 pieces.append(_world_segment(e, n, c_line, s0, s1))
 
     # stage 4: join bar pieces that continue each other (same direction, lateral
-    # offset within the tolerance, longitudinal gap within the limit)
-    joined_bars = join_aligned_bars(pieces, opts, beam_list)
+    # offset within the tolerance, longitudinal gap within the limit; with the
+    # auto tolerance also across a 1:6 sloping connector)
+    joined_bars = join_aligned_bar_paths(pieces, opts, beam_list)
     return WaffleRebarLayout(
         rib_width=rib_width,
         axes=axes,
-        bars=[segment for segment, _ in joined_bars],
-        bar_pieces=[member_pieces for _, member_pieces in joined_bars],
+        bars=[segment for segment, _, _ in joined_bars],
+        bar_paths=[path for _, path, _ in joined_bars],
+        bar_pieces=[member_pieces for _, _, member_pieces in joined_bars],
         direction_families_deg=[theta for theta, _ in families],
     )
 
@@ -754,7 +874,10 @@ def extract_between_rib_bars(
     *,
     count: int = 1,
     rib_width: float | None = None,
-) -> tuple[list[Segment], list[list[Segment]]]:
+    with_paths: bool = False,
+) -> tuple[list[Segment], list[list[Segment]]] | tuple[
+    list[Segment], list[tuple[Point, ...]], list[list[Segment]]
+]:
     """Stages 1-4 for the small top-layer bars placed between two ribs.
 
     Every row of forms between two neighbouring ribs gets *count* bar lines
@@ -764,7 +887,9 @@ def extract_between_rib_bars(
     the strip.  Each line spans the form row (extended by half a rib, like the
     rib axes), is cut at the beam bands and joined across beams exactly like
     the rib bars.  Returns ``(bars, bar_pieces)`` as :func:`extract_rib_axes`
-    does; ``count = 0`` gives no bars.
+    does; ``count = 0`` gives no bars.  With ``with_paths=True`` the bar
+    centre-line polylines are returned too, as in
+    :attr:`WaffleRebarLayout.bar_paths`: ``(bars, bar_paths, bar_pieces)``.
     """
     opts = options or WaffleOptions()
     form_list = list(forms)
@@ -774,10 +899,11 @@ def extract_between_rib_bars(
         raise ValueError("count must not be negative.")
     if opts.line_tolerance <= 0 or opts.angle_tolerance_deg <= 0:
         raise ValueError("angle_tolerance_deg and line_tolerance must be positive.")
-    if opts.bar_join_tolerance <= 0 or opts.bar_join_gap < 0:
-        raise ValueError("bar_join_tolerance must be positive and bar_join_gap non-negative.")
+    if opts.bar_join_gap < 0:
+        raise ValueError("bar_join_gap must not be negative.")
+    _resolve_bar_join_tolerance(opts.bar_join_tolerance)
     if count == 0:
-        return [], []
+        return ([], [], []) if with_paths else ([], [])
     if rib_width is None:
         rib_width = infer_rib_width(form_list, opts)
     else:
@@ -835,11 +961,13 @@ def extract_between_rib_bars(
             for s0, s1 in cut:
                 pieces.append(_world_segment(e, n, c_line, s0, s1))
 
-    joined_bars = join_aligned_bars(pieces, opts, beam_list)
-    return (
-        [segment for segment, _ in joined_bars],
-        [member_pieces for _, member_pieces in joined_bars],
-    )
+    joined_bars = join_aligned_bar_paths(pieces, opts, beam_list)
+    bars = [segment for segment, _, _ in joined_bars]
+    paths = [path for _, path, _ in joined_bars]
+    member_lists = [member_pieces for _, _, member_pieces in joined_bars]
+    if with_paths:
+        return bars, paths, member_lists
+    return bars, member_lists
 
 
 def _cut_by_beams(
@@ -972,8 +1100,15 @@ def join_aligned_segments(
     pieces stopping in the strip beside its faces (the rib runs into the beam
     from both sides); otherwise gaps are not filled across openings: a stair
     or lift shaft larger than the gap limit leaves the pieces separate.
+
+    With ``bar_join_tolerance="auto"`` (the default) pieces shifted sideways
+    by more than the 30 mm straight tolerance are also joined when the gap
+    between their facing ends is at least 6 times the shift: the facing ends
+    are connected by a 1:6 (or flatter) sloping diagonal.  The returned
+    segment of such a bar is the chord from its first to its last end; its
+    drawn polyline is :func:`join_aligned_bar_paths`.
     """
-    return [segment for segment, _ in join_aligned_bars(segments, options, beams)]
+    return [segment for segment, _, _ in join_aligned_bar_paths(segments, options, beams)]
 
 
 def join_aligned_bars(
@@ -987,14 +1122,195 @@ def join_aligned_bars(
     joined into *bar*, in order along it.  Their ends are the beam faces of
     each span, which the lap-splice stage uses to place the splices.
     """
+    return [
+        (segment, pieces)
+        for segment, _, pieces in join_aligned_bar_paths(segments, options, beams)
+    ]
+
+
+@dataclass
+class _JoinRun:
+    """One straight run of a bar being joined: its s range, lateral line and pieces."""
+
+    s0: float
+    s1: float
+    c: float
+    c_sum: float
+    weight: float
+    members: list[Segment] = field(default_factory=list)
+
+    def add(self, s0: float, s1: float, c: float, seg: Segment) -> None:
+        """Attach a piece continuing this run on the same line (within tolerance)."""
+        weight = max(s1 - s0, 0.0)
+        self.members.append(seg)
+        self.c_sum += c * weight
+        self.weight += weight
+        if self.weight > 0:
+            self.c = self.c_sum / self.weight
+        self.s0 = min(self.s0, s0)
+        self.s1 = max(self.s1, s1)
+
+
+class _BeamBridgeIndex:
+    """The beams crossing one direction family, indexed for the bridged-gap test.
+
+    The beam-band interval on a bar line is recomputed from the precomputed
+    beam direction and a spatial grid of beam bands in the family frame
+    ``(s along e, c along n)``, so a join query only looks at the few beams
+    near the gap instead of every beam of the drawing.
+    """
+
+    cell = 2000.0
+    """Grid cell size of the index, mm."""
+
+    def __init__(self, beams: Sequence[Beam], e: Point, n: Point) -> None:
+        self.e = e
+        self.n = n
+        self.records: list[tuple[float, ...]] = []
+        self.cells: dict[tuple[int, int], list[int]] = {}
+        self.max_width = 0.0
+        cell = self.cell
+        for beam in beams:
+            length = beam.length
+            if length <= _EPS:
+                continue
+            bx = (beam.p1[0] - beam.p0[0]) / length
+            by = (beam.p1[1] - beam.p0[1]) / length
+            mx, my = -by, bx
+            across_rate = e[0] * mx + e[1] * my
+            if abs(across_rate) < _CROSSING_DOT:
+                continue
+            half = beam.width / 2.0
+            along_hi = length + half
+            idx = len(self.records)
+            self.records.append(
+                (
+                    beam.p0[0],
+                    beam.p0[1],
+                    bx,
+                    by,
+                    mx,
+                    my,
+                    half,
+                    along_hi,
+                    e[0] * bx + e[1] * by,
+                    across_rate,
+                    beam.width,
+                )
+            )
+            if beam.width > self.max_width:
+                self.max_width = beam.width
+            s_vals: list[float] = []
+            c_vals: list[float] = []
+            for lalong in (-half, along_hi):
+                for lacross in (-half, half):
+                    x = beam.p0[0] + bx * lalong + mx * lacross
+                    y = beam.p0[1] + by * lalong + my * lacross
+                    s_vals.append(x * e[0] + y * e[1])
+                    c_vals.append(x * n[0] + y * n[1])
+            for cs in range(math.floor(min(c_vals) / cell), math.floor(max(c_vals) / cell) + 1):
+                for ss in range(
+                    math.floor(min(s_vals) / cell), math.floor(max(s_vals) / cell) + 1
+                ):
+                    self.cells.setdefault((cs, ss), []).append(idx)
+
+    def max_bridged_gap(self) -> float:
+        """Largest gap (mm) a crossing beam here can fill under the test rules."""
+        if not self.records:
+            return 0.0
+        # gap = (u - gap_lo) + (v - u) + (gap_hi - v)
+        #     <= (w + 1) + w / |sin| + (w + 1), with |sin| >= _CROSSING_DOT
+        return 2.0 * self.max_width + 2.0 + self.max_width / _CROSSING_DOT
+
+    def bridges(self, c: float, gap_lo: float, gap_hi: float) -> bool:
+        """True when a crossing beam fills the gap ``[gap_lo, gap_hi]`` on line *c*."""
+        if not self.records:
+            return False
+        if gap_hi - gap_lo > self.max_bridged_gap() + 2.0:
+            return False
+        cell = self.cell
+        cs = math.floor(c / cell)
+        s_first = math.floor((gap_lo - 1.0) / cell)
+        s_last = math.floor((gap_hi + 1.0) / cell)
+        nx = self.n[0]
+        ny = self.n[1]
+        seen: set[int] = set()
+        for ss in range(s_first, s_last + 1):
+            for idx in self.cells.get((cs, ss), ()):
+                if idx in seen:
+                    continue
+                seen.add(idx)
+                (
+                    px,
+                    py,
+                    bx,
+                    by,
+                    mx,
+                    my,
+                    half,
+                    along_hi,
+                    along_rate,
+                    across_rate,
+                    width,
+                ) = self.records[idx]
+                dx = nx * c - px
+                dy = ny * c - py
+                a = dx * bx + dy * by
+                if abs(along_rate) < 1e-12:
+                    if a < -half or a > along_hi:
+                        continue
+                    lo, hi = -math.inf, math.inf
+                else:
+                    t1 = (-half - a) / along_rate
+                    t2 = (along_hi - a) / along_rate
+                    lo, hi = (t1, t2) if t1 <= t2 else (t2, t1)
+                x = dx * mx + dy * my
+                t1 = (-half - x) / across_rate
+                t2 = (half - x) / across_rate
+                clo, chi = (t1, t2) if t1 <= t2 else (t2, t1)
+                if clo > lo:
+                    lo = clo
+                if chi < hi:
+                    hi = chi
+                if hi - lo <= _EPS:
+                    continue
+                if lo < gap_lo - 1.0 or hi > gap_hi + 1.0:
+                    continue
+                if lo - gap_lo <= width + 1.0 and gap_hi - hi <= width + 1.0:
+                    return True
+        return False
+
+
+def join_aligned_bar_paths(
+    segments: Sequence[Segment],
+    options: WaffleOptions | None = None,
+    beams: Sequence[Beam] = (),
+) -> list[tuple[Segment, tuple[Point, ...], list[Segment]]]:
+    """Join bar pieces and keep each bar's centre-line polyline.
+
+    Returns ``(bar, path, pieces)`` triples.  A bar whose pieces all lie on
+    one line has ``path == (bar.p0, bar.p1)``, the straight bar of
+    :func:`join_aligned_bars`.
+
+    With the ``"auto"`` join tolerance, a piece shifted sideways by more than
+    the straight tolerance is joined to the end of the bar when the gap
+    between the facing ends is at least 6 times the shift (slope 1:6 or
+    flatter): the new piece starts a new straight run of the bar and the
+    diagonal between the two facing ends is part of the path (the bar keeps
+    running straight along each piece's own line).  The shift has to be
+    bridged like a straight join: the gap is at most ``bar_join_gap`` or a
+    beam fills the gap, so a real opening still leaves the pieces apart.
+    """
     opts = options or WaffleOptions()
     if not segments:
         return []
-    tol = opts.bar_join_tolerance
+    tol, auto = _resolve_bar_join_tolerance(opts.bar_join_tolerance)
     max_gap = opts.bar_join_gap
     beam_list = list(beams)
+    # lateral bucket size of the open bar ends, mm
+    lat_cell = 500.0
 
-    result: list[tuple[Segment, list[Segment]]] = []
+    result: list[tuple[Segment, tuple[Point, ...], list[Segment]]] = []
     families = direction_families(
         [(seg.angle_deg, seg.length) for seg in segments],
         opts.angle_tolerance_deg,
@@ -1013,45 +1329,95 @@ def join_aligned_bars(
                 items.append((sb, sa, c, seg))
         items.sort(key=lambda item: item[0])
 
-        # bars of this family: [start_s, end_s, lateral_c, weighted_c_sum, weight_sum]
-        bars: list[list[float]] = []
-        members: list[list[Segment]] = []
+        bridge = _BeamBridgeIndex(beam_list, e, n)
+        # the widest lateral distance an attachable bar end can have: a
+        # straight join is within tol; a 1:6 join has gap >= 6 * offset and
+        # the gap is at most the gap limit or what a beam can bridge
+        reach = tol
+        if auto:
+            gap_limit = max(max_gap, bridge.max_bridged_gap())
+            reach = max(reach, gap_limit / _AUTO_BAR_JOIN_SLOPE)
+
+        # every bar of this family is a sequence of straight runs; a run holds
+        # the pieces joined on one line, a new run starts at a 1:6 sloping join
+        bars: list[list[_JoinRun]] = []
+        # open bar ends bucketed by the lateral line of their last run
+        buckets: dict[int, set[int]] = {}
+
+        def bucket_of(value: float) -> int:
+            return math.floor(value / lat_cell)
+
         for s0, s1, c, seg in items:
             best: int | None = None
+            best_auto = False
             best_gap = math.inf
-            for idx, (b0, b1, bc, _, _) in enumerate(bars):
-                if abs(c - bc) > tol:
+            candidates: list[int] = []
+            for bucket_key in range(bucket_of(c - reach), bucket_of(c + reach) + 1):
+                bucket = buckets.get(bucket_key)
+                if bucket:
+                    candidates.extend(bucket)
+            candidates.sort()
+            for idx in candidates:
+                runs = bars[idx]
+                first = runs[0]
+                last = runs[-1]
+                if s1 < first.s0:
                     continue
-                gap = s0 - b1
-                if s1 < b0:
-                    continue
-                if gap > max_gap and not (
-                    beam_list
-                    and _gap_bridged_by_beam(beam_list, (n[0] * c, n[1] * c), e, b1, s0)
-                ):
-                    continue
+                gap = s0 - last.s1
                 # attach to the nearest qualifying bar end
-                nearest = min(abs(gap), abs(s0 - b0))
-                if nearest < best_gap:
+                nearest = min(abs(gap), abs(s0 - first.s0))
+                if nearest >= best_gap:
+                    continue
+                offset = abs(c - last.c)
+                if offset <= tol:
+                    if gap > max_gap and not bridge.bridges(c, last.s1, s0):
+                        continue
                     best_gap = nearest
                     best = idx
+                    best_auto = False
+                    continue
+                if not auto or gap <= _EPS:
+                    continue
+                if offset > gap / _AUTO_BAR_JOIN_SLOPE + _EPS:
+                    continue
+                if gap > max_gap and not bridge.bridges(c, last.s1, s0):
+                    continue
+                best_gap = nearest
+                best = idx
+                best_auto = True
             if best is None:
                 weight = max(s1 - s0, 0.0)
-                bars.append([s0, s1, c, c * weight, weight])
-                members.append([seg])
+                idx = len(bars)
+                bars.append([_JoinRun(s0, s1, c, c * weight, weight, [seg])])
+                buckets.setdefault(bucket_of(c), set()).add(idx)
                 continue
-            bar = bars[best]
+            runs = bars[best]
+            old_c = runs[-1].c
             weight = max(s1 - s0, 0.0)
-            bar[3] += c * weight
-            bar[4] += weight
-            if bar[4] > 0:
-                bar[2] = bar[3] / bar[4]
-            bar[0] = min(bar[0], s0)
-            bar[1] = max(bar[1], s1)
-            members[best].append(seg)
+            if best_auto:
+                runs.append(_JoinRun(s0, s1, c, c * weight, weight, [seg]))
+            else:
+                runs[-1].add(s0, s1, c, seg)
+            new_c = runs[-1].c
+            old_key, new_key = bucket_of(old_c), bucket_of(new_c)
+            if old_key != new_key:
+                buckets[old_key].discard(best)
+                buckets.setdefault(new_key, set()).add(best)
 
-        for (s0, s1, c, _, _), pieces in zip(bars, members):
-            result.append((_world_segment(e, n, c, s0, s1), pieces))
+        for runs in bars:
+            points: list[Point] = []
+            pieces: list[Segment] = []
+            for run in runs:
+                for point in (
+                    _point_on_frame(e, n, run.c, run.s0),
+                    _point_on_frame(e, n, run.c, run.s1),
+                ):
+                    if not points or _dist(points[-1], point) > _EPS:
+                        points.append(point)
+                pieces.extend(run.members)
+            if len(points) < 2:
+                continue
+            result.append((Segment(points[0], points[-1]), tuple(points), pieces))
     return result
 
 
@@ -1210,6 +1576,7 @@ def anchor_bar_ends(
     obstacles: Sequence[Segment],
     settings: AnchorageSettings | None = None,
     beams: Sequence[Beam] = (),
+    paths: Sequence[Sequence[Point] | None] | None = None,
 ) -> list[AnchoredBar]:
     """Stage 5: anchor both ends of every bar.
 
@@ -1239,23 +1606,48 @@ def anchor_bar_ends(
     opposite sides of the bar line (S shape), the leg at the ``p1`` end is
     mirrored about its bend (:func:`_same_side_hooks`), so a two-hook bar is
     always drawn as a U with both hooks on the same side.
+
+    *paths* optionally gives per bar its centre-line polyline
+    (:attr:`WaffleRebarLayout.bar_paths`, or ``None`` for a straight bar).
+    A bar with a 1:6 sloping join is anchored along the line of its first and
+    last piece (the direction of the end segment of its path); the path of
+    the anchored bar keeps the diagonal and the extended ends.
     """
     cfg = settings or AnchorageSettings()
     ld = cfg.development_length()
     ldh = cfg.hooked_development_length()
     tail = cfg.hook_tail
     beam_list = list(beams)
+    if paths is not None and len(paths) != len(bars):
+        raise ValueError("bars and paths must have the same length.")
     anchored: list[AnchoredBar] = []
-    for bar in bars:
+    path_list: Sequence[Sequence[Point] | None] = (
+        paths if paths is not None else [None] * len(bars)
+    )
+    for bar, path in zip(bars, path_list):
+        raw: tuple[Point, ...] = (
+            tuple(path)
+            if path is not None and len(path) >= 2
+            else (bar.p0, bar.p1)
+        )
         length = bar.length
         if length <= _EPS:
             continue
         ux = (bar.p1[0] - bar.p0[0]) / length
         uy = (bar.p1[1] - bar.p0[1]) / length
-        points = [bar.p0, bar.p1]
+        start_len = _dist(raw[0], raw[1])
+        end_len = _dist(raw[-2], raw[-1])
+        if start_len <= _EPS or end_len <= _EPS:
+            continue
+        start_dir = (
+            -(raw[1][0] - raw[0][0]) / start_len,
+            -(raw[1][1] - raw[0][1]) / start_len,
+        )
+        end_dir = ((raw[-1][0] - raw[-2][0]) / end_len, (raw[-1][1] - raw[-2][1]) / end_len)
+        points = [raw[0], raw[-1]]
         ends: list[BarEnd] = []
         hooks: list[Segment] = []
-        for index, origin, direction in ((0, bar.p0, (-ux, -uy)), (1, bar.p1, (ux, uy))):
+        for index, origin, direction in ((0, raw[0], start_dir), (1, raw[-1], end_dir)):
             obstacle = _first_obstacle(obstacles, origin, direction, ld)
             beam_support = _first_beam_ahead(beam_list, origin, direction, ld)
             # the beam band starts at the first line the end meets (the face
@@ -1327,11 +1719,13 @@ def anchor_bar_ends(
                 ends.append(BarEnd(kind="hook", length=ldh))
             else:
                 ends.append(BarEnd(kind="straight", length=ld))
+        extended = (points[0], *raw[1:-1], points[1])
         anchored.append(
             AnchoredBar(
                 segment=Segment(points[0], points[1]),
                 ends=(ends[0], ends[1]),
                 hooks=_same_side_hooks(Segment(points[0], points[1]), hooks),
+                path=extended if len(extended) > 2 else None,
             )
         )
     return anchored
@@ -1391,14 +1785,24 @@ class StockBar:
     """One stock-length bar produced by cutting a continuous bar at the laps."""
 
     segment: Segment
-    """The stock bar on the rib line, from the lap start to the lap end."""
+    """The stock bar on the rib line, from the lap start to the lap end.
+
+    A stock bar that contains a 1:6 sloping join is the chord between its
+    first and last vertex; its centre line is :attr:`path`."""
 
     polyline: tuple[Point, ...]
     """Plan polyline to draw: beside the previous bar over the lap, a 45-degree
     jog back, then on the rib line."""
 
+    path: tuple[Point, ...] | None = None
+    """Centre-line polyline of the stock bar including any 1:6 sloping joins
+    (without the lap-jog lane); ``None`` for a straight stock bar."""
+
     @property
     def length(self) -> float:
+        """Developed length of the stock bar, mm (its centre line, no hooks)."""
+        if self.path is not None:
+            return _polyline_length(self.path)
         return self.segment.length
 
 
@@ -1407,7 +1811,8 @@ class LappedBar:
     """A continuous bar cut into stock bars with lap splices (stage 6)."""
 
     bar: Segment
-    """The whole continuous (anchored) bar on the rib line."""
+    """The whole continuous (anchored) bar on the rib line (the chord of its
+    path when the bar has 1:6 sloping joins)."""
 
     stock_bars: tuple[StockBar, ...]
     splices: tuple[Segment, ...]
@@ -1432,6 +1837,7 @@ def _preferred_splice_centres(
     pieces: Sequence[Segment],
     top_bars: bool,
     position_offset: float,
+    path: Sequence[Point] | None = None,
 ) -> list[float]:
     """Preferred splice centres along *bar* from its pre-merge pieces (spans)."""
     total = bar.length
@@ -1440,8 +1846,12 @@ def _preferred_splice_centres(
     fractions = (0.5,) if top_bars else (1.0 / 3.0, 2.0 / 3.0)
     centres: list[float] = []
     for piece in pieces:
-        sa = (piece.p0[0] - bar.p0[0]) * ux + (piece.p0[1] - bar.p0[1]) * uy
-        sb = (piece.p1[0] - bar.p0[0]) * ux + (piece.p1[1] - bar.p0[1]) * uy
+        if path is not None and len(path) > 2:
+            sa = _polyline_project(path, piece.p0)
+            sb = _polyline_project(path, piece.p1)
+        else:
+            sa = (piece.p0[0] - bar.p0[0]) * ux + (piece.p0[1] - bar.p0[1]) * uy
+            sb = (piece.p1[0] - bar.p0[0]) * ux + (piece.p1[1] - bar.p0[1]) * uy
         s0, s1 = (sa, sb) if sa <= sb else (sb, sa)
         if s1 - s0 <= _EPS:
             continue
@@ -1458,6 +1868,7 @@ def split_bar_with_laps(
     *,
     manual_centres: Sequence[float] | None = None,
     hook_lengths: tuple[float, float] = (0.0, 0.0),
+    path: Sequence[Point] | None = None,
 ) -> LappedBar:
     """Cut one continuous (anchored) bar into stock bars with lap splices.
 
@@ -1471,7 +1882,10 @@ def split_bar_with_laps(
     replace the automatic placement for this bar.  *hook_lengths* are the
     hook-leg lengths at the ``p0`` and ``p1`` ends of the bar
     (:func:`hook_leg_lengths`): a stock bar must hold its straight part plus
-    the hook at its end within the stock length.
+    the hook at its end within the stock length.  *path* is the centre-line
+    polyline of the bar when it has 1:6 sloping joins
+    (:func:`join_aligned_bar_paths`); the lengths are then measured along the
+    path and every stock bar keeps the part of the path it covers.
     """
     cfg = anchorage or AnchorageSettings()
     lap_cfg = laps or LapSettings()
@@ -1484,22 +1898,52 @@ def split_bar_with_laps(
         raise ValueError("hook_lengths must not be negative.")
     if stock <= lap + max(hook_p0, hook_p1) + _EPS:
         raise ValueError("stock_length must exceed the lap length plus the end hook.")
-    total = bar.length
+    bar_path: tuple[Point, ...] | None = None if path is None else tuple(path)
+    straight = bar_path is None or len(bar_path) == 2
+    if bar_path is not None:
+        if len(bar_path) < 2:
+            raise ValueError("path must have at least two points.")
+        if _dist(bar_path[0], bar.p0) > 1.0 or _dist(bar_path[-1], bar.p1) > 1.0:
+            raise ValueError("path must start at bar.p0 and end at bar.p1.")
+    total = bar.length if straight else _polyline_length(bar_path or ())
     if total <= _EPS:
         raise ValueError("A zero-length bar has no laps to place.")
-    ux = (bar.p1[0] - bar.p0[0]) / total
-    uy = (bar.p1[1] - bar.p0[1]) / total
+    ux = (bar.p1[0] - bar.p0[0]) / bar.length
+    uy = (bar.p1[1] - bar.p0[1]) / bar.length
     nx, ny = -uy, ux
 
     def at(s: float, off: float = 0.0) -> Point:
-        return (bar.p0[0] + ux * s + nx * off, bar.p0[1] + uy * s + ny * off)
+        if straight or bar_path is None:
+            return (bar.p0[0] + ux * s + nx * off, bar.p0[1] + uy * s + ny * off)
+        point = _polyline_point(bar_path, s)
+        return (point[0] + nx * off, point[1] + ny * off)
+
+    def centerline(s0: float, s1: float, off: float = 0.0) -> list[Point]:
+        """Points of the bar centre line from *s0* to *s1*, shifted by *off*."""
+        if straight or bar_path is None:
+            points = [at(s0), at(s1)]
+        else:
+            points = _polyline_slice(bar_path, s0, s1)
+        if off == 0.0:
+            return points
+        return [(p[0] + nx * off, p[1] + ny * off) for p in points]
 
     if manual_centres is None and total + hook_p0 + hook_p1 <= stock + _EPS:
         segment = Segment(bar.p0, bar.p1)
-        polyline = (bar.p0, bar.p1)
+        polyline: tuple[Point, ...]
+        if straight:
+            polyline = (bar.p0, bar.p1)
+        else:
+            polyline = tuple(centerline(0.0, total))
         return LappedBar(
             bar=bar,
-            stock_bars=(StockBar(segment=segment, polyline=polyline),),
+            stock_bars=(
+                StockBar(
+                    segment=segment,
+                    polyline=polyline,
+                    path=None if straight else bar_path,
+                ),
+            ),
             splices=(),
         )
 
@@ -1520,7 +1964,13 @@ def split_bar_with_laps(
                     f"length {stock:.0f} mm; add or move a splice."
                 )
     else:
-        candidates = _preferred_splice_centres(bar, pieces, cfg.top_bars, lap_cfg.position_offset)
+        candidates = _preferred_splice_centres(
+            bar,
+            pieces,
+            cfg.top_bars,
+            lap_cfg.position_offset,
+            path=None if straight else bar_path,
+        )
         centres = []
         start = 0.0
         while True:
@@ -1540,20 +1990,26 @@ def split_bar_with_laps(
     stock_bars: list[StockBar] = []
     for index, (s0, s1) in enumerate(intervals):
         segment = Segment(at(s0), at(s1))
+        line = centerline(s0, s1)
         if index == 0 or jog <= 0.0:
-            polyline: tuple[Point, ...] = (at(s0), at(s1))
+            polyline = tuple(line)
         else:
             c = centres[index - 1]
             lap_end = c + lap / 2.0
-            points: list[Point] = [at(c - lap / 2.0, jog), at(min(lap_end, s1), jog)]
+            points = centerline(c - lap / 2.0, min(lap_end, s1), jog)
             if s1 > lap_end + _EPS:
                 if s1 > lap_end + jog + _EPS:
-                    points.append(at(lap_end + jog, 0.0))
-                    points.append(at(s1, 0.0))
+                    points.extend(centerline(lap_end + jog, s1))
                 else:
                     points.append(at(s1, 0.0))
             polyline = tuple(points)
-        stock_bars.append(StockBar(segment=segment, polyline=polyline))
+        stock_bars.append(
+            StockBar(
+                segment=segment,
+                polyline=polyline,
+                path=tuple(line) if len(line) > 2 else None,
+            )
+        )
 
     splices = tuple(Segment(at(c - lap / 2.0), at(c + lap / 2.0)) for c in centres)
     return LappedBar(bar=bar, stock_bars=tuple(stock_bars), splices=splices)
@@ -1567,6 +2023,7 @@ def cut_bars_with_laps(
     *,
     manual_centres: Mapping[int, Sequence[float]] | None = None,
     hook_lengths: Sequence[tuple[float, float]] | None = None,
+    paths: Sequence[Sequence[Point] | None] | None = None,
 ) -> list[LappedBar]:
     """Stage 6: cut each continuous (anchored) bar into stock bars with laps.
 
@@ -1575,12 +2032,16 @@ def cut_bars_with_laps(
     explicit splice centres (mm from its ``p0``) for bars whose laps the user
     places by hand.  *hook_lengths* optionally gives per bar the hook-leg
     lengths at its ``p0`` and ``p1`` ends (:func:`hook_leg_lengths`), so the
-    stock bars stay within the stock length including the end hooks.
+    stock bars stay within the stock length including the end hooks.  *paths*
+    optionally gives per bar its centre-line polyline
+    (:attr:`AnchoredBar.polyline`) when the bar has 1:6 sloping joins.
     """
     if len(bars) != len(bar_pieces):
         raise ValueError("bars and bar_pieces must have the same length.")
     if hook_lengths is not None and len(hook_lengths) != len(bars):
         raise ValueError("bars and hook_lengths must have the same length.")
+    if paths is not None and len(paths) != len(bars):
+        raise ValueError("bars and paths must have the same length.")
     manual = manual_centres or {}
     return [
         split_bar_with_laps(
@@ -1590,6 +2051,7 @@ def cut_bars_with_laps(
             laps,
             manual_centres=manual.get(index),
             hook_lengths=(hook_lengths[index] if hook_lengths is not None else (0.0, 0.0)),
+            path=paths[index] if paths is not None else None,
         )
         for index, (bar, pieces) in enumerate(zip(bars, bar_pieces))
     ]
@@ -1670,8 +2132,12 @@ class ScheduleRow:
 
 
 def bar_cut_length(bar: AnchoredBar) -> float:
-    """Developed (cut) length of an anchored bar, mm: line plus hook legs."""
-    return bar.segment.length + sum(hook.length for hook in bar.hooks)
+    """Developed (cut) length of an anchored bar, mm.
+
+    The centre-line polyline length (including any 1:6 sloping joins) plus
+    the hook legs.
+    """
+    return _polyline_length(bar.polyline) + sum(hook.length for hook in bar.hooks)
 
 
 def bar_shape_code(bar: AnchoredBar) -> str:
@@ -1767,7 +2233,14 @@ def stock_bar_pieces(anchored: AnchoredBar, lapped: LappedBar) -> list[AnchoredB
     pieces: list[AnchoredBar] = []
     for index, stock in enumerate(lapped.stock_bars):
         hooks = (start_hooks if index == 0 else ()) + (end_hooks if index == last else ())
-        pieces.append(AnchoredBar(segment=stock.segment, ends=anchored.ends, hooks=hooks))
+        pieces.append(
+            AnchoredBar(
+                segment=stock.segment,
+                ends=anchored.ends,
+                hooks=hooks,
+                path=stock.path,
+            )
+        )
     return pieces
 
 

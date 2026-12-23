@@ -368,8 +368,11 @@ def test_centerline_mode_uses_the_given_beam_width():
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def _build_two_panel_drawing() -> ezdxf.document.Drawing:
-    """Two 3x2 waffle panels separated by a 0.6 m wide beam (metres)."""
+def _build_two_panel_drawing(shift_top: float = 0.0) -> ezdxf.document.Drawing:
+    """Two 3x2 waffle panels separated by a 0.6 m wide beam (metres).
+
+    *shift_top* moves the upper panel sideways by that many metres.
+    """
     doc = _new_doc()
     form = _add_form_block(doc)
 
@@ -387,10 +390,10 @@ def _build_two_panel_drawing() -> ezdxf.document.Drawing:
     panel_block("TOP", 1.92)
     msp = doc.modelspace()
     msp.add_blockref("BOTTOM", (0.0, 0.0))
-    msp.add_blockref("TOP", (0.0, 0.0))
+    msp.add_blockref("TOP", (shift_top, 0.0))
     # beam centre-line y = 1.5 m, width 0.6 m -> faces at y = 1.2 and 1.8 m
     for y in (1.2, 1.8):
-        msp.add_line((-0.5, y), (2.5, y), dxfattribs={"layer": "3", "color": 3})
+        msp.add_line((-0.5, y), (2.5 + shift_top, y), dxfattribs={"layer": "3", "color": 3})
     assert form is not None
     return doc
 
@@ -762,6 +765,141 @@ def test_try_script_writes_the_three_plans_sheet(tmp_path, capsys):
         cells.sort(reverse=True)
         pos_values.append([text for _, text in cells])
     assert pos_values == [["1", "2"], ["3", "4", "5", "6"], ["7"]]
+
+
+def _run_try_script(source, tmp_path, *extra_args):
+    """Run the try script on *source* into *tmp_path*; return (out, plans, stdout)."""
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import waffle_rebar_try
+
+    out = tmp_path / "all.dxf"
+    plans = tmp_path / "plans.dxf"
+    rc = waffle_rebar_try.main(
+        [
+            str(source),
+            "--unit",
+            "m",
+            "--form-layer",
+            "3",
+            "--form-color",
+            "1",
+            "--beam-layer",
+            "3",
+            "--beam-color",
+            "3",
+            "--out",
+            str(out),
+            "--plans-out",
+            str(plans),
+            *extra_args,
+        ]
+    )
+    assert rc == 0
+    return out, plans
+
+
+def test_shifted_panels_join_with_a_1to6_slope_and_stay_straight_in_the_listofer(
+    tmp_path, capsys
+):
+    """--bar-join-tolerance defaults to auto: a 50 mm shifted rib joins across
+    the beam with a sloping diagonal, drawn as a 4-vertex polyline, and the
+    listofer still lists the bars as straight (TI)."""
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import waffle_rebar_try
+
+    # top panel shifted 50 mm: the facing ends of the vertical ribs are
+    # 720 mm apart, so a 1:14.4 slope (flatter than 1:6) is allowed
+    source = tmp_path / "shifted.dxf"
+    _build_two_panel_drawing(shift_top=0.05).saveas(source)
+    out, plans = _run_try_script(source, tmp_path)
+    output = capsys.readouterr().out
+    assert "1:6 sloping joins: 4 in 4 bars" in output
+    assert "Bars: 10" in output
+
+    doc = ezdxf.readfile(out)
+    msp = doc.modelspace()
+    for layer in (waffle_rebar_try.BOTTOM_LAYER, waffle_rebar_try.TOP_LAYER):
+        # 6 horizontal bars stay lines, the 4 vertical bars become polylines
+        assert len(msp.query(f"LINE[layer=='{layer}']")) == 6
+        polys = list(msp.query(f"LWPOLYLINE[layer=='{layer}']"))
+        assert len(polys) == 4
+        assert all(len(list(p.get_points("xy"))) == 4 for p in polys)
+    # the between-rib vertical top bars join with the same 1:6 slope
+    assert len(msp.query(f"LINE[layer=='{waffle_rebar_try.TOP_EXTRA_LAYER}']")) == 4
+    extra_polys = list(
+        msp.query(f"LWPOLYLINE[layer=='{waffle_rebar_try.TOP_EXTRA_LAYER}']")
+    )
+    assert len(extra_polys) == 3
+    assert all(len(list(p.get_points("xy"))) == 4 for p in extra_polys)
+
+    # one vertical bottom bar: straight up the lower rib, 50 mm sideways over
+    # the 720 mm gap between the facing ends, straight up the upper rib
+    poly = min(extra_polys, key=lambda p: min(x for x, _ in p.get_points("xy")))
+    points = [(x, y) for x, y in poly.get_points("xy")]
+    assert points[0][0] == pytest.approx(points[1][0])
+    assert points[2][0] == pytest.approx(points[3][0])
+    assert points[2][0] - points[1][0] == pytest.approx(0.05)
+    assert points[2][1] - points[1][1] == pytest.approx(0.72)
+
+    # the listofer lists every bar as straight (TI); the lengths follow the
+    # path including the slope (rounded up to 1 cm)
+    pdoc = ezdxf.readfile(plans)
+    texts = [e.dxf.text for e in pdoc.modelspace().query("TEXT")]
+    assert {"6T14 L=278", "4T14 L=410", "6T14 L=307", "4T14 L=439", "4T8 L=253",
+            "3T8 L=385", "136T12 L=47"} <= set(texts)
+    shapes = [e.dxf.name for e in pdoc.modelspace().query("INSERT")]
+    assert shapes.count("TI") == 6
+    assert shapes.count("TC") == 1
+    assert shapes.count("TL") == 0 and shapes.count("TU") == 0
+
+    # an explicit 30 mm tolerance keeps the old straight join: the shifted
+    # ribs stay separate (no polyline), the upper pieces get hooks
+    tight_source = tmp_path / "shifted_tight.dxf"
+    _build_two_panel_drawing(shift_top=0.05).saveas(tight_source)
+    tight_out, tight_plans = _run_try_script(
+        tight_source, tmp_path, "--bar-join-tolerance", "30"
+    )
+    tight_output = capsys.readouterr().out
+    assert "1:6 sloping joins: 0 in 0 bars" in tight_output
+    tight_doc = ezdxf.readfile(tight_out)
+    for layer in (
+        waffle_rebar_try.BOTTOM_LAYER,
+        waffle_rebar_try.TOP_LAYER,
+        waffle_rebar_try.TOP_EXTRA_LAYER,
+    ):
+        assert list(tight_doc.modelspace().query(f"LWPOLYLINE[layer=='{layer}']")) == []
+    tight_texts = [e.dxf.text for e in ezdxf.readfile(tight_plans).modelspace().query("TEXT")]
+    assert "8T14 L=224" in tight_texts
+
+
+def test_bar_join_tolerance_option_defaults_to_auto():
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import waffle_rebar_try
+
+    parser = waffle_rebar_try.build_parser()
+    default_args = parser.parse_args(["plan.dxf"])
+    assert default_args.bar_join_tolerance == "auto"
+    auto_args = parser.parse_args(["plan.dxf", "--bar-join-tolerance", "auto"])
+    assert auto_args.bar_join_tolerance == "auto"
+    numeric_args = parser.parse_args(["plan.dxf", "--bar-join-tolerance", "45"])
+    assert numeric_args.bar_join_tolerance == 45.0
+    with pytest.raises(SystemExit):
+        parser.parse_args(["plan.dxf", "--bar-join-tolerance", "wide"])
 
 
 def test_listofer_shape_legs_are_rounded_up_whole_centimetres():

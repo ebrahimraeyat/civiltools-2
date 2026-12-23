@@ -26,6 +26,7 @@ from civiltools.core.waffle_rebar import (
     extract_rib_axes,
     hook_leg_lengths,
     infer_rib_width,
+    join_aligned_bar_paths,
     link_centres,
     link_schedule,
     split_bar_with_laps,
@@ -83,6 +84,11 @@ def _span(segment) -> tuple[float, float]:
     dx = abs(segment.p1[0] - segment.p0[0])
     dy = abs(segment.p1[1] - segment.p0[1])
     return (dx, dy) if dx >= dy else (dy, dx)
+
+
+def _flat(points) -> list[float]:
+    """Flatten a sequence of points for pytest.approx (which rejects nesting)."""
+    return [coord for point in points for coord in point]
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -292,6 +298,126 @@ def test_bars_off_set_more_than_the_lateral_tolerance_stay_separate():
     layout = extract_rib_axes(forms)
     assert len(_vertical(layout.bars)) == 6
     assert all(segment.length == pytest.approx(1200.0) for segment in _vertical(layout.bars))
+
+
+def test_auto_bar_join_connects_shifted_pieces_with_a_1to6_slope():
+    """Shifted ribs on the two sides of a beam join with a sloping diagonal."""
+    bottom = _panel(0.0, 0.0, cols=3, rows=2)
+    top = _panel(50.0, 1920.0, cols=3, rows=2)
+    beam = Beam((-500.0, 1500.0), (2300.0, 1500.0), width=600.0)
+    layout = extract_rib_axes(bottom + top, [beam])
+
+    vertical = _vertical(layout.bars)
+    assert len(vertical) == 4
+    assert len(layout.bar_paths) == len(layout.bars)
+    paths = [path for path in layout.bar_paths if len(path) > 2]
+    assert len(paths) == 4
+    # each bar runs straight along each piece's own line (x = -60 below the
+    # beam, x = -10 above it) and slopes 50 mm over the 720 mm gap between
+    # the facing ends (slope 1:14.4, flatter than 1:6)
+    first = min(paths, key=lambda path: path[0][0])
+    assert _flat(first) == pytest.approx(
+        _flat([(-60.0, -60.0), (-60.0, 1140.0), (-10.0, 1860.0), (-10.0, 3060.0)])
+    )
+    chord = next(s for s in vertical if s.p0[0] == pytest.approx(-60.0))
+    assert chord.length == pytest.approx(math.hypot(50.0, 3120.0))
+    assert chord.p0 == pytest.approx((-60.0, -60.0))
+    assert chord.p1 == pytest.approx((-10.0, 3060.0))
+
+    # an explicit numeric tolerance keeps the old straight-only join, and
+    # "auto" is the default
+    assert WaffleOptions().bar_join_tolerance == "auto"
+    straight_only = extract_rib_axes(
+        bottom + top, [beam], options=WaffleOptions(bar_join_tolerance=30.0)
+    )
+    assert len(_vertical(straight_only.bars)) == 8
+    assert all(len(path) == 2 for path in straight_only.bar_paths)
+
+
+def test_auto_bar_join_requires_a_gap_of_six_times_the_shift():
+    beam = Beam((-500.0, 1500.0), (2300.0, 1500.0), width=600.0)
+    bottom = _panel(0.0, 0.0, cols=3, rows=2)
+    # the 720 mm gap between the facing ends allows a 120 mm shift at 1:6
+    joined = extract_rib_axes(bottom + _panel(120.0, 1920.0, cols=3, rows=2), [beam])
+    assert len(_vertical(joined.bars)) == 4
+    assert sum(1 for path in joined.bar_paths if len(path) > 2) == 4
+    separate = extract_rib_axes(bottom + _panel(121.0, 1920.0, cols=3, rows=2), [beam])
+    assert len(_vertical(separate.bars)) == 8
+    assert all(len(path) == 2 for path in separate.bar_paths)
+
+
+def test_auto_bar_join_does_not_bridge_an_opening():
+    # two panels 1800 mm apart with a 50 mm shift: a 1:6 slope would fit,
+    # but the gap is wider than the 1 m gap limit and no beam fills it
+    forms = _panel(0.0, 0.0, cols=2, rows=2) + _panel(50.0, 3000.0, cols=2, rows=2)
+    layout = extract_rib_axes(forms)
+    assert len(_vertical(layout.bars)) == 6
+    assert all(len(path) == 2 for path in layout.bar_paths)
+
+
+def test_auto_bar_join_bridges_a_wide_beam_band_with_a_1to6_slope():
+    bottom = _panel(0.0, 0.0, cols=3, rows=2)
+    top = _panel(50.0, 2490.0, cols=3, rows=2)
+    beam = Beam((-500.0, 1770.0), (2300.0, 1770.0), width=700.0)
+    layout = extract_rib_axes(bottom + top, [beam])
+    vertical = _vertical(layout.bars)
+    assert len(vertical) == 4
+    paths = [path for path in layout.bar_paths if len(path) > 2]
+    assert len(paths) == 4
+    first = min(paths, key=lambda path: path[0][0])
+    assert _flat(first) == pytest.approx(
+        _flat([(-60.0, -60.0), (-60.0, 1140.0), (-10.0, 2430.0), (-10.0, 3630.0)])
+    )
+
+
+def test_auto_bar_join_chains_two_1to6_slopes():
+    forms = (
+        _panel(0.0, 0.0, cols=3, rows=2)
+        + _panel(50.0, 1920.0, cols=3, rows=2)
+        + _panel(100.0, 3840.0, cols=3, rows=2)
+    )
+    layout = extract_rib_axes(forms)
+    assert len(_vertical(layout.bars)) == 4
+    first = min((p for p in layout.bar_paths if len(p) > 2), key=lambda p: p[0][0])
+    assert _flat(first) == pytest.approx(
+        _flat(
+            [
+                (-60.0, -60.0),
+                (-60.0, 1140.0),
+                (-10.0, 1860.0),
+                (-10.0, 3060.0),
+                (40.0, 3780.0),
+                (40.0, 4980.0),
+            ]
+        )
+    )
+
+
+def test_join_aligned_bar_paths_keeps_pieces_and_path():
+    pieces = [
+        Segment((0.0, 0.0), (1000.0, 0.0)),
+        Segment((1600.0, 50.0), (2600.0, 50.0)),
+    ]
+    [bar, path, members] = join_aligned_bar_paths(pieces)[0]
+    assert _flat(path) == pytest.approx(
+        _flat([(0.0, 0.0), (1000.0, 0.0), (1600.0, 50.0), (2600.0, 50.0)])
+    )
+    assert members == pieces
+    assert bar.p0 == pytest.approx((0.0, 0.0))
+    assert bar.p1 == pytest.approx((2600.0, 50.0))
+
+    # a 250 mm gap with a 50 mm shift is steeper than 1:6 -> not joined
+    steep = [pieces[0], Segment((1250.0, 50.0), (2250.0, 50.0))]
+    assert len(join_aligned_bar_paths(steep)) == 2
+
+
+def test_bar_join_option_validation():
+    for value in ("wide", 0.0, -5.0, float("nan")):
+        with pytest.raises(ValueError, match="bar_join"):
+            extract_rib_axes(_panel(), options=WaffleOptions(bar_join_tolerance=value))
+    # the string is case-insensitive
+    layout = extract_rib_axes(_panel(), options=WaffleOptions(bar_join_tolerance="Auto"))
+    assert layout.bars
 
 
 def test_rib_lying_inside_a_beam_band_is_removed():
@@ -1270,6 +1396,103 @@ def test_stock_bars_stay_within_the_stock_length_including_the_end_hooks():
             manual_centres=[11900.0 - 633.0 / 2.0 - 10.0],
             hook_lengths=(168.0, 0.0),
         )
+
+
+def test_jogged_bar_is_drawn_with_its_slope_and_listed_as_straight():
+    path = ((0.0, 0.0), (1000.0, 0.0), (1500.0, 50.0), (2500.0, 50.0))
+    chord = Segment(path[0], path[-1])
+    [anchored] = anchor_bar_ends(
+        [chord], [], AnchorageSettings(top_bars=False), paths=[path]
+    )
+    # the ends are anchored along the line of the first and last piece
+    assert anchored.segment.p0 == pytest.approx((-LD_BOTTOM, 0.0))
+    assert anchored.segment.p1 == pytest.approx((2500.0 + LD_BOTTOM, 50.0))
+    assert _flat(anchored.polyline) == pytest.approx(
+        _flat([(-LD_BOTTOM, 0.0), (1000.0, 0.0), (1500.0, 50.0), (2500.0 + LD_BOTTOM, 50.0)])
+    )
+    assert anchored.hooks == ()
+    assert anchored.lines == (anchored.segment,)
+
+    # the listofer shape is still the straight bar; the cut length follows
+    # the centre line including the slope
+    assert bar_shape_code(anchored) == "TI"
+    expected = 1000.0 + LD_BOTTOM + math.hypot(500.0, 50.0) + 1000.0 + LD_BOTTOM
+    assert bar_cut_length(anchored) == pytest.approx(expected)
+
+    pieces = [
+        Segment((0.0, 0.0), (1000.0, 0.0)),
+        Segment((1500.0, 50.0), (2500.0, 50.0)),
+    ]
+    lapped = split_bar_with_laps(
+        anchored.segment, pieces, AnchorageSettings(top_bars=False), path=anchored.polyline
+    )
+    assert len(lapped.stock_bars) == 1
+    assert _flat(lapped.stock_bars[0].polyline) == pytest.approx(_flat(anchored.polyline))
+    assert lapped.stock_bars[0].length == pytest.approx(expected)
+    rows = stock_bar_schedule([(14.0, [(anchored, lapped)])])
+    assert [(row.shape, row.count) for row in rows] == [("TI", 1)]
+    assert rows[0].length == pytest.approx(math.ceil(expected / 10.0 - 1e-9) * 10.0)
+
+
+def test_stock_bars_keep_their_1to6_slope_when_cut_at_laps():
+    # 20 m bar with two 700 mm / 100 mm slopes, cut into stock bars at the laps
+    path = (
+        (0.0, 0.0),
+        (6000.0, 0.0),
+        (6700.0, 100.0),
+        (13000.0, 100.0),
+        (13700.0, 200.0),
+        (20000.0, 200.0),
+    )
+    bar = Segment(path[0], path[-1])
+    pieces = [
+        Segment(path[0], path[1]),
+        Segment(path[2], path[3]),
+        Segment(path[4], path[5]),
+    ]
+    settings = AnchorageSettings(top_bars=False)
+    lapped = split_bar_with_laps(bar, pieces, settings, path=path)
+    lap = settings.lap_splice_length("B")
+    total_path = sum(math.dist(a, b) for a, b in zip(path, path[1:]))
+    assert len(lapped.stock_bars) == 2
+    first, second = lapped.stock_bars
+    for stock in lapped.stock_bars:
+        assert stock.length <= 12000.0 + 1e-6
+        # both stock bars contain one of the slopes
+        assert stock.path is not None and len(stock.path) > 2
+    assert sum(stock.length for stock in lapped.stock_bars) == pytest.approx(total_path + lap)
+    assert lapped.stock_bars[0].polyline[0] == pytest.approx(path[0])
+    assert lapped.stock_bars[-1].polyline[-1] == pytest.approx(path[-1])
+    assert _flat(first.path[1:3]) == pytest.approx(_flat([(6000.0, 0.0), (6700.0, 100.0)]))
+    assert first.path[3][1] == pytest.approx(100.0)
+    assert 6700.0 < first.path[3][0] < 13000.0
+    assert _flat(second.path[1:]) == pytest.approx(
+        _flat([(13000.0, 100.0), (13700.0, 200.0), (20000.0, 200.0)])
+    )
+    assert second.path[0][1] == pytest.approx(100.0)
+
+    # the listofer rows come from the stock pieces, listed as straight bars
+    anchored = AnchoredBar(segment=bar, ends=(BarEnd("straight"), BarEnd("straight")))
+    rows = stock_bar_schedule([(14.0, [(anchored, lapped)])])
+    assert all(row.shape == "TI" for row in rows)
+    assert sum(row.count for row in rows) == 2
+    assert all(row.length % 10.0 == 0.0 for row in rows)
+
+    # cut_bars_with_laps passes the path through by index
+    cut = cut_bars_with_laps([bar], [pieces], settings, paths=[path])
+    assert [stock.length for stock in cut[0].stock_bars] == pytest.approx(
+        [stock.length for stock in lapped.stock_bars]
+    )
+
+
+def test_path_must_follow_the_bar_ends_for_laps():
+    bar = Segment((0.0, 0.0), (1000.0, 0.0))
+    with pytest.raises(ValueError, match="path"):
+        split_bar_with_laps(bar, [], path=[(10.0, 0.0), (1000.0, 0.0)])
+    with pytest.raises(ValueError, match="same length"):
+        cut_bars_with_laps([bar], [[]], paths=[])
+    with pytest.raises(ValueError, match="same length"):
+        anchor_bar_ends([bar], [], paths=[])
 
 
 def test_bar_schedule_counts_a_lattice_of_bars_by_shape():
