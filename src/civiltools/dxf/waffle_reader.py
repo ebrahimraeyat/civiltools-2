@@ -20,7 +20,9 @@ edge strip), not a beam.
 The raw lines of those layers are returned too (``WaffleGeometry.beam_lines``):
 the end anchorage in :mod:`civiltools.core.waffle_rebar` needs every line a
 bar end can run into — beam faces, slab edges and opening outlines — not only
-the lines that paired up into a beam.
+the lines that paired up into a beam.  Closed polylines on the beam layers
+are opening outlines (elevator shafts, stair voids) and are kept as well, so
+bars stop at them instead of running into the opening.
 
 Everything returned is in millimetres; ``WaffleReadOptions.unit`` says which
 unit the drawing itself uses.  The geometry is then handed to
@@ -375,14 +377,15 @@ def _collect_beam_segments(
         if kind == "LINE":
             add((entity.dxf.start.x, entity.dxf.start.y), (entity.dxf.end.x, entity.dxf.end.y))
         elif kind == "LWPOLYLINE":
-            if entity.closed:
-                continue
+            # closed polylines are kept too: openings (elevator shafts, stair
+            # voids) are drawn as closed outlines on the beam layer, and the
+            # bars must stop at them like at any other obstacle line
             ocs = entity.ocs()
             elevation = float(entity.dxf.get("elevation", 0.0))
             points = [
                 ocs.to_wcs(Vec3(x, y, elevation)) for x, y in entity.get_points("xy")
             ]
-            add_polyline([(p.x, p.y) for p in points], closed=False)
+            add_polyline([(p.x, p.y) for p in points], closed=bool(entity.closed))
         elif kind == "MLINE":
             try:
                 elements = list(entity.virtual_entities())

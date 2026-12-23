@@ -185,7 +185,9 @@ def test_pairs_parallel_beam_faces_and_expands_mlines():
         [(10.4, 21.5), (14.0, 21.5)],
         dxfattribs={"layer": "3", "color": 3, "scale_factor": 0.6},
     )
-    # distractors: a red line and a closed polyline on the beam layer
+    # a red line (wrong colour) and a closed polyline on the beam layer (an
+    # opening outline): the outline's four edges are kept as obstacle lines
+    # for the end anchorage, but the two beams are unchanged
     msp.add_line((0.0, 0.0), (5.0, 0.0), dxfattribs={"layer": "3", "color": 1})
     msp.add_lwpolyline(
         [(5.0, 5.0), (6.0, 5.0), (6.0, 6.0), (5.0, 6.0)],
@@ -202,8 +204,9 @@ def test_pairs_parallel_beam_faces_and_expands_mlines():
         assert beam.width == pytest.approx(600.0, abs=1.0)
 
     # the raw lines of the beam layer/colour are kept for the end anchorage,
-    # paired into beams or not: 2 face lines + 2 MLINE element lines
-    assert len(geo.beam_lines) == 4
+    # paired into beams or not: 2 face lines + 2 MLINE element lines + the
+    # 4 edges of the closed opening outline
+    assert len(geo.beam_lines) == 8
 
     vertical = [b for b in geo.beams if abs(b.p1[0] - b.p0[0]) < 1.0]
     assert len(vertical) == 1
@@ -839,3 +842,29 @@ def test_try_script_link_length_is_centimetres_with_auto_placeholder(tmp_path, c
     assert "length 40 cm" in capsys.readouterr().out
     assert waffle_rebar_try.main([*base_args, "--link-length", "auto"]) == 1
     assert "auto link length is not implemented" in capsys.readouterr().out
+
+
+def test_closed_opening_outline_stops_the_bar_ends():
+    """An elevator shaft drawn as a closed polyline on the beam layer is an obstacle."""
+    from civiltools.core.waffle_rebar import AnchorageSettings, Segment, anchor_bar_ends
+
+    doc = _new_doc()
+    msp = doc.modelspace()
+    # elevator shaft outline: closed 4-corner polyline 2 m x 2 m, by layer colour
+    msp.add_lwpolyline(
+        [(2.0, -1.0), (4.0, -1.0), (4.0, 1.0), (2.0, 1.0)],
+        close=True,
+        dxfattribs={"layer": "3"},
+    )
+    options = WaffleReadOptions(unit="m", form_layer="3", beam_layers=("3",), beam_color=3)
+    geo = read_waffle_document(doc, options)
+    assert len(geo.beam_lines) == 4
+
+    # a bar end 300 mm before the outline (less than ld) stops 40 mm before it
+    # and hooks along it
+    [anchored] = anchor_bar_ends(
+        [Segment((700.0, 0.0), (1700.0, 0.0))], geo.beam_lines, AnchorageSettings()
+    )
+    assert anchored.ends[1].kind == "hook"
+    assert anchored.segment.p1 == pytest.approx((2000.0 - 40.0, 0.0))
+    assert anchored.hooks[0].p1 == pytest.approx((2000.0 - 40.0, 168.0))
