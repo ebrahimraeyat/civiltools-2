@@ -470,13 +470,41 @@ def _max_pair_gap(options: WaffleReadOptions) -> float:
     return float(options.beam_gap_range[1])
 
 
+def _uncovered(
+    intervals: Sequence[tuple[float, float]],
+    covered: Sequence[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Parts of *intervals* not already covered by *covered* intervals."""
+    if not covered:
+        return list(intervals)
+    covered = merge_intervals(covered, 0.0)
+    result: list[tuple[float, float]] = []
+    for s0, s1 in intervals:
+        cur = s0
+        for c0, c1 in covered:
+            if c1 <= cur or c0 >= s1:
+                continue
+            if c0 > cur:
+                result.append((cur, c0))
+            cur = max(cur, c1)
+            if cur >= s1:
+                break
+        if cur < s1:
+            result.append((cur, s1))
+    return result
+
+
 def _beams_from_faces(segments: list[Segment], options: WaffleReadOptions) -> list[Beam]:
     """Pair parallel beam face lines into centre-lines with a width.
 
     Pairs are accepted by longest shared overlap first, then narrowest gap, so
     a true beam (two faces running side by side for metres) is never stolen by
     an accidental neighbour: a slab edge line 0.1-1.4 m away that merely
-    overlaps the face for a short stretch.
+    overlaps the face for a short stretch.  A face line already paired over
+    one stretch can still pair over the rest of its length: a slightly sloping
+    beam has one face drawn as a single line and the other split into pieces
+    whose mean lateral position drifts beyond ``line_tolerance``, and each
+    piece still pairs with the opposite face along its own stretch.
     """
     samples = [(seg.angle_deg, seg.length) for seg in segments]
     families = direction_families(samples, options.angle_tolerance_deg)
@@ -512,17 +540,22 @@ def _beams_from_faces(segments: list[Segment], options: WaffleReadOptions) -> li
                     continue
                 candidates.append((-total, gap, i, j, overlaps))
         candidates.sort(key=lambda item: (item[0], item[1]))
-        used = [False] * len(lines)
+        covered: list[list[tuple[float, float]]] = [[] for _ in lines]
         for _, gap, i, j, overlaps in candidates:
-            if used[i] or used[j]:
+            free = _uncovered(_uncovered(overlaps, covered[i]), covered[j])
+            if sum(s1 - s0 for s0, s1 in free) < options.min_beam_length:
                 continue
-            used[i] = used[j] = True
             c_mid = 0.5 * (lines[i][0] + lines[j][0])
-            for s0, s1 in overlaps:
+            added: list[tuple[float, float]] = []
+            for s0, s1 in free:
                 if s1 - s0 < options.min_beam_length:
                     continue
                 seg = _world(e, n, c_mid, s0, s1)
                 beams.append(Beam(seg.p0, seg.p1, width=gap))
+                added.append((s0, s1))
+            if added:
+                covered[i] = merge_intervals(covered[i] + added, 0.0)
+                covered[j] = merge_intervals(covered[j] + added, 0.0)
     return beams
 
 

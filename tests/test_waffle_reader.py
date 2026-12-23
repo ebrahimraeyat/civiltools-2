@@ -1031,6 +1031,91 @@ def test_beam_faces_on_several_layers_are_read_together():
     assert len(read_waffle_document(doc, only_3).beams) == 1
 
 
+def test_sloping_beam_face_split_into_pieces_pairs_along_the_whole_bay():
+    """A slightly sloping beam whose lower face is drawn in pieces still reads fully.
+
+    The upper face is one sloped line; the lower face is split into two pieces
+    whose mean lateral positions differ by more than ``line_tolerance``, so
+    they become two face lines.  The upper face used to pair only once, over
+    the longer piece, and the beam was missing over the other piece.
+    """
+    doc = _new_doc()
+    msp = doc.modelspace()
+    # upper face: one sloped line y 1.94 .. 1.982 (0.8 deg)
+    msp.add_line((-0.5, 1.94), (2.5, 1.982), dxfattribs={"layer": "3", "color": 3})
+    # lower face in two pieces: mean y 1.330 and 1.366 (36 mm apart)
+    msp.add_line((-0.5, 1.33), (0.9, 1.33), dxfattribs={"layer": "3", "color": 3})
+    msp.add_line((0.9, 1.365), (2.5, 1.367), dxfattribs={"layer": "3", "color": 3})
+    options = WaffleReadOptions(
+        unit="m", form_layer="3", beam_layers=("3",), beam_color=3
+    )
+    geo = read_waffle_document(doc, options)
+    assert len(geo.beams) == 2
+    x0 = sorted(min(beam.p0[0], beam.p1[0]) for beam in geo.beams)
+    x1 = sorted(max(beam.p0[0], beam.p1[0]) for beam in geo.beams)
+    assert x0[0] <= -490.0
+    assert x1[1] >= 2490.0
+    assert sum(beam.length for beam in geo.beams) == pytest.approx(2995.0, abs=10.0)
+    assert sorted(beam.width for beam in geo.beams) == pytest.approx([600.0, 625.0], abs=3.0)
+
+
+def _build_split_face_beam_drawing() -> ezdxf.document.Drawing:
+    """Two waffle panels 1.15 m apart under a 0.6 m beam whose lower face is split.
+
+    The beam faces are slightly sloping and the lower face is drawn in two
+    pieces (its mean lateral positions differ by 36 mm), like the real plan
+    where the gap between the forms was 1.15 m (> the 1 m bar-join gap).
+    """
+    doc = _new_doc()
+    form = _add_form_block(doc)
+
+    def panel_block(name: str, y_origin: float):
+        block = doc.blocks.new(name)
+        for c in range(3):
+            for r in range(2):
+                block.add_blockref("FORM", (0.24 + c * 0.6, y_origin + 0.24 + r * 0.6))
+        return block
+
+    panel_block("BOTTOM", 0.0)
+    panel_block("TOP", 2.23)
+    msp = doc.modelspace()
+    msp.add_blockref("BOTTOM", (0.0, 0.0))
+    msp.add_blockref("TOP", (0.0, 0.0))
+    msp.add_line((-0.5, 1.33), (0.9, 1.33), dxfattribs={"layer": "3", "color": 3})
+    msp.add_line((0.9, 1.365), (2.5, 1.367), dxfattribs={"layer": "3", "color": 3})
+    msp.add_line((-0.5, 1.94), (2.5, 1.982), dxfattribs={"layer": "3", "color": 3})
+    assert form is not None
+    return doc
+
+
+def test_bars_join_across_a_gap_over_one_metre_when_the_beam_face_is_split():
+    """Ribs on both sides of a 1.15 m gap join across the beam, also over the split face.
+
+    Without the beam the vertical bars stop at both form rows; the beam fills
+    the gap (its faces lie inside it, within a beam width of each row) even
+    over the piece of the lower face that used to stay unpaired.
+    """
+    doc = _build_split_face_beam_drawing()
+    options = WaffleReadOptions(
+        unit="m", form_layer="3", form_color=1, beam_layers=("3",), beam_color=3
+    )
+    geo = read_waffle_document(doc, options)
+    assert len(geo.forms) == 12
+    assert len(geo.beams) == 2
+
+    # the gap between the form rows is 2.23 - 1.08 = 1.15 m > bar_join_gap (1 m)
+    unbridged = extract_rib_axes(geo.forms, [])
+    vertical_unbridged = [s for s in unbridged.bars if s.angle_deg == pytest.approx(90.0)]
+    assert sorted(round(s.length) for s in vertical_unbridged) == [1200] * 8
+
+    layout = extract_rib_axes(geo.forms, geo.beams)
+    vertical = sorted(
+        (s for s in layout.bars if s.angle_deg == pytest.approx(90.0)), key=lambda s: s.p0[0]
+    )
+    assert len(vertical) == 4
+    assert all(s.length == pytest.approx(3430.0, abs=0.5) for s in vertical)
+
+
 def test_beam_layer_option_accepts_several_layers():
     import waffle_rebar_try
 
