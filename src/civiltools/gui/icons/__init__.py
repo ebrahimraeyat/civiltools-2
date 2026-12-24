@@ -65,6 +65,7 @@ COMMAND_ICONS: dict[str, str] = {
     "assign_ev": "assign_ev.svg",
     "wall_load": "wall_load.svg",
     "explode_seismic": "explode.svg",
+    "import_model": "import.svg",
     "create_load_combinations": "load_combination.svg",
     "create_spectral": "spectral.svg",
     "create_section_cuts": "cut.svg",

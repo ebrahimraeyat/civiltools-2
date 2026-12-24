@@ -342,10 +342,47 @@ class MainWindow(QMainWindow):
 
     def _close_tab(self, index: int):
         widget = self._tabs.widget(index)
+        if widget is getattr(self, "_model_viewer_panel", None):
+            self._model_viewer_panel = None
         self._tabs.removeTab(index)
         if widget:
             widget.deleteLater()
         self._sync_poll_with_current_tab(self._tabs.currentIndex())
+
+    # ── Imported model viewer tab ───────────────────────────────────
+
+    def _current_viewer_model(self):
+        """Model currently shown in the imported-model tab, if any."""
+        panel = getattr(self, "_model_viewer_panel", None)
+        if panel is None:
+            return None
+        try:
+            return panel.model
+        except RuntimeError:
+            self._model_viewer_panel = None
+            return None
+
+    def _open_model_viewer_tab(self, model) -> int:
+        """Show *model* in the main-window 3D viewer tab and activate it."""
+        from civiltools.gui.model_viewer_panel import ModelViewerPanel
+
+        panel = getattr(self, "_model_viewer_panel", None)
+        idx = -1
+        if panel is not None:
+            try:
+                idx = self._tabs.indexOf(panel)
+            except RuntimeError:
+                panel = None
+        if panel is None or idx < 0:
+            panel = ModelViewerPanel(self._tabs)
+            self._model_viewer_panel = panel
+            idx = self._tabs.addTab(
+                panel, command_icon("import_model"), "ETABS Model"
+            )
+        panel.show_model(model)
+        self._tabs.setCurrentIndex(idx)
+        self._sync_poll_with_current_tab(idx)
+        return idx
 
     def _add_result_tab(
         self, result: CommandResult, cmd_class: type[BaseCommand]
@@ -656,6 +693,12 @@ class MainWindow(QMainWindow):
 
         # Display result
         self._add_result_tab(result, cmd_class)
+        pending_viewer = getattr(self, "_pending_viewer_tab", None)
+        if pending_viewer is not None:
+            if 0 <= pending_viewer < self._tabs.count():
+                self._tabs.setCurrentIndex(pending_viewer)
+                self._sync_poll_with_current_tab(pending_viewer)
+            self._pending_viewer_tab = None
         self.statusBar().showMessage(
             f"{cmd_class.label} — {'OK' if result.ok else 'Issues found'}"
         )
@@ -676,10 +719,17 @@ class MainWindow(QMainWindow):
         dlg_cls = getattr(mod, class_name)
 
         dlg = dlg_cls(self._conn.etabs, parent=self)
+        if hasattr(dlg, "set_existing_model"):
+            dlg.set_existing_model(self._current_viewer_model())
         if dlg.exec() == dlg.DialogCode.Accepted:
             self.showNormal()
             self.raise_()
             self.activateWindow()
+
+            # Dialogs that import a model hand it to the main-window viewer.
+            viewer_model = getattr(dlg, "viewer_model", None)
+            if viewer_model is not None:
+                self._pending_viewer_tab = self._open_model_viewer_tab(viewer_model)
 
             # Some dialogs produce a secondary result (e.g. drift "Show Separate")
             result_y = getattr(dlg, "result_y", None)

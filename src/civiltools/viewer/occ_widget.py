@@ -24,6 +24,8 @@ from civiltools.viewer.shapes import (
     make_floor_slab,
     make_wall,
     make_axis_line,
+    make_section_extrusion,
+    make_polygon_face,
     COLORS,
     TRANSPARENCY,
 )
@@ -43,16 +45,16 @@ class OccViewerWidget(qtViewer3d):
         self._story_vis: dict[str, bool] = {}
         self._type_vis: dict[str, bool] = {
             "beam": True, "column": True, "wall": True,
-            "floor": True, "brace": True,
+            "floor": True, "brace": True, "opening": True,
         }
-        self._display = None
+        # Keep the Viewer3d created by qtBaseViewer.__init__; InitDriver needs it.
         self._initialized = False
         self._wireframe = False
         self._model: BuildingModel | None = None
 
     # Guard against events before InitDriver — the base qtViewer3d
-    # accesses self._display in resize/paint/mouse events, which is None
-    # until InitDriver() is called.
+    # accesses self._display (not created until InitDriver) in
+    # resize/paint/mouse events.
     def _guard(self) -> bool:
         return self._initialized and self._display is not None
 
@@ -88,7 +90,6 @@ class OccViewerWidget(qtViewer3d):
             return
         self._initialized = True
         self.InitDriver()
-        self._display = self._display  # already set by InitDriver
 
         # Background gradient
         try:
@@ -112,13 +113,15 @@ class OccViewerWidget(qtViewer3d):
         self._model = model
         self._shapes.clear()
         self._story_vis.clear()
+        if self._display is not None:
+            self._display.EraseAll()
 
         # Prepare story buckets
         for story in model.stories:
             self._story_vis[story.name] = True
             self._shapes[story.name] = {
                 "beam": [], "column": [], "wall": [],
-                "floor": [], "brace": [],
+                "floor": [], "brace": [], "opening": [],
             }
 
         # Grid axes
@@ -140,14 +143,20 @@ class OccViewerWidget(qtViewer3d):
                 shape, color=clr, transparency=trans, update=False,
             )
             ais = result[0] if isinstance(result, (list, tuple)) else result
-            if elem.story in self._shapes:
-                bucket = self._shapes[elem.story]
-                if et not in bucket:
-                    bucket[et] = []
-                bucket[et].append((ais, elem.label))
+            if elem.story not in self._shapes:
+                self._story_vis[elem.story] = True
+                self._shapes[elem.story] = {
+                    "beam": [], "column": [], "wall": [],
+                    "floor": [], "brace": [], "opening": [],
+                }
+            bucket = self._shapes[elem.story]
+            if et not in bucket:
+                bucket[et] = []
+            bucket[et].append((ais, elem.label))
 
         self._display.FitAll()
         self._display.View_Iso()
+        self._display.Repaint()
 
     def clear_model(self):
         """Remove all displayed shapes."""
@@ -166,6 +175,25 @@ class OccViewerWidget(qtViewer3d):
         sp, ep = elem.start_point, elem.end_point
         props = elem.properties
 
+        if et in ("beam", "column", "brace") and (
+            props.get("local2") is not None
+            or props.get("section_shape") is not None
+            or et == "brace"
+        ):
+            return make_section_extrusion(
+                sp,
+                ep,
+                local2=props.get("local2"),
+                local3=props.get("local3"),
+                shape=props.get("section_shape") or "R",
+                width=elem.width or props.get("width", 0.30),
+                height=elem.depth or props.get("depth", 0.50),
+                tw=props.get("tw"),
+                tf=props.get("tf"),
+                insertion_offset=props.get("insertion_offset", (0.0, 0.0)),
+                rotation=props.get("rotation", 0.0),
+            )
+
         if et == "column":
             z_base = sp[2]
             height = ep[2] - sp[2] if ep[2] > sp[2] else props.get("height", 3.0)
@@ -178,6 +206,11 @@ class OccViewerWidget(qtViewer3d):
             w = elem.width or props.get("width", 0.30)
             d = elem.depth or props.get("depth", 0.50)
             return make_beam(sp[0], sp[1], ep[0], ep[1], z_top, w, d)
+
+        if et in ("floor", "wall", "opening") and elem.vertices and len(elem.vertices) >= 3:
+            face = make_polygon_face(elem.vertices)
+            if face is not None:
+                return face
 
         if et == "floor":
             # Use vertices if available (for non-rectangular)

@@ -56,6 +56,7 @@ from civiltools.commands import (  # noqa: E402, F401
     create_push_load_combination,
     # ── Tools ───────────────────────────────────────────────────
     tools_commands,
+    import_model,
     backups,
     extract_rebars,
     fast_listofer,

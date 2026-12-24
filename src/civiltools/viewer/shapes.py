@@ -9,12 +9,24 @@ All units in **meters**.  No GUI dependencies — pure geometry.
 
 from __future__ import annotations
 
-from OCC.Core.gp import gp_Pnt, gp_Dir, gp_Ax2
-from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
-from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+from OCC.Core.gp import gp_Pnt, gp_Dir, gp_Ax2, gp_Vec, gp_Circ
+from OCC.Core.BRepPrimAPI import (
+    BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism,
+)
+from OCC.Core.BRepBuilderAPI import (
+    BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakePolygon,
+    BRepBuilderAPI_MakeWire, BRepBuilderAPI_MakeFace,
+)
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Cut
 from OCC.Core.TopoDS import TopoDS_Shape
 from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
+
+from civiltools.core.geometry3d import (
+    frame_local_axes,
+    section_outline,
+    vec_length,
+    vec_sub,
+)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -165,3 +177,138 @@ def make_axis_line(
 ) -> TopoDS_Shape:
     """Single edge between two 3D points (for grid axes)."""
     return BRepBuilderAPI_MakeEdge(gp_Pnt(*p1), gp_Pnt(*p2)).Edge()
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Imported ETABS geometry (arbitrary sections / polygon areas)
+# ═══════════════════════════════════════════════════════════════════════════
+
+def _wire_from_3d_points(points: list[tuple[float, float, float]]) -> object | None:
+    """Closed polygonal wire through 3D points, or None if degenerate."""
+    cleaned: list[tuple[float, float, float]] = []
+    for point in points:
+        if cleaned and vec_length(vec_sub(point, cleaned[-1])) < 1e-9:
+            continue
+        cleaned.append(point)
+    if len(cleaned) > 1 and vec_length(vec_sub(cleaned[0], cleaned[-1])) < 1e-9:
+        cleaned.pop()
+    if len(cleaned) < 3:
+        return None
+
+    builder = BRepBuilderAPI_MakePolygon()
+    for point in cleaned:
+        builder.Add(gp_Pnt(*point))
+    builder.Close()
+    if not builder.IsDone():
+        return None
+    return builder.Wire()
+
+
+def make_section_extrusion(
+    start: tuple[float, float, float],
+    end: tuple[float, float, float],
+    local2: tuple[float, float, float] | None = None,
+    local3: tuple[float, float, float] | None = None,
+    shape: str | None = "R",
+    width: float = 0.30,
+    height: float = 0.50,
+    tw: float | None = None,
+    tf: float | None = None,
+    insertion_offset: tuple[float, float] = (0.0, 0.0),
+    rotation: float = 0.0,
+) -> TopoDS_Shape | None:
+    """Extrude a real cross-section (H/U/RH/R/C) along the frame axis.
+
+    Uses ETABS local axes (``local2``/``local3``) and the cardinal-point
+    offset, mirroring ``Arch.makeStructure(profile)`` in the FreeCAD original.
+    """
+    e1, e2, e3 = frame_local_axes(start, end, local2, local3, rotation)
+    length = vec_length(vec_sub(end, start))
+    if length < 1e-9:
+        return None
+
+    outline = section_outline(
+        shape, width, height, tw=tw, tf=tf, offset=insertion_offset,
+    )
+
+    def to_3d(u: float, v: float) -> tuple[float, float, float]:
+        return (
+            start[0] + e2[0] * u + e3[0] * v,
+            start[1] + e2[1] * u + e3[1] * v,
+            start[2] + e2[2] * u + e3[2] * v,
+        )
+
+    if outline["kind"] == "circle":
+        center = gp_Pnt(*to_3d(*outline["center"]))
+        circle = gp_Circ(gp_Ax2(center, gp_Dir(*e1)), outline["radius"])
+        edge = BRepBuilderAPI_MakeEdge(circle)
+        if not edge.IsDone():
+            return None
+        wire_builder = BRepBuilderAPI_MakeWire(edge.Edge())
+        if not wire_builder.IsDone():
+            return None
+        outer_wire = wire_builder.Wire()
+    else:
+        outer_wire = _wire_from_3d_points(
+            [to_3d(u, v) for u, v in outline["outer"]]
+        )
+        if outer_wire is None:
+            return None
+
+    face_builder = BRepBuilderAPI_MakeFace(outer_wire, True)
+    if not face_builder.IsDone():
+        return None
+
+    prism = BRepPrimAPI_MakePrism(
+        face_builder.Face(), gp_Vec(e1[0] * length, e1[1] * length, e1[2] * length),
+    )
+    if not prism.IsDone():
+        return None
+    shape = prism.Shape()
+
+    inner = outline.get("inner")
+    if inner:
+        # Build the void as a slightly longer prism and cut it out; adding the
+        # inner wire to BRepBuilderAPI_MakeFace creates a second face instead
+        # of a hole.
+        margin = max(length * 1e-4, 1e-4)
+        inner_origin = (
+            start[0] - e1[0] * margin,
+            start[1] - e1[1] * margin,
+            start[2] - e1[2] * margin,
+        )
+
+        def inner_to_3d(u: float, v: float) -> tuple[float, float, float]:
+            return (
+                inner_origin[0] + e2[0] * u + e3[0] * v,
+                inner_origin[1] + e2[1] * u + e3[1] * v,
+                inner_origin[2] + e2[2] * u + e3[2] * v,
+            )
+
+        inner_wire = _wire_from_3d_points([inner_to_3d(u, v) for u, v in inner])
+        if inner_wire is not None:
+            inner_face = BRepBuilderAPI_MakeFace(inner_wire, True)
+            if inner_face.IsDone():
+                inner_len = length + 2.0 * margin
+                inner_prism = BRepPrimAPI_MakePrism(
+                    inner_face.Face(),
+                    gp_Vec(e1[0] * inner_len, e1[1] * inner_len, e1[2] * inner_len),
+                )
+                if inner_prism.IsDone():
+                    cut = BRepAlgoAPI_Cut(shape, inner_prism.Shape())
+                    if cut.IsDone():
+                        shape = cut.Shape()
+    return shape
+
+
+def make_polygon_face(
+    vertices: list[tuple[float, float, float]],
+) -> TopoDS_Shape | None:
+    """Planar face from an ETABS area polygon (floor/wall/opening)."""
+    wire = _wire_from_3d_points([tuple(float(c) for c in v) for v in vertices])
+    if wire is None:
+        return None
+    face_builder = BRepBuilderAPI_MakeFace(wire, True)
+    if not face_builder.IsDone():
+        return None
+    return face_builder.Shape()

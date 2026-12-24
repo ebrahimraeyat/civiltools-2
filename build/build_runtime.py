@@ -72,6 +72,7 @@ RUNTIME_HIDDEN_IMPORTS: tuple[str, ...] = (
     "pygments",
     "matplotlib",
     "ezdxf",
+    "ifcopenshell",
     "pypdf",
     "numpy",
     "pandas",
