@@ -13,6 +13,8 @@ from typing import Any
 
 import pandas as pd
 
+from civiltools.excel_header import apply_excel_header
+
 log = logging.getLogger(__name__)
 
 DEFAULT_OPTIMIZER_PARAMS: dict[str, Any] = {
@@ -218,6 +220,7 @@ def run_slab_rebar_export(
             excel_path = output_dir / f"{base_name}_summary.xlsx"
             try:
                 result.summary.to_excel(excel_path, index=False, sheet_name="Station Summary")
+                apply_excel_header(excel_path)
                 result.excel_path = str(excel_path)
                 log.info(f"Wrote station summary table to {excel_path}")
             except Exception as exc:

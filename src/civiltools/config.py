@@ -142,6 +142,8 @@ def _default_settings() -> dict:
         "theme": "fusion",
         "dark_theme": False,
         "show_busy_dialog": False,
+        "excel_header_enabled": False,
+        "excel_header_image_path": "",
         "last_etabs_path": "",
         "report_format": "docx",
         "font_name": "B Nazanin",
@@ -411,6 +413,12 @@ def _normalize_settings(raw_data) -> dict:
     raw = copy.deepcopy(raw_data) if isinstance(raw_data, dict) else {}
     normalized = {**defaults, **raw}
     normalized["show_busy_dialog"] = bool(normalized.get("show_busy_dialog", False))
+    normalized["excel_header_enabled"] = bool(
+        normalized.get("excel_header_enabled", False)
+    )
+    normalized["excel_header_image_path"] = str(
+        normalized.get("excel_header_image_path") or ""
+    )
     normalized["report"] = _normalize_report(raw.get("report"))
     normalized["drawing"] = _normalize_drawing(raw.get("drawing"))
     normalized["settings_schema_version"] = SETTINGS_SCHEMA_VERSION
@@ -457,3 +465,25 @@ class Settings:
 
     def __setitem__(self, key, value):
         self.set(key, value)
+
+
+def excel_header_settings(path: Path | str | None = None) -> tuple[bool, str]:
+    """Read the Excel header option straight from the settings JSON.
+
+    Unlike :class:`Settings`, this does not normalize the whole settings
+    document, which imports the report and ETABS command stack.  A standalone
+    script run outside the app's Python environment may not be able to import
+    that stack, and the Excel header option must still be readable there.
+    Missing or unreadable settings files fall back to the disabled default.
+    """
+    settings_path = Path(path) if path is not None else config_dir() / _SETTINGS_FILE
+    try:
+        raw = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False, ""
+    if not isinstance(raw, dict):
+        return False, ""
+    return (
+        bool(raw.get("excel_header_enabled", False)),
+        str(raw.get("excel_header_image_path") or "").strip(),
+    )

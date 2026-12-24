@@ -77,6 +77,7 @@ from civiltools.dxf.autocad_selection import (
 from civiltools.dxf.autocad_selection import (
     wait_for_marker as _wait_for_marker,
 )
+from civiltools.excel_header import save_workbook
 
 #: Temporary selection-set name used while scanning block references.
 SCAN_SELECTION_SET = "CIVILTOOLS_FAST_LISTOFER_SCAN"
@@ -844,7 +845,7 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         if pos_rows:
             self._write_pos_summary_sheet(ws, pos_rows, summary=summary)
         wb.calculation.fullCalcOnLoad = True
-        wb.save(str(target))
+        save_workbook(wb, target)
         return target
 
     def _append_pos_summary_sheet(
@@ -860,7 +861,7 @@ class FastListoferExtractor(LongitudinalRebarExtractor):
         ws = wb.create_sheet("POS Summary")
         self._write_pos_summary_sheet(ws, rows, summary=summary)
         wb.calculation.fullCalcOnLoad = True
-        wb.save(str(target))
+        save_workbook(wb, target)
 
     def _write_pos_summary_sheet(
         self,

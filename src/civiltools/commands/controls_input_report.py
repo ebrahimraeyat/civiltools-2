@@ -7,6 +7,8 @@ from typing import Any, Iterable
 
 import pandas as pd
 
+from civiltools.excel_header import apply_excel_header
+
 __all__ = ["ControlsInputReportExporter"]
 
 
@@ -65,6 +67,7 @@ class ControlsInputReportExporter:
         with pd.ExcelWriter(target) as writer:
             self.summary_dataframe().to_excel(writer, sheet_name="Summary", index=False)
             self.details_dataframe().to_excel(writer, sheet_name="Details", index=False)
+        apply_excel_header(target)
         return target
 
     def export_word(self, file_path: str | Path) -> Path:

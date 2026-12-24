@@ -321,6 +321,29 @@ def test_export_excel_writes_only_the_pos_summary_sheet(tmp_path):
                                   for r in range(1, ws.max_row + 1)]
 
 
+def test_export_excel_adds_configured_header_image(tmp_path, monkeypatch):
+    import zipfile
+
+    from PIL import Image
+
+    from civiltools import excel_header
+
+    image = tmp_path / "letterhead.jpg"
+    Image.new("RGB", (40, 20), "white").save(image, format="JPEG")
+    monkeypatch.setattr(excel_header, "configured_header_image", lambda *a, **k: image)
+
+    doc = _FakeDoc(_blocks())
+    ex = FastListoferExtractor(doc=doc)
+    ex.scan_blocks()
+    ex.parse_entries()
+    target = ex.export_excel(tmp_path / "Drawing1.xlsx")
+
+    with zipfile.ZipFile(target) as archive:
+        names = archive.namelist()
+    assert "xl/drawings/vmlDrawing1.vml" in names
+    assert "xl/media/excel_header.jpeg" in names
+
+
 def test_export_dxf_writes_both_tables(tmp_path):
     import ezdxf
 

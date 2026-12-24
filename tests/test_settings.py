@@ -180,3 +180,22 @@ def test_slab_rebar_drawing_sets_are_normalized_and_completed(tmp_path):
     assert drawing_set["values"]["continuous_bottom"] == 113.0
     assert drawing_set["values"]["bar_priority"][0] == "phi16"
     assert drawing_set["values"]["allowed_bar_sizes"] == ["phi16"]
+
+
+def test_excel_header_settings_default_and_persist(tmp_path):
+    settings_path = tmp_path / "settings.json"
+    settings = Settings(path=settings_path)
+    assert settings.get("excel_header_enabled") is False
+    assert settings.get("excel_header_image_path") == ""
+
+    settings.update(
+        {
+            "excel_header_enabled": True,
+            "excel_header_image_path": r"H:\1405\2\hojati\listofer\kermani.jpg",
+        }
+    )
+    restored = Settings(path=settings_path)
+    assert restored.get("excel_header_enabled") is True
+    assert restored.get("excel_header_image_path") == (
+        r"H:\1405\2\hojati\listofer\kermani.jpg"
+    )

@@ -49,6 +49,7 @@ from civiltools.building.rebar_block_parsing import (
 )
 from civiltools.dxf import autocad_selection
 from civiltools.dxf.autocad_selection import CURVE_TYPES
+from civiltools.excel_header import save_workbook
 
 # Linear dimensions: the drawing checks read their Measurement as the length
 # a bar row spans.
@@ -1266,7 +1267,7 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
         # every formula as soon as the workbook is opened.
         wb.calculation.fullCalcOnLoad = True
 
-        wb.save(str(path))
+        save_workbook(wb, path)
         return path
 
     def default_excel_path(self) -> Path:

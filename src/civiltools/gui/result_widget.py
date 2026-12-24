@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QListWidget, QListWidgetItem, QMenu, QWidgetAction,
 )
 
+from civiltools.excel_header import apply_excel_header
 from civiltools.gui.result_persistence import save_table_model
 from civiltools.gui.table_models import PandasModel
 
@@ -574,6 +575,7 @@ class ResultWidget(QWidget):
         try:
             with pd.ExcelWriter(path) as writer:
                 self._model.df.to_excel(writer, index=False)
+            apply_excel_header(path)
             if self._open_after.isChecked():
                 import os; os.startfile(path)
         except Exception as exc:

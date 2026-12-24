@@ -48,6 +48,7 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
 from civiltools.building import listofer_summary as _summary  # noqa: E402
 from civiltools.building import longitudinal_rebar_from_dwg as _base  # noqa: E402
 from civiltools.building.fast_listofer import FastListoferExtractor  # noqa: E402
+from civiltools.excel_header import save_workbook  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -557,7 +558,7 @@ def write_combined(
         f"total weight {summary_totals[-1]:.2f} kg"
     )
     wb.calculation.fullCalcOnLoad = True
-    wb.save(str(excel_path))
+    save_workbook(wb, excel_path)
     dxf_doc.saveas(str(dxf_path))
     return written
 

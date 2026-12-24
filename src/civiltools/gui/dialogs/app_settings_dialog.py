@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -215,6 +216,31 @@ class AppSettingsDialog(QDialog):
         )
         progress_form.addRow("While a command runs:", self._busy_dialog_combo)
         layout.addWidget(progress_group)
+
+        excel_group = QGroupBox("Excel sheets")
+        excel_form = QFormLayout(excel_group)
+        self._excel_header_check = QCheckBox(
+            "Add a header image to every Excel sheet"
+        )
+        self._excel_header_check.setToolTip(
+            "When enabled, every worksheet is printed with the chosen picture "
+            "in its page header (like a company letterhead)."
+        )
+        excel_form.addRow("", self._excel_header_check)
+        header_image_row = QHBoxLayout()
+        self._excel_header_image_edit = QLineEdit()
+        self._excel_header_image_edit.setPlaceholderText(
+            "Choose a JPEG/PNG image file"
+        )
+        header_image_browse = QPushButton("Browse…")
+        header_image_browse.clicked.connect(self._browse_excel_header_image)
+        header_image_clear = QPushButton("Clear")
+        header_image_clear.clicked.connect(self._excel_header_image_edit.clear)
+        header_image_row.addWidget(self._excel_header_image_edit, 1)
+        header_image_row.addWidget(header_image_browse)
+        header_image_row.addWidget(header_image_clear)
+        excel_form.addRow("Header image:", header_image_row)
+        layout.addWidget(excel_group)
         layout.addStretch()
         return tab
 
@@ -728,6 +754,12 @@ class AppSettingsDialog(QDialog):
             self._busy_dialog_combo,
             bool(self._settings.get("show_busy_dialog", False)),
         )
+        self._excel_header_check.setChecked(
+            bool(self._settings.get("excel_header_enabled", False))
+        )
+        self._excel_header_image_edit.setText(
+            str(self._settings.get("excel_header_image_path", "") or "")
+        )
         report = self._settings.get("report") or default_report_preferences()
         drawing = self._settings.get("drawing") or default_drawing_preferences()
         self._load_report(copy.deepcopy(report))
@@ -1044,6 +1076,16 @@ class AppSettingsDialog(QDialog):
         if selected:
             self._company_logo_edit.setText(selected)
 
+    def _browse_excel_header_image(self) -> None:
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Excel Header Image",
+            self._excel_header_image_edit.text() or "",
+            "Image Files (*.png *.jpg *.jpeg *.bmp)",
+        )
+        if selected:
+            self._excel_header_image_edit.setText(selected)
+
     def _add_custom_field(self) -> None:
         title_en, ok = QInputDialog.getText(self, "Add Custom Field", "English label:")
         if not ok:
@@ -1157,6 +1199,25 @@ class AppSettingsDialog(QDialog):
         }
 
     def _apply(self) -> bool:
+        excel_header_enabled = self._excel_header_check.isChecked()
+        excel_header_image_path = self._excel_header_image_edit.text().strip()
+        if excel_header_enabled:
+            if not excel_header_image_path:
+                QMessageBox.warning(
+                    self,
+                    "Excel Header Image",
+                    "Choose an image file for the Excel sheet header, "
+                    "or turn the option off.",
+                )
+                return False
+            if not Path(excel_header_image_path).is_file():
+                QMessageBox.warning(
+                    self,
+                    "Excel Header Image",
+                    "The selected Excel header image does not exist:\n"
+                    f"{excel_header_image_path}",
+                )
+                return False
         report = self._report_values()
         if report is None:
             return False
@@ -1165,6 +1226,8 @@ class AppSettingsDialog(QDialog):
                 "dark_theme": self._appearance_combo.currentData(),
                 "language": self._language_combo.currentData(),
                 "show_busy_dialog": bool(self._busy_dialog_combo.currentData()),
+                "excel_header_enabled": excel_header_enabled,
+                "excel_header_image_path": excel_header_image_path,
                 "report": report,
                 "drawing": self._drawing_values(),
             }

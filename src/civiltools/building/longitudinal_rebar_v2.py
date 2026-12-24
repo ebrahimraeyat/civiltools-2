@@ -45,6 +45,7 @@ from civiltools.building.rebar_block_parsing import (
 )
 from civiltools.dxf import autocad_selection
 from civiltools.dxf.autocad_selection import CURVE_TYPES
+from civiltools.excel_header import save_workbook
 
 WARNING_LAYER = "ListoferWarnings"
 RED = 1
@@ -537,7 +538,7 @@ class LongitudinalRebarExtractor(LongitudinalRebarFromDwg):
             for c, w in enumerate([5, 7, 14, 14, 10, 10, 90], 1):
                 ws.column_dimensions[get_column_letter(c)].width = w
 
-        wb.save(str(path))
+        save_workbook(wb, path)
         return path
 
     def default_excel_path(self) -> Path:

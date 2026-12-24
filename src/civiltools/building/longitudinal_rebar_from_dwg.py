@@ -69,6 +69,7 @@ import win32com.client  # noqa: E402
 
 from civiltools.building import listofer_summary as _listofer_summary  # noqa: E402
 from civiltools.dxf import autocad_selection  # noqa: E402
+from civiltools.excel_header import save_workbook  # noqa: E402
 from civiltools.building.listofer_style import (  # noqa: E402
     CELL_HEIGHT as DEFAULT_LONGITUDINAL_TABLE_CELL_H,
     COUNT_COL_WIDTH,
@@ -2369,7 +2370,7 @@ class LongitudinalRebarFromDwg:
             for c, w in enumerate([5, 7, 14, 14, 10, 10, 90], 1):
                 ws.column_dimensions[get_column_letter(c)].width = w
 
-        wb.save(str(path))
+        save_workbook(wb, path)
         return path
 
     def default_excel_path(self) -> Path:

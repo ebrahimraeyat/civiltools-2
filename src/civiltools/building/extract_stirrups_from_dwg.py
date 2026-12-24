@@ -67,6 +67,7 @@ from civiltools.building.listofer_style import (  # noqa: E402
 )
 from civiltools.building.rebar_from_dwg import calculate_length_with_hooks  # noqa: E402
 from civiltools.dxf import autocad_selection  # noqa: E402
+from civiltools.excel_header import save_workbook  # noqa: E402
 
 # ---------------------------------------------------------------------------
 #  Constants
@@ -957,7 +958,7 @@ def export_to_excel(
     for i, width in enumerate(col_widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = width
 
-    wb.save(output_path)
+    save_workbook(wb, output_path)
     return output_path
 
 

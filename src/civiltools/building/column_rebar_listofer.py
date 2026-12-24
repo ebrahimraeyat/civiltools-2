@@ -76,6 +76,7 @@ from civiltools.building.longitudinal_rebar_sheet_listofer import (
     LongitudinalRebarExtractor,
 )
 from civiltools.building.rebar_block_parsing import model_to_cm_factor, parse_length
+from civiltools.excel_header import save_workbook
 
 #: Width of the extra ``Column`` cell in the combined table.
 COLUMN_COL_WIDTH = 14.0
@@ -823,7 +824,7 @@ class ColumnRebarExtractor(LongitudinalRebarExtractor):
                 ws.column_dimensions[get_column_letter(index)].width = width
 
         wb.calculation.fullCalcOnLoad = True
-        wb.save(str(target))
+        save_workbook(wb, target)
         return target
 
     # ------------------------------------------------------------- report

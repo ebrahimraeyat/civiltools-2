@@ -290,3 +290,37 @@ def test_settings_dialog_saves_busy_dialog_mode(qtbot, tmp_path, monkeypatch):
     reloaded = AppSettingsDialog(Settings(path=tmp_path / "settings.json"))
     qtbot.addWidget(reloaded)
     assert reloaded._busy_dialog_combo.currentData() is True
+
+
+def test_settings_dialog_saves_excel_header_option(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr("civiltools.commands.optimization_settings.config_dir", lambda: tmp_path)
+    warnings: list[tuple] = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda *args, **kwargs: warnings.append(args)
+    )
+    settings = Settings(path=tmp_path / "settings.json")
+    assert settings.get("excel_header_enabled") is False
+    dialog = AppSettingsDialog(settings)
+    qtbot.addWidget(dialog)
+    assert dialog._excel_header_check.isChecked() is False
+    assert dialog._excel_header_image_edit.text() == ""
+
+    image = tmp_path / "letterhead.jpg"
+    image.write_bytes(b"image")
+    dialog._excel_header_check.setChecked(True)
+
+    dialog._excel_header_image_edit.setText(str(tmp_path / "missing.jpg"))
+    assert dialog._apply() is False
+    assert warnings
+    assert Settings(path=tmp_path / "settings.json").get("excel_header_enabled") is False
+
+    dialog._excel_header_image_edit.setText(str(image))
+    assert dialog._apply() is True
+    restored = Settings(path=tmp_path / "settings.json")
+    assert restored.get("excel_header_enabled") is True
+    assert restored.get("excel_header_image_path") == str(image)
+
+    reloaded = AppSettingsDialog(restored)
+    qtbot.addWidget(reloaded)
+    assert reloaded._excel_header_check.isChecked() is True
+    assert reloaded._excel_header_image_edit.text() == str(image)

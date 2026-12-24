@@ -76,6 +76,7 @@ from civiltools.building.longitudinal_rebar_from_dwg import (  # noqa: E402
     LongitudinalRebarFromDwg as _Base,
 )
 from civiltools.building.rebar_block_parsing import parse_length  # noqa: E402
+from civiltools.excel_header import save_workbook  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -1021,7 +1022,7 @@ class DwgStructureInspector:
                   self.count_rows(), [9, 11, 11])
         add_sheet("Findings", ["Kind", "Text"], self.finding_rows(), [12, 110])
 
-        workbook.save(str(path))
+        save_workbook(workbook, path)
         return path
 
     def export_dxf(
