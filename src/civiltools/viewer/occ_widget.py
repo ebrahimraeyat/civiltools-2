@@ -192,6 +192,7 @@ class OccViewerWidget(qtViewer3d):
                 tf=props.get("tf"),
                 insertion_offset=props.get("insertion_offset", (0.0, 0.0)),
                 rotation=props.get("rotation", 0.0),
+                is_column=(et == "column"),
             )
 
         if et == "column":

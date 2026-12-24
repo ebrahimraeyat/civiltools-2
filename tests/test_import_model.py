@@ -20,26 +20,57 @@ from civiltools.core.geometry3d import frame_local_axes, section_outline
 # ═══════════════════════════════════════════════════════════════════════════
 
 class TestFrameLocalAxes:
-    def test_uses_provided_local_axes_without_applying_rotation_twice(self):
-        e1, e2, e3 = frame_local_axes(
+    def test_beam_mapping_matches_freecad(self):
+        # +X beam: ETABS local2=+Z, local3=-Y -> width (T2) along +Y,
+        # height (T3) along +Z.  Provided axes already include rotation.
+        e1, width_axis, height_axis = frame_local_axes(
+            (0, 0, 3), (6, 0, 3),
+            local2=(0, 0, 1), local3=(0, -1, 0), rotation=30.0,
+        )
+        assert e1 == pytest.approx((1, 0, 0))
+        assert width_axis == pytest.approx((0, 1, 0))
+        assert height_axis == pytest.approx((0, 0, 1))
+
+    def test_column_mapping_matches_freecad(self):
+        # The FreeCAD original adds 90 degrees to column rotations, so the
+        # width lies on local3 and the height is opposite local2.
+        e1, width_axis, height_axis = frame_local_axes(
             (0, 0, 0), (0, 0, 3),
-            local2=(1, 0, 0), local3=(0, 1, 0), rotation=90.0,
+            local2=(1, 0, 0), local3=(0, 1, 0), is_column=True,
         )
         assert e1 == pytest.approx((0, 0, 1))
-        assert e2 == pytest.approx((1, 0, 0))
-        assert e3 == pytest.approx((0, 1, 0))
+        assert width_axis == pytest.approx((0, 1, 0))
+        assert height_axis == pytest.approx((-1, 0, 0))
+
+    def test_column_rotation_90_matrix(self):
+        # Column with ETABS rotation 90: local2=+Y, local3=-X.
+        _, width_axis, height_axis = frame_local_axes(
+            (0, 0, 0), (0, 0, 3),
+            local2=(0, 1, 0), local3=(-1, 0, 0), is_column=True,
+        )
+        assert width_axis == pytest.approx((-1, 0, 0))
+        assert height_axis == pytest.approx((0, -1, 0))
 
     def test_fallback_for_horizontal_member(self):
-        e1, e2, e3 = frame_local_axes((0, 0, 3), (6, 0, 3))
+        e1, width_axis, height_axis = frame_local_axes((0, 0, 3), (6, 0, 3))
         assert e1 == pytest.approx((1, 0, 0))
-        assert abs(e2[2]) == pytest.approx(1.0)
-        assert e2[0] == pytest.approx(0.0)
-        assert e3 == pytest.approx((0, -1, 0))
+        assert width_axis == pytest.approx((0, 1, 0))
+        assert height_axis == pytest.approx((0, 0, 1))
 
-    def test_fallback_for_vertical_member(self):
-        e1, e2, _ = frame_local_axes((0, 0, 0), (0, 0, 3))
+    def test_fallback_rotation_is_right_handed_about_member(self):
+        _, width_axis, height_axis = frame_local_axes(
+            (0, 0, 3), (6, 0, 3), rotation=30.0
+        )
+        assert width_axis == pytest.approx((0.0, 0.8660254, 0.5), abs=1e-6)
+        assert height_axis == pytest.approx((0.0, -0.5, 0.8660254), abs=1e-6)
+
+    def test_fallback_for_vertical_column(self):
+        e1, width_axis, height_axis = frame_local_axes(
+            (0, 0, 0), (0, 0, 3), is_column=True
+        )
         assert e1 == pytest.approx((0, 0, 1))
-        assert e2 == pytest.approx((1, 0, 0))
+        assert width_axis == pytest.approx((0, 1, 0))
+        assert height_axis == pytest.approx((-1, 0, 0))
 
     def test_zero_length_member_raises(self):
         with pytest.raises(ValueError):
@@ -72,10 +103,15 @@ class TestSectionOutline:
         us = sorted({round(p[0], 6) for p in outline["outer"]})
         assert us == [-0.1, -0.005, 0.005, 0.1]
 
-    def test_u_section_has_eight_points(self):
+    def test_u_section_matches_freecad_profile_orientation(self):
         outline = section_outline("U", 0.2, 0.3, tw=0.01, tf=0.015)
         assert outline["kind"] == "polygon"
         assert len(outline["outer"]) == 8
+        # web along the bottom (v = -height/2), flanges at u = +/-width/2
+        assert min(v for _, v in outline["outer"]) == pytest.approx(-0.15)
+        assert max(v for _, v in outline["outer"]) == pytest.approx(0.15)
+        top_us = sorted(round(u, 6) for u, v in outline["outer"] if v > 0.14)
+        assert top_us == [-0.1, -0.085, 0.085, 0.1]
 
     def test_box_section_has_inner_void(self):
         outline = section_outline("RH", 0.4, 0.6, tw=0.02, tf=0.02)
@@ -149,8 +185,10 @@ def _extracted():
         "frames": [
             _frame("F1", "beam"),
             _frame("F2", "column", start=(0, 0, 0), end=(0, 0, 3),
+                   local2=(1, 0, 0), local3=(0, 1, 0),
                    section="C1", section_shape="C", section_category="CIRCLE"),
-            _frame("F3", "brace", start=(6, 0, 0), end=(6, 0, 3)),
+            _frame("F3", "brace", start=(6, 0, 0), end=(6, 0, 3),
+                   local2=(1, 0, 0), local3=(0, 1, 0)),
             _frame("F4", "beam", start=(0, 0, 3), end=(0, 0, 3)),  # zero length
         ],
         "areas": [
@@ -242,7 +280,7 @@ class TestOccShapes:
         [
             ("R", {"width": 0.5, "height": 0.5}, 0.25),
             ("H", {"width": 0.2, "height": 0.4, "tw": 0.01, "tf": 0.015}, 0.0097),
-            ("U", {"width": 0.2, "height": 0.3, "tw": 0.01, "tf": 0.015}, 0.0087),
+            ("U", {"width": 0.2, "height": 0.3, "tw": 0.01, "tf": 0.015}, 0.0107),
             ("RH", {"width": 0.4, "height": 0.6, "tw": 0.02, "tf": 0.02}, 0.0384),
         ],
     )
@@ -258,6 +296,86 @@ class TestOccShapes:
         props = GProp_GProps()
         brepgprop.VolumeProperties(solid, props)
         assert props.Mass() == pytest.approx(area * 3.0, rel=1e-6)
+
+    @staticmethod
+    def _bbox(solid):
+        from OCC.Core.Bnd import Bnd_Box
+        from OCC.Core.BRepBndLib import brepbndlib
+
+        box = Bnd_Box()
+        brepbndlib.Add(solid, box)
+        return box.Get()
+
+    def test_beam_section_orientation_matches_freecad(self):
+        # +X beam: width (0.4) across Y, height (0.6) vertical.
+        pytest.importorskip("OCC.Core.BRepPrimAPI")
+        from civiltools.viewer.shapes import make_section_extrusion
+
+        solid = make_section_extrusion(
+            (0, 0, 3), (6, 0, 3),
+            local2=(0, 0, 1), local3=(0, -1, 0),
+            shape="R", width=0.4, height=0.6,
+        )
+        xmin, ymin, zmin, xmax, ymax, zmax = self._bbox(solid)
+        assert (xmin, xmax) == pytest.approx((0.0, 6.0), abs=1e-5)
+        assert (ymin, ymax) == pytest.approx((-0.2, 0.2), abs=1e-5)
+        assert (zmin, zmax) == pytest.approx((2.7, 3.3), abs=1e-5)
+
+    def test_column_rotation_90_matches_freecad(self):
+        # Column with ETABS rotation 90: width along -X (0.4), height along -Y (0.6).
+        pytest.importorskip("OCC.Core.BRepPrimAPI")
+        from civiltools.viewer.shapes import make_section_extrusion
+
+        solid = make_section_extrusion(
+            (0, 0, 0), (0, 0, 3),
+            local2=(0, 1, 0), local3=(-1, 0, 0),
+            shape="R", width=0.4, height=0.6,
+            is_column=True,
+        )
+        xmin, ymin, zmin, xmax, ymax, zmax = self._bbox(solid)
+        assert (xmin, xmax) == pytest.approx((-0.2, 0.2), abs=1e-5)
+        assert (ymin, ymax) == pytest.approx((-0.3, 0.3), abs=1e-5)
+        assert (zmin, zmax) == pytest.approx((0.0, 3.0), abs=1e-5)
+
+    def test_column_rotation_0_matches_freecad(self):
+        # Column at ETABS rotation 0: width along +Y (0.4), height along X (0.6).
+        pytest.importorskip("OCC.Core.BRepPrimAPI")
+        from civiltools.viewer.shapes import make_section_extrusion
+
+        solid = make_section_extrusion(
+            (0, 0, 0), (0, 0, 3),
+            local2=(1, 0, 0), local3=(0, 1, 0),
+            shape="R", width=0.4, height=0.6,
+            is_column=True,
+        )
+        xmin, ymin, zmin, xmax, ymax, zmax = self._bbox(solid)
+        assert (xmin, xmax) == pytest.approx((-0.3, 0.3), abs=1e-5)
+        assert (ymin, ymax) == pytest.approx((-0.2, 0.2), abs=1e-5)
+
+    def test_u_section_centroid_matches_freecad_probes(self):
+        # FreeCAD probes: channel web sits at -height/2 along profile v.
+        # For a +X beam v=+Z -> centroid z < 0; for a +Z column v=-X -> x > 0.
+        pytest.importorskip("OCC.Core.BRepPrimAPI")
+        from OCC.Core.BRepGProp import brepgprop
+        from OCC.Core.GProp import GProp_GProps
+
+        from civiltools.viewer.shapes import make_section_extrusion
+
+        common = dict(shape="U", width=2.0, height=6.0, tw=0.2, tf=0.4)
+        beam = make_section_extrusion(
+            (0, 0, 0), (10, 0, 0),
+            local2=(0, 0, 1), local3=(0, -1, 0), **common,
+        )
+        column = make_section_extrusion(
+            (0, 0, 0), (0, 0, 10),
+            local2=(1, 0, 0), local3=(0, 1, 0), is_column=True, **common,
+        )
+        beam_props = GProp_GProps()
+        brepgprop.VolumeProperties(beam, beam_props)
+        col_props = GProp_GProps()
+        brepgprop.VolumeProperties(column, col_props)
+        assert beam_props.CentreOfMass().Z() == pytest.approx(-0.138, abs=1e-3)
+        assert col_props.CentreOfMass().X() == pytest.approx(0.138, abs=1e-3)
 
     def test_circular_extrusion_volume(self):
         pytest.importorskip("OCC.Core.BRepPrimAPI")
@@ -307,10 +425,12 @@ class TestIfcExport:
         extracted = _extracted()
         extracted["frames"][1] = _frame(
             "F2", "column", start=(0, 0, 0), end=(0, 0, 3),
+            local2=(1, 0, 0), local3=(0, 1, 0),
             section="C1", section_shape="C", section_category="CIRCLE",
         )
         extracted["frames"][2] = _frame(
             "F3", "brace", start=(6, 0, 0), end=(6, 0, 3),
+            local2=(1, 0, 0), local3=(0, 1, 0),
             section="IPE200", section_type=1, section_shape="H",
             section_category="IPE", tw=0.01, tf=0.015,
         )
@@ -342,6 +462,7 @@ class TestIfcExport:
         extracted = _extracted()
         extracted["frames"] = [
             _frame("F5", "column", start=(0, 0, 0), end=(0, 0, 3),
+                   local2=(1, 0, 0), local3=(0, 1, 0),
                    section="BOX", section_type=6, section_shape="RH",
                    section_category="BOX", width=0.4, height=0.6,
                    tw=0.02, tf=0.02),

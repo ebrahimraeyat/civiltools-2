@@ -65,28 +65,40 @@ def frame_local_axes(
     local2: Vec3 | None = None,
     local3: Vec3 | None = None,
     rotation: float = 0.0,
+    is_column: bool = False,
 ) -> tuple[Vec3, Vec3, Vec3]:
-    """Return orthonormal local axes (e1 along member, e2 width, e3 height).
+    """Return orthonormal ``(e1, width_axis, height_axis)`` for a frame.
 
-    ETABS direction cosines (*local2*, *local3*) already include *rotation*, so
-    *rotation* is only applied to the derived fallback orientation.
+    *e1* runs along the member; *width_axis* / *height_axis* are the directions
+    of the section dimensions T2 (width) and T3 (height).  ETABS direction
+    cosines (*local2*, *local3*) already include *rotation*, so *rotation* is
+    only applied to the derived fallback.
+
+    The mapping from ETABS local axes to section axes follows the FreeCAD
+    ``import_model`` original: the section height lies on local2 and the width
+    on local3, with columns rotated an extra 90 degrees (``rotation += 90``
+    there), which flips both signs.  Both cases give right-handed frames
+    (``width_axis x height_axis = e1``).
     """
     e1 = normalize(vec_sub(end, start))
     if local2 is not None and local3 is not None:
-        return e1, normalize(local2), normalize(local3)
-
-    global_z: Vec3 = (0.0, 0.0, 1.0)
-    if abs(vec_dot(e1, global_z)) > 0.999:
-        e2: Vec3 = (1.0, 0.0, 0.0)
+        l2 = normalize(local2)
+        l3 = normalize(local3)
     else:
-        e2 = normalize(vec_sub(global_z, vec_scale(e1, vec_dot(global_z, e1))))
-    e3 = normalize(vec_cross(e1, e2))
+        angle = math.radians(rotation or 0.0)
+        global_z: Vec3 = (0.0, 0.0, 1.0)
+        if abs(vec_dot(e1, global_z)) > 0.999:
+            # Vertical member: ETABS local2 starts along global X.
+            l2 = (math.cos(angle), math.sin(angle), 0.0)
+        else:
+            l2 = normalize(vec_sub(global_z, vec_scale(e1, vec_dot(global_z, e1))))
+            if angle:
+                l2 = rotate_about_axis(l2, e1, angle)
+        l3 = normalize(vec_cross(e1, l2))
 
-    if rotation:
-        angle = math.radians(rotation)
-        e2 = rotate_about_axis(e2, e1, angle)
-        e3 = rotate_about_axis(e3, e1, angle)
-    return e1, e2, e3
+    if is_column:
+        return e1, l3, vec_scale(l2, -1.0)
+    return e1, vec_scale(l3, -1.0), l2
 
 
 def _offset_point(point: Vec2, offset: Vec2) -> Vec2:
@@ -99,6 +111,15 @@ def _valid_steel_dims(
     if not tw or not tf or tw <= 0 or tf <= 0:
         return False
     return tw < width and tf < height and 2 * tw < width and 2 * tf < height
+
+
+def _valid_channel_dims(
+    width: float, height: float, tw: float | None, tf: float | None
+) -> bool:
+    """Channel dims: web thickness along height, flange thickness along width."""
+    if not tw or not tf or tw <= 0 or tf <= 0:
+        return False
+    return tw < height and tf < width and 2 * tw < height and 2 * tf < width
 
 
 def section_outline(
@@ -146,10 +167,12 @@ def section_outline(
             "inner": None,
         }
 
-    if token in ("U", "UNP") and _valid_steel_dims(width, height, tw, tf):
+    if token in ("U", "UNP") and _valid_channel_dims(width, height, tw, tf):
+        # FreeCAD profile orientation: web along the bottom (v = -height/2),
+        # flanges along u = +/-width/2, channel opening towards +v.
         outer = [
-            (-hw, -hh), (hw, -hh), (hw, -hh + tf), (-hw + tw, -hh + tf),
-            (-hw + tw, hh - tf), (hw, hh - tf), (hw, hh), (-hw, hh),
+            (-hw, -hh), (hw, -hh), (hw, hh), (hw - tf, hh),
+            (hw - tf, -hh + tw), (-hw + tf, -hh + tw), (-hw + tf, hh), (-hw, hh),
         ]
         return {
             "kind": "polygon",

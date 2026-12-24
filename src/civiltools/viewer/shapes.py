@@ -216,13 +216,18 @@ def make_section_extrusion(
     tf: float | None = None,
     insertion_offset: tuple[float, float] = (0.0, 0.0),
     rotation: float = 0.0,
+    is_column: bool = False,
 ) -> TopoDS_Shape | None:
     """Extrude a real cross-section (H/U/RH/R/C) along the frame axis.
 
     Uses ETABS local axes (``local2``/``local3``) and the cardinal-point
     offset, mirroring ``Arch.makeStructure(profile)`` in the FreeCAD original.
+    ``width`` (T2) lies on the returned width axis and ``height`` (T3) on the
+    height axis, matching the original's beam/column rotation rules.
     """
-    e1, e2, e3 = frame_local_axes(start, end, local2, local3, rotation)
+    e1, e2, e3 = frame_local_axes(
+        start, end, local2, local3, rotation, is_column=is_column
+    )
     length = vec_length(vec_sub(end, start))
     if length < 1e-9:
         return None

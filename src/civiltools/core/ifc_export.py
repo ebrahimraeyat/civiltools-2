@@ -245,6 +245,7 @@ class _IFCWriter:
             props.get("local2"),
             props.get("local3"),
             props.get("rotation", 0.0) or 0.0,
+            is_column=(elem.element_type == "column"),
         )
         elevation = self.story_elevations.get(elem.story, 0.0)
         local_start = (start[0], start[1], start[2] - elevation)
