@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import ezdxf
 import pytest
 
@@ -1029,6 +1031,35 @@ def test_beam_faces_on_several_layers_are_read_together():
         unit="m", form_layer="3", beam_layers=("3",), beam_color=3
     )
     assert len(read_waffle_document(doc, only_3).beams) == 1
+
+
+def test_tilted_family_pairs_the_nearer_faces_not_the_long_stray_line():
+    """A skewed line in the family must not let a far stray line steal a beam face.
+
+    Projecting two parallel faces into a family frame tilted by a fraction of
+    a degree shortens their overlap by width * sin(theta).  A long line 1.65 m
+    below the beam that overlaps the lower face fully then has the nominally
+    longer overlap; the true pair is within the projection drift of that
+    length, so the narrower gap (0.6 m) is paired first.
+    """
+    doc = _new_doc()
+    msp = doc.modelspace()
+    # the beam: two faces 0.6 m apart running 10 m
+    msp.add_line((0.0, 0.0), (10.0, 0.0), dxfattribs={"layer": "3", "color": 3})
+    msp.add_line((0.0, 0.6), (10.0, 0.6), dxfattribs={"layer": "3", "color": 3})
+    # a long line 1.65 m below the beam, covering the whole lower face in s
+    msp.add_line((-0.5, -1.65), (12.0, -1.65), dxfattribs={"layer": "3", "color": 3})
+    # a skewed line in the same direction family tilts the projection frame
+    skew = 10.0 * math.tan(math.radians(0.9))
+    msp.add_line((0.0, 50.0), (10.0, 50.0 + skew), dxfattribs={"layer": "3", "color": 3})
+    options = WaffleReadOptions(unit="m", form_layer="3", beam_layers=("3",), beam_color=3)
+    geo = read_waffle_document(doc, options)
+
+    assert len(geo.beams) == 1
+    beam = geo.beams[0]
+    assert beam.width == pytest.approx(600.0, abs=1.0)
+    assert beam.length == pytest.approx(9997.7, abs=2.0)
+    assert 0.5 * (beam.p0[1] + beam.p1[1]) == pytest.approx(300.0, abs=2.0)
 
 
 def test_sloping_beam_face_split_into_pieces_pairs_along_the_whole_bay():

@@ -538,10 +538,30 @@ def _beams_from_faces(segments: list[Segment], options: WaffleReadOptions) -> li
                 total = sum(s1 - s0 for s0, s1 in overlaps)
                 if total < options.min_beam_length:
                     continue
-                candidates.append((-total, gap, i, j, overlaps))
-        candidates.sort(key=lambda item: (item[0], item[1]))
+                candidates.append((total, gap, i, j, overlaps))
+        # Overlap lengths within the drift of the projection count as equal and
+        # the narrower gap wins.  Projecting the lines into a family frame
+        # tilted by a fraction of a degree shifts the s ends of two parallel
+        # faces by up to gap * sin(angle tolerance), a fraction of a
+        # millimetre; without this a stray line far from a face but overlapping
+        # the same stretch could edge out the true partner beside it.
+        tie = max(1.0, max_gap * math.sin(math.radians(options.angle_tolerance_deg)))
+        candidates.sort(key=lambda item: (-item[0], item[1]))
+        ordered: list[tuple[float, float, int, int, list[tuple[float, float]]]] = []
+        group: list[tuple[float, float, int, int, list[tuple[float, float]]]] = []
+        group_max = 0.0
+        for item in candidates:
+            if group and item[0] < group_max - tie:
+                group.sort(key=lambda cand: cand[1])
+                ordered.extend(group)
+                group = []
+            if not group:
+                group_max = item[0]
+            group.append(item)
+        group.sort(key=lambda cand: cand[1])
+        ordered.extend(group)
         covered: list[list[tuple[float, float]]] = [[] for _ in lines]
-        for _, gap, i, j, overlaps in candidates:
+        for _, gap, i, j, overlaps in ordered:
             free = _uncovered(_uncovered(overlaps, covered[i]), covered[j])
             if sum(s1 - s0 for s0, s1 in free) < options.min_beam_length:
                 continue
