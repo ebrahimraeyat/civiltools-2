@@ -7,7 +7,7 @@ import math
 import ezdxf
 import pytest
 
-from civiltools.core.waffle_rebar import extract_rib_axes
+from civiltools.core.waffle_rebar import WaffleOptions, extract_rib_axes
 from civiltools.dxf.waffle_reader import (
     WaffleReadOptions,
     read_waffle_document,
@@ -884,6 +884,55 @@ def test_shifted_panels_join_with_a_1to6_slope_and_stay_straight_in_the_listofer
     assert "8T14 L=224" in tight_texts
 
 
+def test_staggered_panels_join_with_the_bar_join_slope_option():
+    """Shifted ribs across the beam need a steeper slope than the default 1:6.
+
+    The upper panel is shifted 200 mm: the facing rib ends are 1030 mm apart
+    and 200 mm sideways (1:5.15).  The default slope leaves them separate;
+    ``bar_join_slope=5`` (1:5) joins them with a diagonal inside the beam.
+    """
+    doc = _build_split_face_beam_drawing(shift_top=0.2)
+    options = WaffleReadOptions(
+        unit="m", form_layer="3", form_color=1, beam_layers=("3",), beam_color=3
+    )
+    geo = read_waffle_document(doc, options)
+    assert len(geo.beams) == 2
+
+    def straight_vertical(layout):
+        return [s for s in layout.bars if abs(s.p0[0] - s.p1[0]) < 1.0]
+
+    default = extract_rib_axes(geo.forms, geo.beams)
+    assert len(straight_vertical(default)) == 8
+    assert all(len(path) == 2 for path in default.bar_paths)
+
+    steep = extract_rib_axes(geo.forms, geo.beams, WaffleOptions(bar_join_slope=5.0))
+    assert straight_vertical(steep) == []
+    paths = sorted((p for p in steep.bar_paths if len(p) == 4), key=lambda p: p[0][0])
+    assert len(paths) == 4
+    assert [(round(x), round(y)) for x, y in paths[0]] == [
+        (-60, -60),
+        (-60, 1140),
+        (140, 2170),
+        (140, 3370),
+    ]
+
+
+def test_bar_join_slope_option_defaults_to_1to6_and_takes_a_ratio():
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import waffle_rebar_try
+
+    parser = waffle_rebar_try.build_parser()
+    assert parser.parse_args(["plan.dxf"]).bar_join_slope == 6.0
+    assert parser.parse_args(["plan.dxf", "--bar-join-slope", "4"]).bar_join_slope == 4.0
+    with pytest.raises(SystemExit):
+        parser.parse_args(["plan.dxf", "--bar-join-slope", "steep"])
+
+
 def test_bar_join_tolerance_option_defaults_to_auto():
     import sys
     from pathlib import Path
@@ -1090,25 +1139,28 @@ def test_sloping_beam_face_split_into_pieces_pairs_along_the_whole_bay():
     assert sorted(beam.width for beam in geo.beams) == pytest.approx([600.0, 625.0], abs=3.0)
 
 
-def _build_split_face_beam_drawing() -> ezdxf.document.Drawing:
+def _build_split_face_beam_drawing(shift_top: float = 0.0) -> ezdxf.document.Drawing:
     """Two waffle panels 1.15 m apart under a 0.6 m beam whose lower face is split.
 
     The beam faces are slightly sloping and the lower face is drawn in two
     pieces (its mean lateral positions differ by 36 mm), like the real plan
     where the gap between the forms was 1.15 m (> the 1 m bar-join gap).
+    *shift_top* moves the upper panel sideways by that many metres.
     """
     doc = _new_doc()
     form = _add_form_block(doc)
 
-    def panel_block(name: str, y_origin: float):
+    def panel_block(name: str, y_origin: float, x_shift: float = 0.0):
         block = doc.blocks.new(name)
         for c in range(3):
             for r in range(2):
-                block.add_blockref("FORM", (0.24 + c * 0.6, y_origin + 0.24 + r * 0.6))
+                block.add_blockref(
+                    "FORM", (x_shift + 0.24 + c * 0.6, y_origin + 0.24 + r * 0.6)
+                )
         return block
 
     panel_block("BOTTOM", 0.0)
-    panel_block("TOP", 2.23)
+    panel_block("TOP", 2.23, shift_top)
     msp = doc.modelspace()
     msp.add_blockref("BOTTOM", (0.0, 0.0))
     msp.add_blockref("TOP", (0.0, 0.0))

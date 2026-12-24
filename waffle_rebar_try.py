@@ -16,12 +16,12 @@ What it does:
 * builds the rib centre-line grid, cuts it at the beam bands
   (:mod:`civiltools.core.waffle_rebar`) and joins the aligned bar pieces
   into continuous bars (``--bar-join-tolerance auto`` by default: lateral
-  tolerance 30 mm, plus a 1:6 sloping join — a straight diagonal between the
+  tolerance 30 mm, plus a sloping join — a straight diagonal between the
   facing ends — when the pieces are shifted sideways by more than 30 mm but
-  the gap between the ends is at least 6 times the shift; gap limit 1 m or a
-  beam bridging the gap).  A bar with such a 1:6 join is drawn along each
-  piece's own line with the slope between them and is still listed as a
-  straight bar;
+  the gap between the ends is at least N times the shift, ``--bar-join-slope``
+  N, default 6 = 1:6; gap limit 1 m or a beam bridging the gap).  A bar with
+  such a join is drawn along each piece's own line with the slope between
+  them and is still listed as a straight bar;
 * adds the small top-layer bars between two ribs (default one d8 bar per
   strip, through the form centres; ``--top-extra-count`` and
   ``--top-extra-diameter``), anchored and lapped like the top bars;
@@ -665,7 +665,7 @@ def run(
     print(f"Bars: {len(layout.bars)}   total length: {total_m:.1f} m")
     jogged = sum(1 for path in layout.bar_paths if len(path) > 2)
     jogs = sum(len(path) - 3 for path in layout.bar_paths if len(path) > 2)
-    print(f"1:6 sloping joins: {jogs} in {jogged} bars")
+    print(f"1:{waffle_options.bar_join_slope:g} sloping joins: {jogs} in {jogged} bars")
     lengths = Counter(round(length / 1000.0, 2) for length in bar_lengths)
     print("Bar lengths (m) x count:")
     for length, count in sorted(lengths.items()):
@@ -860,13 +860,24 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="MM|auto",
         help="Lateral tolerance in mm for two bar ends to count as the same bar line, "
         "or 'auto' (default): 30 mm, plus joining ends shifted sideways by more than "
-        "that with a 1:6 slope when the gap between them is at least 6 times the shift",
+        "that with a 1:N slope (--bar-join-slope, default 1:6) when the gap between "
+        "them is at least N times the shift",
     )
     parser.add_argument(
         "--bar-join-gap",
         type=float,
         default=1000.0,
         help="Longest end-to-end gap in mm bridged between two aligned bar ends",
+    )
+    parser.add_argument(
+        "--bar-join-slope",
+        type=float,
+        default=6.0,
+        metavar="N",
+        help="Steepest slope 1:N of the automatic sloping join: the gap between two "
+        "shifted facing ends must be at least N times their lateral shift "
+        "(default 6 = 1:6; e.g. 4 allows a 1:4 join such as staggered panels "
+        "across a beam)",
     )
     parser.add_argument("--fy", type=float, default=400.0, help="Yield strength, MPa")
     parser.add_argument("--fc", type=float, default=30.0, help="Concrete strength, MPa")
@@ -1006,6 +1017,7 @@ def main(argv: list[str] | None = None) -> int:
         line_tolerance=args.line_tolerance,
         bar_join_tolerance=args.bar_join_tolerance,
         bar_join_gap=args.bar_join_gap,
+        bar_join_slope=args.bar_join_slope,
     )
     source = Path(args.dxf)
     out_path: Path | None = None

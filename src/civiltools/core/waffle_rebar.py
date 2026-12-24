@@ -20,10 +20,11 @@ straight bar lines:
    both sides, while a real opening leaves the pieces apart.  With the
    ``"auto"`` bar-join tolerance (the default) two pieces shifted sideways by
    more than the 30 mm straight tolerance are still joined when the gap
-   between their facing ends is at least 6 times the shift: the facing ends
-   are connected by a 1:6 (or flatter) sloping diagonal, the bar becomes a
-   polyline through that diagonal (:attr:`WaffleRebarLayout.bar_paths`) and
-   the listofer still treats it as a straight bar;
+   between their facing ends is at least ``bar_join_slope`` times the shift
+   (default 6): the facing ends are connected by a 1:N (or flatter) sloping
+   diagonal, the bar becomes a polyline through that diagonal
+   (:attr:`WaffleRebarLayout.bar_paths`) and the listofer still treats it as
+   a straight bar;
 5. every free end of a bar is anchored (``anchor_bar_ends``): the bar is
    extended by the tension development length ``ld``; if the extension runs
    into a detected beam band the bar enters the beam — straight ``ld`` from
@@ -216,10 +217,17 @@ class WaffleOptions:
 
     bar_join_tolerance: float | str = "auto"
     """Lateral distance under which two bar ends are on the same bar line, mm, or
-    ``"auto"`` (the default): the 30 mm straight join plus a 1:6 sloping join —
+    ``"auto"`` (the default): the 30 mm straight join plus a sloping join —
     two pieces shifted sideways by more than 30 mm are joined by a straight
     diagonal between their facing ends when the gap between the ends is at
-    least 6 times the shift (slope 1:6 or flatter)."""
+    least :attr:`bar_join_slope` times the shift (default 6, i.e. 1:6 or
+    flatter)."""
+
+    bar_join_slope: float = 6.0
+    """Steepest sloping join of ``bar_join_tolerance="auto"`` as 1:N: the gap
+    between the facing ends must be at least N times their lateral shift.
+    6 = 1:6 (the default); a smaller number allows steeper joins, e.g. 4 for
+    1:4 across a beam when the panels are offset by half a rib."""
 
     bar_join_gap: float = 1000.0
     """Longest longitudinal gap bridged between two aligned bar ends."""
@@ -232,7 +240,15 @@ _AUTO_BAR_JOIN_TOLERANCE = 30.0
 """Straight lateral tolerance (mm) used by the ``"auto"`` bar-join option."""
 
 _AUTO_BAR_JOIN_SLOPE = 6.0
-"""1:6 sloping connector: gap between the ends must be this many times the shift."""
+"""Default 1:6 sloping connector: gap between the ends must be this many times the shift."""
+
+
+def _validate_bar_join_slope(value: float) -> float:
+    """Check ``bar_join_slope`` (1:N, N > 0) and return it as a float."""
+    slope = float(value)
+    if not math.isfinite(slope) or slope <= 0:
+        raise ValueError("bar_join_slope must be positive: 1:N is the steepest sloping join.")
+    return slope
 
 
 def _resolve_bar_join_tolerance(value: float | str) -> tuple[float, bool]:
@@ -813,6 +829,7 @@ def extract_rib_axes(
     if opts.bar_join_gap < 0:
         raise ValueError("bar_join_gap must not be negative.")
     _resolve_bar_join_tolerance(opts.bar_join_tolerance)
+    _validate_bar_join_slope(opts.bar_join_slope)
 
     edges = _form_edges(form_list)
     families = direction_families(
@@ -902,6 +919,7 @@ def extract_between_rib_bars(
     if opts.bar_join_gap < 0:
         raise ValueError("bar_join_gap must not be negative.")
     _resolve_bar_join_tolerance(opts.bar_join_tolerance)
+    _validate_bar_join_slope(opts.bar_join_slope)
     if count == 0:
         return ([], [], []) if with_paths else ([], [])
     if rib_width is None:
@@ -1294,17 +1312,19 @@ def join_aligned_bar_paths(
 
     With the ``"auto"`` join tolerance, a piece shifted sideways by more than
     the straight tolerance is joined to the end of the bar when the gap
-    between the facing ends is at least 6 times the shift (slope 1:6 or
-    flatter): the new piece starts a new straight run of the bar and the
-    diagonal between the two facing ends is part of the path (the bar keeps
-    running straight along each piece's own line).  The shift has to be
-    bridged like a straight join: the gap is at most ``bar_join_gap`` or a
-    beam fills the gap, so a real opening still leaves the pieces apart.
+    between the facing ends is at least :attr:`WaffleOptions.bar_join_slope`
+    times the shift (slope 1:N or flatter, default 1:6): the new piece starts
+    a new straight run of the bar and the diagonal between the two facing ends
+    is part of the path (the bar keeps running straight along each piece's own
+    line).  The shift has to be bridged like a straight join: the gap is at
+    most ``bar_join_gap`` or a beam fills the gap, so a real opening still
+    leaves the pieces apart.
     """
     opts = options or WaffleOptions()
     if not segments:
         return []
     tol, auto = _resolve_bar_join_tolerance(opts.bar_join_tolerance)
+    slope = _validate_bar_join_slope(opts.bar_join_slope)
     max_gap = opts.bar_join_gap
     beam_list = list(beams)
     # lateral bucket size of the open bar ends, mm
@@ -1331,15 +1351,15 @@ def join_aligned_bar_paths(
 
         bridge = _BeamBridgeIndex(beam_list, e, n)
         # the widest lateral distance an attachable bar end can have: a
-        # straight join is within tol; a 1:6 join has gap >= 6 * offset and
-        # the gap is at most the gap limit or what a beam can bridge
+        # straight join is within tol; a sloping join has gap >= slope * offset
+        # and the gap is at most the gap limit or what a beam can bridge
         reach = tol
         if auto:
             gap_limit = max(max_gap, bridge.max_bridged_gap())
-            reach = max(reach, gap_limit / _AUTO_BAR_JOIN_SLOPE)
+            reach = max(reach, gap_limit / slope)
 
         # every bar of this family is a sequence of straight runs; a run holds
-        # the pieces joined on one line, a new run starts at a 1:6 sloping join
+        # the pieces joined on one line, a new run starts at a sloping join
         bars: list[list[_JoinRun]] = []
         # open bar ends bucketed by the lateral line of their last run
         buckets: dict[int, set[int]] = {}
@@ -1350,7 +1370,7 @@ def join_aligned_bar_paths(
         for s0, s1, c, seg in items:
             best: int | None = None
             best_auto = False
-            best_gap = math.inf
+            best_key = (math.inf, math.inf)
             candidates: list[int] = []
             for bucket_key in range(bucket_of(c - reach), bucket_of(c + reach) + 1):
                 bucket = buckets.get(bucket_key)
@@ -1364,25 +1384,30 @@ def join_aligned_bar_paths(
                 if s1 < first.s0:
                     continue
                 gap = s0 - last.s1
-                # attach to the nearest qualifying bar end
+                # attach to the nearest qualifying bar end, and on a tie to the
+                # laterally closest one: a piece aligned with a bar end must win
+                # over a neighbour a sloped join could also reach.  The gap is
+                # rounded to a micron so floating-point noise in the projection
+                # does not break the tie before the lateral distance is seen.
                 nearest = min(abs(gap), abs(s0 - first.s0))
-                if nearest >= best_gap:
-                    continue
                 offset = abs(c - last.c)
+                key = (round(nearest, 3), offset)
+                if key >= best_key:
+                    continue
                 if offset <= tol:
                     if gap > max_gap and not bridge.bridges(c, last.s1, s0):
                         continue
-                    best_gap = nearest
+                    best_key = key
                     best = idx
                     best_auto = False
                     continue
                 if not auto or gap <= _EPS:
                     continue
-                if offset > gap / _AUTO_BAR_JOIN_SLOPE + _EPS:
+                if offset > gap / slope + _EPS:
                     continue
                 if gap > max_gap and not bridge.bridges(c, last.s1, s0):
                     continue
-                best_gap = nearest
+                best_key = key
                 best = idx
                 best_auto = True
             if best is None:

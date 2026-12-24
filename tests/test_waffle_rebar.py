@@ -346,6 +346,46 @@ def test_auto_bar_join_requires_a_gap_of_six_times_the_shift():
     assert all(len(path) == 2 for path in separate.bar_paths)
 
 
+def test_auto_bar_join_slope_option_allows_steeper_joins():
+    """``bar_join_slope`` sets the 1:N limit of the sloping join."""
+    beam = Beam((-500.0, 1500.0), (2300.0, 1500.0), width=600.0)
+    forms = _panel(0.0, 0.0, cols=3, rows=2) + _panel(200.0, 1920.0, cols=3, rows=2)
+    # 720 mm gap, 200 mm shift = 1:3.6: not joined at the default 1:6
+    assert WaffleOptions().bar_join_slope == 6.0
+    default = extract_rib_axes(forms, [beam])
+    assert len(_vertical(default.bars)) == 8
+    assert all(len(path) == 2 for path in default.bar_paths)
+    # 1:3.6 fits when the limit is 1:3.5 (720 / 3.5 = 205.7 mm)
+    steep = extract_rib_axes(forms, [beam], options=WaffleOptions(bar_join_slope=3.5))
+    assert len(_vertical(steep.bars)) == 4
+    paths = [path for path in steep.bar_paths if len(path) > 2]
+    assert len(paths) == 4
+    first = min(paths, key=lambda path: path[0][0])
+    assert _flat(first) == pytest.approx(
+        _flat([(-60.0, -60.0), (-60.0, 1140.0), (140.0, 1860.0), (140.0, 3060.0)])
+    )
+    # a limit of 1:4 (720 / 4 = 180 mm) still rejects the 200 mm shift
+    still_steep = extract_rib_axes(forms, [beam], options=WaffleOptions(bar_join_slope=4.0))
+    assert len(_vertical(still_steep.bars)) == 8
+
+
+def test_auto_bar_join_keeps_aligned_pieces_when_a_slope_could_reach_the_next_rib():
+    """An aligned piece must join its own rib, not a neighbour a 1:4 join reaches.
+
+    The 1500 mm beam across the 2900 mm gap gives the sloping join a reach
+    wider than the 600 mm rib pitch, so the next rib is a candidate too; the
+    tie on the gap is broken by the lateral offset and the straight join wins.
+    """
+    bottom = _panel(0.0, 0.0, cols=3, rows=2)
+    top = _panel(0.0, 4100.0, cols=3, rows=2)
+    beam = Beam((-500.0, 2590.0), (2300.0, 2590.0), width=1500.0)
+    layout = extract_rib_axes(bottom + top, [beam], options=WaffleOptions(bar_join_slope=4.0))
+    vertical = _vertical(layout.bars)
+    assert len(vertical) == 4
+    assert all(segment.length == pytest.approx(5300.0) for segment in vertical)
+    assert all(len(path) == 2 for path in layout.bar_paths)
+
+
 def test_auto_bar_join_does_not_bridge_an_opening():
     # two panels 1800 mm apart with a 50 mm shift: a 1:6 slope would fit,
     # but the gap is wider than the 1 m gap limit and no beam fills it
@@ -415,6 +455,9 @@ def test_bar_join_option_validation():
     for value in ("wide", 0.0, -5.0, float("nan")):
         with pytest.raises(ValueError, match="bar_join"):
             extract_rib_axes(_panel(), options=WaffleOptions(bar_join_tolerance=value))
+    for slope in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="bar_join_slope"):
+            extract_rib_axes(_panel(), options=WaffleOptions(bar_join_slope=slope))
     # the string is case-insensitive
     layout = extract_rib_axes(_panel(), options=WaffleOptions(bar_join_tolerance="Auto"))
     assert layout.bars
