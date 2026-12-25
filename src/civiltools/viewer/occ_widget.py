@@ -9,7 +9,6 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from OCC.Display.backend import load_backend
@@ -78,6 +77,10 @@ class OccViewerWidget(qtViewer3d):
         self._select_dragging = False
         self._select_additive = False
         self._right_rotating = False
+        # AIS_RubberBand shown in the OCC view while box-selecting (the widget
+        # is a native OCC window, so QPainter cannot paint an overlay on it).
+        self._rubber_band = None
+        self._rubber_band_shown = False
 
     # Guard against events before InitDriver — the base qtViewer3d
     # accesses self._display (not created until InitDriver) in
@@ -93,7 +96,6 @@ class OccViewerWidget(qtViewer3d):
         if not self._guard():
             return
         super().paintEvent(event)
-        self._paint_selection_box()
 
     def mouseMoveEvent(self, event):
         if not self._guard():
@@ -116,7 +118,7 @@ class OccViewerWidget(qtViewer3d):
             sx, sy = self._select_press
             if math.hypot(x - sx, y - sy) >= 3.0:
                 self._select_dragging = True
-            self.update()
+            self._update_selection_box()
             event.accept()
             return
         super().mouseMoveEvent(event)
@@ -176,7 +178,7 @@ class OccViewerWidget(qtViewer3d):
             self._select_press = None
             self._select_current = None
             self._select_dragging = False
-            self.update()
+            self._hide_selection_box()
             if dragging:
                 self.select_in_rect(start, end, additive=additive)
             else:
@@ -201,25 +203,86 @@ class OccViewerWidget(qtViewer3d):
         if self._guard():
             super().keyPressEvent(event)
 
-    def _paint_selection_box(self):
+    def _selection_box_rect(self) -> tuple[int, int, int, int] | None:
+        """Rubber-band rectangle in OCC device pixels (y origin bottom-left)."""
         if not self._select_dragging:
-            return
+            return None
         if self._select_press is None or self._select_current is None:
+            return None
+        dpr = self._pixel_ratio()
+        height = self.height() * dpr
+        x0, y0 = self._select_press
+        x1, y1 = self._select_current
+        xa = int(round(x0 * dpr))
+        xb = int(round(x1 * dpr))
+        ya = int(round(height - y0 * dpr))
+        yb = int(round(height - y1 * dpr))
+        if xa > xb:
+            xa, xb = xb, xa
+        if ya > yb:
+            ya, yb = yb, ya
+        return xa, ya, xb, yb
+
+    def _update_selection_box(self):
+        """Show / update the OCC rubber band while box-selecting."""
+        if not self._guard():
             return
+        rect = self._selection_box_rect()
+        if rect is None:
+            self._hide_selection_box()
+            return
+        xa, ya, xb, yb = rect
         x0, y0 = self._select_press
         x1, y1 = self._select_current
         crossing = x1 < x0
-        color = QColor(20, 150, 60) if crossing else QColor(30, 90, 220)
-        style = Qt.PenStyle.DashLine if crossing else Qt.PenStyle.SolidLine
-        fill = QColor(color)
-        fill.setAlpha(40)
-        painter = QPainter(self)
         try:
-            painter.setPen(QPen(color, 1.5, style))
-            painter.setBrush(QBrush(fill))
-            painter.drawRect(x0, y0, x1 - x0, y1 - y0)
-        finally:
-            painter.end()
+            from OCC.Core.AIS import AIS_RubberBand
+            from OCC.Core.Aspect import Aspect_TypeOfLine
+            from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
+
+            if self._rubber_band is None:
+                self._rubber_band = AIS_RubberBand(
+                    Quantity_Color(0.1, 0.3, 0.9, Quantity_TOC_RGB),
+                    Aspect_TypeOfLine.Aspect_TOL_SOLID,
+                    2.0,
+                )
+                self._rubber_band.SetFillColor(
+                    Quantity_Color(0.1, 0.3, 0.9, Quantity_TOC_RGB)
+                )
+                self._rubber_band.SetFillTransparency(0.85)
+            rb = self._rubber_band
+            if crossing:
+                color = Quantity_Color(0.1, 0.6, 0.2, Quantity_TOC_RGB)
+                rb.SetLineColor(color)
+                rb.SetFillColor(color)
+                rb.SetLineType(Aspect_TypeOfLine.Aspect_TOL_DASH)
+            else:
+                color = Quantity_Color(0.1, 0.3, 0.9, Quantity_TOC_RGB)
+                rb.SetLineColor(color)
+                rb.SetFillColor(color)
+                rb.SetLineType(Aspect_TypeOfLine.Aspect_TOL_SOLID)
+            rb.SetRectangle(xa, ya, xb, yb)
+            ctx = self._context()
+            if not self._rubber_band_shown:
+                # SetRectangle must precede Display to give the band a size.
+                ctx.Display(rb, False)
+                self._rubber_band_shown = True
+            else:
+                ctx.Redisplay(rb, False)
+            ctx.UpdateCurrentViewer()
+        except Exception:  # noqa: BLE001 - overlay is cosmetic
+            pass
+
+    def _hide_selection_box(self):
+        if not self._rubber_band_shown or self._rubber_band is None:
+            return
+        try:
+            ctx = self._context()
+            ctx.Erase(self._rubber_band, False)
+            ctx.UpdateCurrentViewer()
+        except Exception:  # noqa: BLE001 - overlay is cosmetic
+            pass
+        self._rubber_band_shown = False
 
     # ── Initialization ────────────────────────────────────────────────
 
@@ -257,6 +320,8 @@ class OccViewerWidget(qtViewer3d):
         self._prism_corners.clear()
         self._wall_ais = []
         self._highlighted = set()
+        self._rubber_band = None
+        self._rubber_band_shown = False
         had_selection = bool(self._selected)
         self._selected = []
         if self._display is not None:
@@ -326,6 +391,8 @@ class OccViewerWidget(qtViewer3d):
         self._prism_corners.clear()
         self._wall_ais = []
         self._highlighted = set()
+        self._rubber_band = None
+        self._rubber_band_shown = False
         had_selection = bool(self._selected)
         self._selected = []
         self._model = None
@@ -474,13 +541,13 @@ class OccViewerWidget(qtViewer3d):
         self._select_current = None
         self._select_dragging = False
         self._right_rotating = False
+        self._hide_selection_box()
         if enabled:
             self.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.unsetCursor()
             if self._selected:
                 self._set_selection([])
-        self.update()
 
     def selected_uids(self) -> list[str]:
         return list(self._selected)

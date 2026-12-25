@@ -725,6 +725,9 @@ class MainWindow(QMainWindow):
         dlg = dlg_cls(self._conn.etabs, parent=self)
         if hasattr(dlg, "set_existing_model"):
             dlg.set_existing_model(self._current_viewer_model())
+        set_panel = getattr(dlg, "set_model_viewer_panel", None)
+        if callable(set_panel):
+            set_panel(getattr(self, "_model_viewer_panel", None))
         if dlg.exec() == dlg.DialogCode.Accepted:
             self.showNormal()
             self.raise_()

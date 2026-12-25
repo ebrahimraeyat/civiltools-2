@@ -973,3 +973,506 @@ def test_main_window_passes_etabs_to_viewer_panel(qapp, monkeypatch):
     panel = window._tabs.widget(idx)
     assert panel.etabs_calls == [etabs]
     assert panel.shown == [model]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Floor selection rule (FreeCAD add_wall_on_beams labels x stories)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_draw_walls_on_selected_floors_uses_beam_line_not_selected_floor():
+    model = _model()
+
+    added, skipped = draw_walls_on_beams(
+        model,
+        ["frame:B1_1"],
+        WallDrawOptions(loadpat="DEAD"),
+        stories=["Story2"],
+    )
+
+    assert skipped == []
+    assert [w.beam_uid for w in added] == ["frame:B1_2"]
+    # The selected beam's own floor was not selected -> no wall on Story1.
+    assert [w.beam_uid for w in model.beam_walls] == ["frame:B1_2"]
+
+
+def test_draw_walls_on_floors_without_matching_beam_draws_nothing():
+    model = _model()
+
+    added, skipped = draw_walls_on_beams(
+        model,
+        ["frame:B2_1"],
+        WallDrawOptions(loadpat="DEAD"),
+        stories=["Story2"],
+    )
+
+    assert added == []
+    assert skipped == []
+    assert model.beam_walls == []
+
+
+def test_draw_walls_without_floors_draws_selected_beams_only():
+    model = _model()
+
+    added, skipped = draw_walls_on_beams(
+        model,
+        ["frame:B1_1"],
+        WallDrawOptions(loadpat="DEAD"),
+        stories=[],
+    )
+
+    assert skipped == []
+    assert [w.beam_uid for w in added] == ["frame:B1_1"]
+
+
+def test_draw_walls_on_floors_replace_targets_only():
+    model = _model()
+    options = WallDrawOptions(loadpat="DEAD")
+    draw_walls_on_beams(model, ["frame:B2_1"], options)
+    assert [w.beam_uid for w in model.beam_walls] == ["frame:B2_1"]
+
+    added, _skipped = draw_walls_on_beams(
+        model,
+        ["frame:B1_1"],
+        options,
+        stories=["Story1", "Story2"],
+    )
+
+    assert sorted(w.beam_uid for w in added) == ["frame:B1_1", "frame:B1_2"]
+    # B2's existing wall is not a target of this run, so it stays.
+    assert sorted(w.beam_uid for w in model.beam_walls) == [
+        "frame:B1_1",
+        "frame:B1_2",
+        "frame:B2_1",
+    ]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Panel floors list
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_panel_floors_list_limits_drawing_to_selected_floors(qtbot, monkeypatch):
+    panel = _panel(qtbot, monkeypatch)
+    model = _model()
+    panel.show_model(model)
+
+    items = [
+        panel.floors_list.item(i).text()
+        for i in range(panel.floors_list.count())
+    ]
+    assert items == ["Base", "Story1", "Story2"]
+    assert panel.selected_floors() == []
+
+    panel.floors_list.item(2).setSelected(True)  # Story2
+    assert panel.selected_floors() == ["Story2"]
+
+    panel._set_selected(["frame:B1_1"])
+    panel.wall_loadpat_combo.setCurrentText("DEAD")
+    added, skipped = panel.draw_walls_on_selected()
+
+    assert skipped == []
+    assert [w.beam_uid for w in added] == ["frame:B1_2"]
+    assert panel.walls_label.text() == "Walls drawn: 1"
+
+
+def test_panel_refresh_walls_updates_display_and_count(qtbot, monkeypatch):
+    panel = _panel(qtbot, monkeypatch)
+    panel.show()
+    model = _model()
+    panel.show_model(model)
+    qtbot.waitUntil(
+        lambda: panel.viewer is not None and len(panel.viewer.models) == 1
+    )
+    draw_walls_on_beams(
+        model, ["frame:B1_1"], WallDrawOptions(loadpat="DEAD")
+    )
+
+    panel.refresh_walls()
+
+    assert panel.viewer.wall_refreshes == 1
+    assert panel.walls_label.text() == "Walls drawn: 1"
+    assert panel.plan_view.wall_count_shown == 1
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Wall Load on Frames dialog
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class _FakeDialogFrameObj(_FakeFrameObj):
+    def __init__(self):
+        super().__init__()
+        self.direct_calls = []
+        self.beams = {"B1", "B2"}
+        self.labels = {"B1": ("B1", "Story1"), "B2": ("B2", "Story1")}
+
+    def is_beam(self, name):
+        return name in self.beams
+
+    def get_label_from_name(self, name):
+        return self.labels[name]
+
+    def assign_gravity_load_to_selfs_and_above_beams(self, **kwargs):
+        self.direct_calls.append(kwargs)
+
+
+class _FakeDialogEtabs(_FakeEtabs):
+    def __init__(self, selected=()):
+        super().__init__()
+        self.frame_obj = _FakeDialogFrameObj()
+        self.selected_frames = list(selected)
+        self.story = SimpleNamespace(
+            get_sorted_story_name=lambda **kwargs: ["Story1", "Story2"],
+        )
+        self.select_obj = SimpleNamespace(
+            get_selected_obj_type=(
+                lambda n: list(self.selected_frames) if n == 2 else []
+            )
+        )
+
+
+class _MessageCapture:
+    def __init__(self):
+        self.information = []
+        self.warning = []
+        self.critical = []
+
+
+def _patch_dialog_messages(monkeypatch):
+    import civiltools.gui.dialogs.wall_load_dialog as dialog_module
+
+    capture = _MessageCapture()
+
+    class _FakeMessageBox:
+        @staticmethod
+        def information(parent, title, text):
+            capture.information.append(text)
+
+        @staticmethod
+        def warning(parent, title, text):
+            capture.warning.append(text)
+
+        @staticmethod
+        def critical(parent, title, text):
+            capture.critical.append(text)
+
+    monkeypatch.setattr(dialog_module, "QMessageBox", _FakeMessageBox)
+    return dialog_module, capture
+
+
+def _wall_dialog(qtbot, etabs):
+    from civiltools.gui.dialogs.wall_load_dialog import WallLoadDialog
+
+    dialog = WallLoadDialog(etabs)
+    qtbot.addWidget(dialog)
+    return dialog
+
+
+def _select_story(dialog, name):
+    for i in range(dialog.ui.stories.count()):
+        item = dialog.ui.stories.item(i)
+        if item.text() == name:
+            item.setSelected(True)
+
+
+def test_wall_dialog_without_imported_model_uses_etabs_directly(qtbot, monkeypatch):
+    _module, _capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs()
+    dialog = _wall_dialog(qtbot, etabs)
+
+    assert dialog._apply_mode() == "etabs"
+    assert not dialog.ui.etabs_button.isHidden()
+    assert dialog.ui.etabs_button.isChecked()
+    assert dialog.ui.freecad_button.isHidden()
+    assert dialog.ui.etabs_from_freecad_button.isHidden()
+    assert dialog.ui.get_from_etabs_draw_on_freecad.isHidden()
+    assert dialog.ui.assign_button.text() == "Assign"
+    # The Refresh button has been removed from the .ui.
+    assert dialog.ui.findChild(QWidget, "refresh_button") is None
+    stories = [
+        dialog.ui.stories.item(i).text()
+        for i in range(dialog.ui.stories.count())
+    ]
+    assert stories == ["Story1", "Story2"]
+    assert dialog._selected_stories() == []
+    loadpats = [
+        dialog.ui.loadpat.itemText(i)
+        for i in range(dialog.ui.loadpat.count())
+    ]
+    assert loadpats == ["DEAD", "LIVE"]
+
+
+def test_wall_dialog_with_model_offers_civiltools_and_transfer(qtbot, monkeypatch):
+    _module, _capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs()
+    dialog = _wall_dialog(qtbot, etabs)
+
+    dialog.set_existing_model(_model())
+
+    assert dialog._apply_mode() == "civiltools"
+    assert dialog.ui.etabs_button.isHidden()
+    assert not dialog.ui.freecad_button.isHidden()
+    assert dialog.ui.freecad_button.isChecked()
+    assert dialog.ui.freecad_button.text() == "civilTools"
+    assert not dialog.ui.etabs_from_freecad_button.isHidden()
+    assert dialog.ui.etabs_from_freecad_button.text() == "Transfer to ETABS"
+    assert dialog.ui.assign_button.text() == "Draw Walls"
+    assert dialog.ui.get_from_etabs_draw_on_freecad.isEnabled()
+    assert dialog._selected_stories() == []
+    stories = [
+        dialog.ui.stories.item(i).text()
+        for i in range(dialog.ui.stories.count())
+    ]
+    assert stories == ["Base", "Story1", "Story2"]
+
+    dialog.ui.etabs_from_freecad_button.setChecked(True)
+    assert dialog._apply_mode() == "transfer"
+    assert dialog.ui.assign_button.text() == "Transfer to ETABS"
+    assert not dialog.ui.get_from_etabs_draw_on_freecad.isEnabled()
+
+
+def test_wall_dialog_draws_on_selected_floors_in_civiltools(qtbot, monkeypatch):
+    _module, capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs()
+    panel = _panel(qtbot, monkeypatch)
+    model = _model()
+    panel.show_model(model)
+    panel._set_selected(["frame:B1_1"])
+    dialog = _wall_dialog(qtbot, etabs)
+    dialog.set_existing_model(model)
+    dialog.set_model_viewer_panel(panel)
+    _select_story(dialog, "Story2")
+    panel.story_combo.setCurrentText("Story2")  # plan shows the floor drawn on
+
+    dialog._run()
+
+    assert capture.warning == []
+    assert capture.critical == []
+    assert [w.beam_uid for w in model.beam_walls] == ["frame:B1_2"]
+    assert dialog.result is not None and dialog.result.ok
+    assert panel.walls_label.text() == "Walls drawn: 1"
+    assert panel.plan_view.wall_count_shown == 1
+    assert capture.information
+
+
+def test_wall_dialog_without_floors_draws_selected_beam_only(qtbot, monkeypatch):
+    _module, capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs()
+    panel = _panel(qtbot, monkeypatch)
+    model = _model()
+    panel.show_model(model)
+    panel._set_selected(["frame:B1_1"])
+    dialog = _wall_dialog(qtbot, etabs)
+    dialog.set_existing_model(model)
+    dialog.set_model_viewer_panel(panel)
+
+    dialog._run()
+
+    assert capture.warning == []
+    assert [w.beam_uid for w in model.beam_walls] == ["frame:B1_1"]
+
+
+def test_wall_dialog_from_etabs_selection_maps_labels_to_floors(qtbot, monkeypatch):
+    _module, capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs(selected=["B1"])
+    etabs.frame_obj.labels["B1"] = ("B1", "Story2")
+    panel = _panel(qtbot, monkeypatch)
+    model = _model()
+    panel.show_model(model)
+    dialog = _wall_dialog(qtbot, etabs)
+    dialog.set_existing_model(model)
+    dialog.set_model_viewer_panel(panel)
+    dialog.ui.get_from_etabs_draw_on_freecad.setChecked(True)
+    _select_story(dialog, "Story1")
+
+    dialog._run()
+
+    assert capture.warning == []
+    # ETABS-selected beam is B1@Story2; the wall goes on the ticked floor Story1.
+    assert [w.beam_uid for w in model.beam_walls] == ["frame:B1_1"]
+
+
+def test_wall_dialog_transfer_to_etabs_calls_etabs_api(qtbot, monkeypatch):
+    _module, capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs()
+    model = _wall_model()
+    dialog = _wall_dialog(qtbot, etabs)
+    dialog.set_existing_model(model)
+    dialog.ui.etabs_from_freecad_button.setChecked(True)
+
+    dialog._run()
+
+    assert capture.warning == []
+    assert [call["name"] for call in etabs.frame_obj.calls] == ["B1", "B2"]
+    assert dialog.result is not None and dialog.result.ok
+    assert "2 applied" in capture.information[0]
+
+
+def test_wall_dialog_transfer_requires_drawn_walls(qtbot, monkeypatch):
+    _module, capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs()
+    dialog = _wall_dialog(qtbot, etabs)
+    dialog.set_existing_model(_model())
+    dialog.ui.etabs_from_freecad_button.setChecked(True)
+
+    dialog._run()
+
+    assert etabs.frame_obj.calls == []
+    assert dialog.result is None
+    assert capture.warning == ["Draw at least one wall before transferring loads."]
+
+
+def test_wall_dialog_etabs_directly_without_floors_uses_selected_storey(
+    qtbot, monkeypatch
+):
+    _module, capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs(selected=["B1", "C1"])
+    etabs.frame_obj.beams = {"B1"}  # C1 is a column, not a beam
+    dialog = _wall_dialog(qtbot, etabs)
+
+    dialog._run()
+
+    assert capture.warning == []
+    assert len(etabs.frame_obj.direct_calls) == 1
+    call = etabs.frame_obj.direct_calls[0]
+    assert call["names"] == ["B1"]
+    assert call["stories"] == ["Story1"]
+    assert call["loadpat"] == "DEAD"
+    assert call["mass_per_area"] == pytest.approx(220.0)
+    assert call["opening_ratio"] == 0.0
+    assert call["height"] is None
+    assert call["relative"] is True
+    assert call["replace"] is True
+    assert call["dist1"] == pytest.approx(0.0)
+    assert call["dist2"] == pytest.approx(1.0)
+    assert etabs.units == ("tonf", "m")
+    assert dialog.result is not None and dialog.result.ok
+
+
+def test_wall_dialog_etabs_directly_with_floors_uses_ticked_floors(
+    qtbot, monkeypatch
+):
+    _module, capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs(selected=["B1"])
+    dialog = _wall_dialog(qtbot, etabs)
+    dialog.ui.facade_wall_radiobutton.setChecked(True)
+    dialog.ui.override_height.setChecked(True)
+    dialog.ui.user_height.setValue(2.4)
+    dialog.ui.dist1.setValue(0.2)
+    dialog.ui.dist2.setValue(0.8)
+    _select_story(dialog, "Story2")
+
+    dialog._run()
+
+    assert capture.warning == []
+    call = etabs.frame_obj.direct_calls[0]
+    assert call["names"] == ["B1"]
+    assert call["stories"] == ["Story2"]
+    assert call["mass_per_area"] == pytest.approx(285.0)
+    assert call["opening_ratio"] == pytest.approx(0.3)
+    assert call["height"] == pytest.approx(2.4)
+    assert call["dist1"] == pytest.approx(0.2)
+    assert call["dist2"] == pytest.approx(0.8)
+
+
+def test_wall_dialog_etabs_directly_requires_etabs_selection(qtbot, monkeypatch):
+    _module, capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs(selected=[])
+    dialog = _wall_dialog(qtbot, etabs)
+
+    dialog._run()
+
+    assert etabs.frame_obj.direct_calls == []
+    assert capture.warning == ["Select at least one beam in ETABS."]
+    assert dialog.result is None
+
+
+def test_wall_dialog_widget_states_follow_wall_type_height_and_relative(
+    qtbot, monkeypatch
+):
+    _module, _capture = _patch_dialog_messages(monkeypatch)
+    dialog = _wall_dialog(qtbot, _FakeDialogEtabs())
+
+    ui = dialog.ui
+    assert ui.mass.isEnabled()
+    assert not ui.facade_wall_mass.isEnabled()
+    assert not ui.opening_ratio.isEnabled()
+    assert ui.none_beam_h.isEnabled()
+    assert not ui.user_height.isEnabled()
+
+    ui.facade_wall_radiobutton.setChecked(True)
+    assert not ui.mass.isEnabled()
+    assert ui.facade_wall_mass.isEnabled()
+    assert ui.opening_ratio.isEnabled()
+
+    ui.override_height.setChecked(True)
+    assert not ui.none_beam_h.isEnabled()
+    assert ui.user_height.isEnabled()
+
+    ui.relative.setChecked(False)
+    assert ui.dist1.suffix() == " m"
+    assert ui.dist1.maximum() == pytest.approx(30.0)
+    ui.relative.setChecked(True)
+    assert ui.dist1.suffix() == ""
+    assert ui.dist1.maximum() == pytest.approx(1.0)
+
+
+def test_wall_dialog_invalid_distances_warn_and_do_not_assign(qtbot, monkeypatch):
+    _module, capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs(selected=["B1"])
+    dialog = _wall_dialog(qtbot, etabs)
+    dialog.ui.dist1.setValue(0.6)
+    dialog.ui.dist2.setValue(0.4)
+
+    dialog._run()
+
+    assert etabs.frame_obj.direct_calls == []
+    assert capture.warning and "dist 2" in capture.warning[0]
+    assert dialog.result is None
+
+
+def test_main_window_passes_existing_model_and_panel_to_wall_dialog(
+    qapp, monkeypatch
+):
+    import civiltools.gui.dialogs.wall_load_dialog as dialog_module
+    from civiltools.gui.main_window import MainWindow
+
+    received = {}
+
+    class _FakeDialog:
+        DialogCode = SimpleNamespace(Accepted=1, Rejected=0)
+
+        def __init__(self, etabs, parent=None):
+            self.result = None
+
+        def set_existing_model(self, model):
+            received["model"] = model
+
+        def set_model_viewer_panel(self, panel):
+            received["panel"] = panel
+
+        def exec(self):
+            return self.DialogCode.Rejected
+
+    monkeypatch.setattr(dialog_module, "WallLoadDialog", _FakeDialog)
+
+    model = SimpleNamespace(elements=[])
+    panel = SimpleNamespace(model=model)
+    window = QMainWindow()
+    window._conn = SimpleNamespace(etabs=object())
+    window._model_viewer_panel = panel
+    window._tabs = QTabWidget()
+    window._sync_poll_with_current_tab = lambda index: None
+    window._current_viewer_model = MethodType(
+        MainWindow._current_viewer_model, window
+    )
+
+    class _Cmd:
+        dialog_class = "civiltools.gui.dialogs.wall_load_dialog.WallLoadDialog"
+
+    result = MainWindow._run_dialog_command(window, _Cmd)
+
+    assert result is None
+    assert received["model"] is model
+    assert received["panel"] is panel

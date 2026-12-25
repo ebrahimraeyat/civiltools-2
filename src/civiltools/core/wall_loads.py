@@ -237,11 +237,19 @@ def draw_walls_on_beams(
     model: BuildingModel,
     beam_uids: Iterable[str],
     options: WallDrawOptions,
+    stories: Iterable[str] | None = None,
 ) -> tuple[list[BeamWall], list[str]]:
     """Create wall records for the selected beams.
 
+    ``stories`` are the floors to draw on.  When it is non-empty the wall is
+    drawn on every selected floor along the beam lines (ETABS labels) of the
+    selected beams, independent of the storey the selected beam sits on
+    (FreeCAD ``add_wall_on_beams(labels, stories)``); a selected beam whose
+    own storey is not among *stories* does not get a wall on that storey.
+    When *stories* is empty the walls are drawn on the selected beams only.
+
     Returns ``(added_walls, skipped_beam_uids)``.  With ``options.replace`` any
-    previous wall on the selected beams is removed first.
+    previous wall on the target beams is removed first.
     """
     options.validate()
     unique_ids = list(dict.fromkeys(beam_uids))
@@ -259,14 +267,30 @@ def draw_walls_on_beams(
     if not selected:
         return [], skipped
 
+    wanted_stories = [str(s) for s in (stories or []) if str(s)]
+    if wanted_stories:
+        labels = {etabs_label_of(beam) for beam in selected}
+        wanted = set(wanted_stories)
+        targets = [
+            elem
+            for elem in model.elements
+            if elem.element_type == "beam"
+            and etabs_label_of(elem) in labels
+            and elem.story in wanted
+        ]
+    else:
+        targets = selected
+    if not targets:
+        return [], skipped
+
     if options.replace:
-        selected_set = {beam.uid for beam in selected}
+        target_set = {beam.uid for beam in targets}
         model.beam_walls = [
-            wall for wall in model.beam_walls if wall.beam_uid not in selected_set
+            wall for wall in model.beam_walls if wall.beam_uid not in target_set
         ]
 
     added: list[BeamWall] = []
-    for beam in selected:
+    for beam in targets:
         wall = build_beam_wall(model, beam, options)
         if wall is None:
             skipped.append(beam.uid)

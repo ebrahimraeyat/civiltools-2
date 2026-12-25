@@ -18,6 +18,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QListWidget,
     QMessageBox,
     QPushButton,
     QRadioButton,
@@ -286,14 +288,27 @@ class ModelViewerPanel(QWidget):
 
         self.chk_replace = QCheckBox("Replace existing wall")
         self.chk_replace.setChecked(True)
-        grid.addWidget(self.chk_replace, 4, 0, 1, 2)
+
+        self.floors_list = QListWidget()
+        self.floors_list.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+        )
+        self.floors_list.setMaximumHeight(68)
+        self.floors_list.setToolTip(
+            "Floors to draw walls on. When floors are selected, walls are drawn "
+            "on those floors along the selected beams' lines, independent of the "
+            "selected beam's floor. Leave empty to draw only on the selected beams."
+        )
+        grid.addWidget(QLabel("Floors\n(none = selected beams)"), 4, 0)
+        grid.addWidget(self.floors_list, 4, 1, 1, 2)
+        grid.addWidget(self.chk_replace, 4, 3, 1, 3)
 
         self.btn_draw_walls = QPushButton("Draw Walls on Selected")
         self.btn_draw_walls.clicked.connect(self._on_draw_walls)
         self.btn_transfer_walls = QPushButton("Transfer Wall Loads to ETABS")
         self.btn_transfer_walls.clicked.connect(self._on_transfer_walls)
-        grid.addWidget(self.btn_draw_walls, 4, 2, 1, 3)
-        grid.addWidget(self.btn_transfer_walls, 4, 5, 1, 5)
+        grid.addWidget(self.btn_draw_walls, 5, 0, 1, 5)
+        grid.addWidget(self.btn_transfer_walls, 5, 5, 1, 5)
 
         self.radio_interior.toggled.connect(self._on_wall_type_changed)
         self.radio_facade.toggled.connect(self._on_wall_type_changed)
@@ -328,6 +343,15 @@ class ModelViewerPanel(QWidget):
     @property
     def selected_uids(self) -> list[str]:
         return list(self._selected)
+
+    def selected_floors(self) -> list[str]:
+        """Floors ticked in the wall options list (empty = selected beams)."""
+        return [item.text() for item in self.floors_list.selectedItems()]
+
+    def refresh_walls(self) -> None:
+        """Refresh the wall display after an external change to the model."""
+        self._refresh_walls_display()
+        self._update_wall_count()
 
     def set_etabs(self, etabs) -> None:
         """Give the panel the ETABS connection used to transfer wall loads."""
@@ -393,7 +417,10 @@ class ModelViewerPanel(QWidget):
             raise ValueError("Select at least one beam first.")
         options = self.wall_options()
         added, skipped = draw_walls_on_beams(
-            self._model, self._selected, options,
+            self._model,
+            self._selected,
+            options,
+            stories=self.selected_floors(),
         )
         self._refresh_walls_display()
         self._update_wall_count()
@@ -504,6 +531,11 @@ class ModelViewerPanel(QWidget):
             self.story_combo.setCurrentText(current)
         self.story_combo.blockSignals(False)
         self._update_story_buttons()
+        self.floors_list.blockSignals(True)
+        self.floors_list.clear()
+        self.floors_list.addItems(self._story_names)
+        self.floors_list.clearSelection()
+        self.floors_list.blockSignals(False)
 
     def _update_story_buttons(self):
         idx = self.story_combo.currentIndex()
