@@ -202,3 +202,93 @@ def section_outline(
         "outer": [_offset_point(p, offset) for p in outer],
         "inner": None,
     }
+
+
+def convex_hull_2d(points: list[Vec2]) -> list[Vec2]:
+    """Counter-clockwise convex hull of 2D points (monotone chain)."""
+    pts = sorted({(round(float(x), 9), round(float(y), 9)) for x, y in points})
+    if len(pts) <= 1:
+        return pts
+
+    def cross(o: Vec2, a: Vec2, b: Vec2) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list[Vec2] = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    upper: list[Vec2] = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def frame_end_corners(
+    start: Vec3,
+    end: Vec3,
+    local2: Vec3 | None = None,
+    local3: Vec3 | None = None,
+    rotation: float = 0.0,
+    is_column: bool = False,
+    width: float = 0.30,
+    height: float = 0.50,
+    insertion_offset: Vec2 = (0.0, 0.0),
+) -> tuple[list[Vec3], list[Vec3]]:
+    """Return the four cross-section corners at *start* and at *end*.
+
+    Uses the same axes and insertion offset as :func:`frame_local_axes` /
+    :func:`section_outline`, so the corners outline the prism built by the
+    viewer and IFC export.
+    """
+    e1, width_axis, height_axis = frame_local_axes(
+        start, end, local2, local3, rotation, is_column=is_column
+    )
+    hw, hh = width / 2.0, height / 2.0
+    du, dv = insertion_offset
+
+    def corners_at(point: Vec3) -> list[Vec3]:
+        center = vec_add(
+            point,
+            vec_add(vec_scale(width_axis, du), vec_scale(height_axis, dv)),
+        )
+        return [
+            vec_add(
+                center,
+                vec_add(
+                    vec_scale(width_axis, su * hw),
+                    vec_scale(height_axis, sv * hh),
+                ),
+            )
+            for su, sv in ((1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0))
+        ]
+
+    return corners_at(start), corners_at(end)
+
+
+def frame_prism_corners(
+    start: Vec3,
+    end: Vec3,
+    local2: Vec3 | None = None,
+    local3: Vec3 | None = None,
+    rotation: float = 0.0,
+    is_column: bool = False,
+    width: float = 0.30,
+    height: float = 0.50,
+    insertion_offset: Vec2 = (0.0, 0.0),
+) -> list[Vec3]:
+    """All eight corners of the frame's rectangular cross-section prism."""
+    start_corners, end_corners = frame_end_corners(
+        start,
+        end,
+        local2,
+        local3,
+        rotation,
+        is_column=is_column,
+        width=width,
+        height=height,
+        insertion_offset=insertion_offset,
+    )
+    return start_corners + end_corners

@@ -85,6 +85,30 @@ class StructuralElement:
 
 
 @dataclass
+class BeamWall:
+    """A wall drawn along an imported ETABS beam (wall-load workflow).
+
+    Mirrors the FreeCAD ``Arch.makeWall`` objects created by
+    ``wall_loads.add_wall_on_beams``: one wall carries its load pattern,
+    mass per area, height, opening ratio and the segment along its beam.
+    """
+
+    beam_uid: str
+    loadpat: str
+    mass_per_area: float  # kg/m2
+    height: float  # m
+    opening_ratio: float = 0.0
+    dist1: float = 0.0
+    dist2: float = 1.0
+    relative: bool = True
+    replace: bool = True
+    parapet: float = 0.0
+    none_beam_h: float = 0.0
+    height_from_below: bool = False
+    auto_height: bool = True
+
+
+@dataclass
 class LoadCase:
     """Load case / pattern definition."""
 
@@ -125,6 +149,7 @@ class BuildingModel:
     sections: dict[str, SectionProfile] = field(default_factory=dict)
     materials: dict[str, Material] = field(default_factory=dict)
     load_cases: list[LoadCase] = field(default_factory=list)
+    beam_walls: list[BeamWall] = field(default_factory=list)
 
     # Seismic parameters (filled by building analysis)
     seismic_params: dict[str, Any] = field(default_factory=dict)
@@ -186,6 +211,9 @@ class BuildingModel:
             k: Material(**v) for k, v in data.get("materials", {}).items()
         }
         model.load_cases = [LoadCase(**lc) for lc in data.get("load_cases", [])]
+        model.beam_walls = [
+            BeamWall(**wall) for wall in data.get("beam_walls", [])
+        ]
         model.seismic_params = data.get("seismic_params", {})
 
         return model

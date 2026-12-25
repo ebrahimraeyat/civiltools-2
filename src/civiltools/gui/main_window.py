@@ -379,6 +379,10 @@ class MainWindow(QMainWindow):
             idx = self._tabs.addTab(
                 panel, command_icon("import_model"), "ETABS Model"
             )
+        set_etabs = getattr(panel, "set_etabs", None)
+        if callable(set_etabs):
+            conn = getattr(self, "_conn", None)
+            set_etabs(getattr(conn, "etabs", None))
         panel.show_model(model)
         self._tabs.setCurrentIndex(idx)
         self._sync_poll_with_current_tab(idx)

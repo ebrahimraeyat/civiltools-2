@@ -92,6 +92,8 @@ def _frame_element(frame: Any, options: ImportOptions) -> StructuralElement | No
 
     properties = {
         "etabs_name": frame.name,
+        "etabs_label": str(label),
+        "etabs_story": story,
         "section_type": getattr(frame, "section_type", None),
         "section_shape": getattr(frame, "section_shape", None),
         "section_category": getattr(frame, "section_category", None),

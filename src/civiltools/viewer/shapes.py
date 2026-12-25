@@ -39,6 +39,8 @@ COLORS: dict[str, Quantity_Color] = {
     "wall":    Quantity_Color(0.80, 0.22, 0.22, Quantity_TOC_RGB),   # red
     "floor":   Quantity_Color(0.65, 0.65, 0.65, Quantity_TOC_RGB),   # gray
     "opening": Quantity_Color(1.00, 0.55, 0.75, Quantity_TOC_RGB),   # pink
+    "beam_wall": Quantity_Color(0.00, 0.55, 0.60, Quantity_TOC_RGB),  # teal
+    "selected": Quantity_Color(0.95, 0.10, 0.75, Quantity_TOC_RGB),  # magenta
     "axis":    Quantity_Color(0.15, 0.15, 0.75, Quantity_TOC_RGB),   # blue
     "brace":   Quantity_Color(0.60, 0.30, 0.00, Quantity_TOC_RGB),   # brown
 }
@@ -49,6 +51,7 @@ TRANSPARENCY: dict[str, float] = {
     "wall":   0.25,
     "floor":  0.50,
     "brace":  0.0,
+    "beam_wall": 0.35,
 }
 
 
@@ -317,3 +320,35 @@ def make_polygon_face(
     if not face_builder.IsDone():
         return None
     return face_builder.Shape()
+
+
+def make_wall_volume(
+    p1: tuple[float, float, float],
+    p2: tuple[float, float, float],
+    height: float,
+    thickness: float = 0.2,
+) -> TopoDS_Shape | None:
+    """Vertical wall volume along the bottom trace *p1* -> *p2*."""
+    if height <= 0:
+        return None
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    length = (dx * dx + dy * dy) ** 0.5
+    if length < 1e-9:
+        return None
+    nx, ny = -dy / length * thickness / 2.0, dx / length * thickness / 2.0
+    corners = [
+        (p1[0] + nx, p1[1] + ny, p1[2]),
+        (p2[0] + nx, p2[1] + ny, p2[2]),
+        (p2[0] - nx, p2[1] - ny, p2[2]),
+        (p1[0] - nx, p1[1] - ny, p1[2]),
+    ]
+    wire = _wire_from_3d_points(corners)
+    if wire is None:
+        return None
+    face_builder = BRepBuilderAPI_MakeFace(wire, True)
+    if not face_builder.IsDone():
+        return None
+    prism = BRepPrimAPI_MakePrism(face_builder.Face(), gp_Vec(0.0, 0.0, height))
+    if not prism.IsDone():
+        return None
+    return prism.Shape()
