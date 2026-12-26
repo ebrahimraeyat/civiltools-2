@@ -35,8 +35,12 @@ from civiltools.core.wall_loads import (
     find_above_beam,
     frame_plan_polygon,
     frame_prism_corners_of,
+    remove_walls,
+    set_wall_height,
     wall_footprint_xy,
+    wall_indices_on_floors,
     wall_segment_on_beam,
+    wall_volume_corners,
 )
 from civiltools.etabs.wall_assign import assign_walls_to_etabs
 
@@ -697,6 +701,9 @@ def test_assign_walls_empty_model_does_nothing():
 
 class _FakeSelectableViewer(QWidget):
     selectionChanged = Signal(list)  # noqa: N815 - Qt signal name
+    wallSelectionChanged = Signal(list)  # noqa: N815 - Qt signal name
+    wallDeleteRequested = Signal(list)  # noqa: N815 - Qt signal name
+    wallHeightEditRequested = Signal(int)  # noqa: N815 - Qt signal name
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -705,6 +712,7 @@ class _FakeSelectableViewer(QWidget):
         self.actions = []
         self.selection_enabled = False
         self.selected = []
+        self.selected_walls = []
         self.wall_refreshes = 0
 
     def init_viewer(self):
@@ -729,11 +737,23 @@ class _FakeSelectableViewer(QWidget):
     def set_selected_uids(self, uids):
         self.selected = list(uids)
 
+    def set_selected_walls(self, indices):
+        self.selected_walls = list(indices)
+
     def refresh_walls(self, model=None):
         self.wall_refreshes += 1
 
     def emit_selection(self, uids):
         self.selectionChanged.emit(list(uids))
+
+    def emit_wall_selection(self, indices):
+        self.wallSelectionChanged.emit(list(indices))
+
+    def emit_wall_delete(self, indices):
+        self.wallDeleteRequested.emit(list(indices))
+
+    def emit_wall_height(self, index):
+        self.wallHeightEditRequested.emit(int(index))
 
 
 def _panel(qtbot, monkeypatch):
@@ -1211,7 +1231,8 @@ def test_wall_dialog_with_model_offers_civiltools_and_transfer(qtbot, monkeypatc
     dialog.set_existing_model(_model())
 
     assert dialog._apply_mode() == "civiltools"
-    assert dialog.ui.etabs_button.isHidden()
+    # FreeCAD keeps all three Apply To choices visible with a model imported.
+    assert not dialog.ui.etabs_button.isHidden()
     assert not dialog.ui.freecad_button.isHidden()
     assert dialog.ui.freecad_button.isChecked()
     assert dialog.ui.freecad_button.text() == "civilTools"
@@ -1225,6 +1246,11 @@ def test_wall_dialog_with_model_offers_civiltools_and_transfer(qtbot, monkeypatc
         for i in range(dialog.ui.stories.count())
     ]
     assert stories == ["Base", "Story1", "Story2"]
+
+    dialog.ui.etabs_button.setChecked(True)
+    assert dialog._apply_mode() == "etabs"
+    assert dialog.ui.assign_button.text() == "Assign"
+    assert not dialog.ui.get_from_etabs_draw_on_freecad.isEnabled()
 
     dialog.ui.etabs_from_freecad_button.setChecked(True)
     assert dialog._apply_mode() == "transfer"
@@ -1476,3 +1502,357 @@ def test_main_window_passes_existing_model_and_panel_to_wall_dialog(
     assert result is None
     assert received["model"] is model
     assert received["panel"] is panel
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Wall picking, deletion and height editing
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_wall_volume_corners_span_wall_extent():
+    p1 = (0.0, 0.0, 3.0)
+    p2 = (6.0, 0.0, 3.0)
+    corners = wall_volume_corners(p1, p2, 2.5, thickness=0.2)
+    assert len(corners) == 8
+    assert sorted({round(c[2], 6) for c in corners}) == [3.0, 5.5]
+    assert sorted({round(c[1], 6) for c in corners}) == [-0.1, 0.1]
+    assert wall_volume_corners(p1, p2, 0.0) == []
+
+
+def test_wall_indices_on_floors_filters_by_beam_story():
+    model = _model()
+    draw_walls_on_beams(
+        model,
+        ["frame:B1_1"],
+        WallDrawOptions(loadpat="DEAD"),
+        stories=["Story1", "Story2"],
+    )
+    assert [w.beam_uid for w in model.beam_walls] == [
+        "frame:B1_1",
+        "frame:B1_2",
+    ]
+    assert wall_indices_on_floors(model, [0, 1], ["Story2"]) == [1]
+    assert wall_indices_on_floors(model, [0, 1], []) == [0, 1]
+    assert wall_indices_on_floors(model, [0, 5], None) == [0]
+
+
+def test_remove_walls_deletes_only_requested():
+    model = _model()
+    draw_walls_on_beams(
+        model,
+        ["frame:B1_1"],
+        WallDrawOptions(loadpat="DEAD"),
+        stories=["Story1", "Story2"],
+    )
+    removed = remove_walls(model, [1])
+    assert [w.beam_uid for w in removed] == ["frame:B1_2"]
+    assert [w.beam_uid for w in model.beam_walls] == ["frame:B1_1"]
+
+
+def test_set_wall_height_overrides_wall_and_validates():
+    model = _wall_model()
+    wall = set_wall_height(model, 0, 4.25)
+    assert wall is model.beam_walls[0]
+    assert wall.height == pytest.approx(4.25)
+    assert wall.auto_height is False
+    with pytest.raises(IndexError):
+        set_wall_height(model, 9, 3.0)
+    with pytest.raises(ValueError):
+        set_wall_height(model, 0, 0.0)
+
+
+def _occ_viewer_for_selection(qtbot):
+    from civiltools.viewer.occ_widget import OccViewerWidget
+
+    viewer = OccViewerWidget()
+    qtbot.addWidget(viewer)
+    viewer._guard = lambda: True
+    viewer._beam_ais = {"frame:B1": object()}
+    viewer._wall_items = {0: object()}
+    viewer._apply_highlight = lambda: None
+    viewer._apply_wall_highlight = lambda: None
+    square = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]
+    viewer._visible_beam_polygons = lambda: {"frame:B1": square}
+    viewer._visible_wall_polygons = lambda: {"0": square}
+    return viewer
+
+
+def test_occ_viewer_wall_pick_and_box_selection(qtbot):
+    viewer = _occ_viewer_for_selection(qtbot)
+    beams, walls = [], []
+    viewer.selectionChanged.connect(beams.append)
+    viewer.wallSelectionChanged.connect(walls.append)
+
+    viewer.pick_at((50, 50))
+    assert viewer.selected_walls() == [0]
+    assert viewer.selected_uids() == []
+    assert walls == [[0]]
+    assert beams == []
+
+    viewer.select_in_rect((0, 0), (120, 120))
+    assert viewer.selected_uids() == ["frame:B1"]
+    assert viewer.selected_walls() == [0]
+
+    viewer._set_selection(["frame:B1"])
+    viewer.pick_at((50, 50))  # the wall wins over the beam below it
+    assert viewer.selected_walls() == [0]
+    assert viewer.selected_uids() == []
+
+
+def test_occ_viewer_right_click_wall_and_delete_key_emit_requests(qtbot):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    viewer = _occ_viewer_for_selection(qtbot)
+    height_requests, delete_requests = [], []
+    viewer.wallHeightEditRequested.connect(height_requests.append)
+    viewer.wallDeleteRequested.connect(delete_requests.append)
+
+    viewer._handle_wall_right_click((50, 50))
+    assert height_requests == [0]
+    assert viewer.selected_walls() == [0]
+
+    viewer._selection_enabled = True
+    event = QKeyEvent(
+        QEvent.Type.KeyPress,
+        Qt.Key.Key_Delete,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    viewer.keyPressEvent(event)
+    assert delete_requests == [[0]]
+
+    viewer._set_wall_selection([])
+    viewer.keyPressEvent(event)
+    assert delete_requests == [[0]]
+
+
+class _FakeSettings:
+    def __init__(self, data=None, store=None):
+        self.data = dict(data or {})
+        self.store = store if store is not None else []
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def set(self, key, value):
+        self.data[key] = value
+        self.store.append((key, value))
+
+
+def _patch_settings(monkeypatch, data=None):
+    import civiltools.gui.model_viewer_panel as panel_module
+
+    state = {"data": dict(data or {}), "set_calls": []}
+
+    class _FakeSettingsClass:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get(self, key, default=None):
+            return state["data"].get(key, default)
+
+        def set(self, key, value):
+            state["data"][key] = value
+            state["set_calls"].append((key, value))
+
+    monkeypatch.setattr(panel_module, "Settings", _FakeSettingsClass)
+    return state
+
+
+def _shown_panel_with_walls(qtbot, monkeypatch):
+    panel = _panel(qtbot, monkeypatch)
+    panel.show()
+    model = _model()
+    draw_walls_on_beams(
+        model,
+        ["frame:B1_1"],
+        WallDrawOptions(loadpat="DEAD"),
+        stories=["Story1", "Story2"],
+    )
+    panel.show_model(model)
+    qtbot.waitUntil(
+        lambda: panel.viewer is not None and len(panel.viewer.models) == 1
+    )
+    return panel, model
+
+
+def test_panel_tracks_wall_selection_in_label(qtbot, monkeypatch):
+    panel, _model_ = _shown_panel_with_walls(qtbot, monkeypatch)
+
+    panel.viewer.emit_wall_selection([0, 1])
+    assert panel.selected_wall_indices == [0, 1]
+    assert panel.selection_label.text() == "Selected beams: 0, walls: 2"
+
+    panel.viewer.emit_selection(["frame:B1_1"])
+    assert panel.selection_label.text() == "Selected beams: 1, walls: 2"
+
+    panel.viewer.emit_wall_selection([])
+    assert panel.selected_wall_indices == []
+    assert panel.selection_label.text() == "Selected beams: 1"
+
+    panel.viewer.emit_wall_selection([0])
+    panel.btn_wall_mode.setChecked(False)
+    assert panel.selected_wall_indices == []
+    assert panel.viewer.selected_walls == []
+
+
+def test_panel_delete_walls_respects_floors_and_asks_beforehand(qtbot, monkeypatch):
+    panel, model = _shown_panel_with_walls(qtbot, monkeypatch)
+    settings_state = _patch_settings(monkeypatch)
+    asked = []
+    monkeypatch.setattr(
+        panel,
+        "_ask_delete_walls",
+        lambda count: asked.append(count) or (True, False),
+    )
+    panel.floors_list.item(2).setSelected(True)  # Story2 only
+    panel.viewer.emit_wall_delete([0, 1])
+
+    assert asked == [1]
+    assert settings_state["set_calls"] == []
+    assert [w.beam_uid for w in model.beam_walls] == ["frame:B1_1"]
+    assert panel.walls_label.text() == "Walls drawn: 1"
+    assert panel._status.text() == "1 wall(s) deleted."
+
+
+def test_panel_delete_walls_cancel_and_remember_choice(qtbot, monkeypatch):
+    panel, model = _shown_panel_with_walls(qtbot, monkeypatch)
+    settings_state = _patch_settings(monkeypatch)
+    answers = [(False, True)]
+    asked = []
+    monkeypatch.setattr(
+        panel,
+        "_ask_delete_walls",
+        lambda count: asked.append(count) or answers.pop(0),
+    )
+
+    assert panel.delete_walls([0]) == []
+    assert len(model.beam_walls) == 2
+    assert settings_state["set_calls"] == []
+
+    answers.append((True, True))
+    removed = panel.delete_walls([0])
+    assert [w.beam_uid for w in removed] == ["frame:B1_1"]
+    assert settings_state["set_calls"] == [("confirm_delete_walls", False)]
+
+
+def test_panel_delete_walls_skips_confirmation_when_preference_saved(
+    qtbot, monkeypatch
+):
+    panel, model = _shown_panel_with_walls(qtbot, monkeypatch)
+    _patch_settings(monkeypatch, {"confirm_delete_walls": False})
+    asked = []
+    monkeypatch.setattr(
+        panel,
+        "_ask_delete_walls",
+        lambda count: asked.append(count) or (True, True),
+    )
+
+    removed = panel.delete_walls([0])
+
+    assert asked == []
+    assert [w.beam_uid for w in removed] == ["frame:B1_1"]
+    assert [w.beam_uid for w in model.beam_walls] == ["frame:B1_2"]
+
+
+def test_panel_delete_walls_rejects_selection_outside_selected_floors(
+    qtbot, monkeypatch
+):
+    panel, model = _shown_panel_with_walls(qtbot, monkeypatch)
+    _patch_settings(monkeypatch)
+    asked = []
+    monkeypatch.setattr(
+        panel,
+        "_ask_delete_walls",
+        lambda count: asked.append(count) or (True, False),
+    )
+    panel.floors_list.item(2).setSelected(True)  # Story2
+
+    with pytest.raises(ValueError, match="selected floors"):
+        panel.delete_walls([0])  # wall on Story1
+
+    assert asked == []
+    assert len(model.beam_walls) == 2
+
+
+def test_panel_wall_height_set_and_right_click_prompt(qtbot, monkeypatch):
+    panel, model = _shown_panel_with_walls(qtbot, monkeypatch)
+    wall = panel.set_wall_height(0, 4.2)
+    assert wall.height == pytest.approx(4.2)
+    assert wall.auto_height is False
+    assert panel.viewer.wall_refreshes == 1
+    assert panel._status.text() == "Wall height set to 4.2 m."
+    with pytest.raises(IndexError):
+        panel.set_wall_height(9, 3.0)
+    with pytest.raises(ValueError):
+        panel.set_wall_height(0, 0.0)
+
+    prompts = []
+    monkeypatch.setattr(
+        panel,
+        "_prompt_wall_height",
+        lambda current: prompts.append(current) or 2.75,
+    )
+    panel.viewer.emit_wall_height(0)
+    assert prompts and prompts[0] == pytest.approx(4.2)
+    assert model.beam_walls[0].height == pytest.approx(2.75)
+
+    refreshes = panel.viewer.wall_refreshes
+    monkeypatch.setattr(panel, "_prompt_wall_height", lambda current: None)
+    panel.viewer.emit_wall_height(0)
+    assert model.beam_walls[0].height == pytest.approx(2.75)
+    assert panel.viewer.wall_refreshes == refreshes
+
+
+def test_confirm_delete_walls_setting_persists(tmp_path):
+    from civiltools.config import Settings
+
+    path = tmp_path / "settings.json"
+    settings = Settings(path)
+    assert settings.get("confirm_delete_walls") is True
+    settings.set("confirm_delete_walls", False)
+    assert Settings(path).get("confirm_delete_walls") is False
+
+
+def test_wall_dialog_with_model_etabs_directly_uses_etabs_selection(
+    qtbot, monkeypatch
+):
+    _module, capture = _patch_dialog_messages(monkeypatch)
+    etabs = _FakeDialogEtabs(selected=["B1"])
+    panel = _panel(qtbot, monkeypatch)
+    model = _model()
+    panel.show_model(model)
+    dialog = _wall_dialog(qtbot, etabs)
+    dialog.set_existing_model(model)
+    dialog.set_model_viewer_panel(panel)
+    dialog.ui.etabs_button.setChecked(True)
+
+    assert dialog._apply_mode() == "etabs"
+    dialog._run()
+
+    assert capture.warning == []
+    assert capture.critical == []
+    assert len(etabs.frame_obj.direct_calls) == 1
+    call = etabs.frame_obj.direct_calls[0]
+    assert call["names"] == ["B1"]
+    assert call["stories"] == ["Story1"]
+    # Direct ETABS assignment must not draw walls in the imported model.
+    assert model.beam_walls == []
+    assert dialog.result is not None and dialog.result.ok
+
+
+def test_wall_dialog_height_settings_live_in_wall_height_group(qtbot, monkeypatch):
+    _module, _capture = _patch_dialog_messages(monkeypatch)
+    dialog = _wall_dialog(qtbot, _FakeDialogEtabs())
+    group = dialog.ui.groupBox
+
+    for name in (
+        "auto_height",
+        "override_height",
+        "none_beam_h",
+        "parapet_wall_height",
+        "user_height",
+        "height_from_below",
+    ):
+        assert getattr(dialog.ui, name).parent() is group
+    assert dialog.ui.replace.parent() is dialog.ui.frame

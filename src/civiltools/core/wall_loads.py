@@ -371,3 +371,89 @@ def wall_footprint_xy(
         (p2[0] - nx, p2[1] - ny),
         (p1[0] - nx, p1[1] - ny),
     ]
+
+
+def wall_volume_corners(
+    p1: Vec3,
+    p2: Vec3,
+    height: float,
+    thickness: float = WALL_DISPLAY_THICKNESS,
+) -> list[Vec3]:
+    """Eight corners of the displayed wall prism along *p1* -> *p2*.
+
+    The first four are the bottom face in the same order as the wall face in
+    ``viewer.shapes.make_wall_volume``; the last four are the top face.
+    """
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    length = math.hypot(dx, dy)
+    if length < 1e-9 or height <= 0:
+        return []
+    nx, ny = -dy / length * thickness / 2.0, dx / length * thickness / 2.0
+    bottom: list[Vec3] = [
+        (p1[0] + nx, p1[1] + ny, p1[2]),
+        (p2[0] + nx, p2[1] + ny, p2[2]),
+        (p2[0] - nx, p2[1] - ny, p2[2]),
+        (p1[0] - nx, p1[1] - ny, p1[2]),
+    ]
+    top = [(x, y, z + height) for x, y, z in bottom]
+    return bottom + top
+
+
+def wall_indices_on_floors(
+    model: BuildingModel,
+    wall_indices: Iterable[int],
+    stories: Iterable[str] | None = None,
+) -> list[int]:
+    """Wall indices whose beam is on one of *stories*.
+
+    With no story selected every valid wall index is returned (the caller's
+    selection alone decides what is removed).
+    """
+    wanted_stories = [str(s) for s in (stories or []) if str(s)]
+    beams = {
+        e.uid: e for e in model.elements if e.element_type == "beam"
+    }
+    result: list[int] = []
+    for index in wall_indices:
+        if not 0 <= index < len(model.beam_walls):
+            continue
+        if wanted_stories:
+            wall = model.beam_walls[index]
+            beam = beams.get(wall.beam_uid)
+            if beam is None or beam.story not in wanted_stories:
+                continue
+        if index not in result:
+            result.append(index)
+    return result
+
+
+def remove_walls(
+    model: BuildingModel,
+    wall_indices: Iterable[int],
+) -> list[BeamWall]:
+    """Delete the walls at *wall_indices* and return them."""
+    wanted = {i for i in wall_indices if 0 <= i < len(model.beam_walls)}
+    removed = [
+        wall for i, wall in enumerate(model.beam_walls) if i in wanted
+    ]
+    model.beam_walls = [
+        wall for i, wall in enumerate(model.beam_walls) if i not in wanted
+    ]
+    return removed
+
+
+def set_wall_height(
+    model: BuildingModel,
+    wall_index: int,
+    height: float,
+) -> BeamWall:
+    """Set an individual wall's height (override, no longer auto height)."""
+    if not 0 <= wall_index < len(model.beam_walls):
+        raise IndexError("Wall index is out of range.")
+    height = float(height)
+    if height <= 0:
+        raise ValueError("Wall height must be positive.")
+    wall = model.beam_walls[wall_index]
+    wall.height = height
+    wall.auto_height = False
+    return wall

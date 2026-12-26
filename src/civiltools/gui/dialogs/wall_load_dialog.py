@@ -5,20 +5,20 @@ Ported from civilTools ``py_widget/assign/wall_load_on_frames.py`` and
 ``freecad_py/assign/wall_loads.py`` (``add_wall_on_beams``).
 
 Two workflows, chosen by whether a model is imported in the main-window
-``ETABS Model`` tab:
+``ETABS Model`` tab, following the FreeCAD *Apply To* choices:
 
-* **Imported model (civilTools / Transfer to ETABS):** the beams are selected
-  in the civilTools model viewer (or in ETABS when *From ETABS* is ticked);
-  walls are drawn on the model on the floors ticked in the dialog list, then
-  their gravity loads are transferred to ETABS frames.  When no floor is
-  ticked, walls are drawn only on the selected beams.
-* **No imported model (ETABS Directly):** the beams and the floors are taken
-  from the dialog; walls are assigned straight to the selected ETABS frames
-  (and the same beam line on the ticked floors) through
+* **Imported model:** *civilTools* (draw walls on the model on the selected
+  beams/floors, or on the ETABS-selected beams when *From ETABS* is ticked),
+  *ETABS Directly* (assign straight to the ETABS-selected beams and ticked
+  floors), and *Transfer to ETABS* (assign the drawn walls' gravity loads to
+  ETABS).  When no floor is ticked, only the selected beams are used.
+* **No imported model:** *ETABS Directly* only — beams are selected in ETABS
+  and loads are applied straight through
   ``etabs_api.frame_obj.assign_gravity_load_to_selfs_and_above_beams``.
 
 The original *Refresh* button (reading the wall distance from an ETABS
-selection of one beam and two points) has been removed.
+selection of one beam and two points) has been removed.  All wall-height
+settings live together in the *Wall Height* group.
 """
 
 from __future__ import annotations
@@ -199,6 +199,9 @@ class WallLoadDialog(QDialog):
         """``"civiltools"``, ``"transfer"`` or ``"etabs"`` (direct)."""
         if self._model is None:
             return "etabs"
+        etabs_btn = getattr(self.ui, "etabs_button", None)
+        if etabs_btn is not None and etabs_btn.isChecked():
+            return "etabs"
         transfer_btn = getattr(self.ui, "etabs_from_freecad_button", None)
         if transfer_btn is not None and transfer_btn.isChecked():
             return "transfer"
@@ -226,7 +229,7 @@ class WallLoadDialog(QDialog):
             if transfer_btn is not None:
                 transfer_btn.setVisible(True)
             if etabs_btn is not None:
-                etabs_btn.setVisible(False)
+                etabs_btn.setVisible(True)
             if from_etabs is not None:
                 from_etabs.setVisible(True)
             checked = any(

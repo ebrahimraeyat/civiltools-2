@@ -142,6 +142,7 @@ def _default_settings() -> dict:
         "theme": "fusion",
         "dark_theme": False,
         "show_busy_dialog": False,
+        "confirm_delete_walls": True,
         "excel_header_enabled": False,
         "excel_header_image_path": "",
         "last_etabs_path": "",
@@ -413,6 +414,9 @@ def _normalize_settings(raw_data) -> dict:
     raw = copy.deepcopy(raw_data) if isinstance(raw_data, dict) else {}
     normalized = {**defaults, **raw}
     normalized["show_busy_dialog"] = bool(normalized.get("show_busy_dialog", False))
+    normalized["confirm_delete_walls"] = bool(
+        normalized.get("confirm_delete_walls", True)
+    )
     normalized["excel_header_enabled"] = bool(
         normalized.get("excel_header_enabled", False)
     )

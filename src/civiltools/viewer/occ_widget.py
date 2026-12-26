@@ -23,6 +23,7 @@ from civiltools.core.wall_loads import (
     WALL_DISPLAY_THICKNESS,
     frame_prism_corners_of,
     wall_segment_on_beam,
+    wall_volume_corners,
 )
 from civiltools.viewer.shapes import (
     make_column,
@@ -43,12 +44,17 @@ class OccViewerWidget(qtViewer3d):
 
     Tracks displayed AIS shapes per (story, element_type) for quick
     visibility toggling.  In wall mode (``set_selection_enabled(True)``) the
-    left mouse button selects beams with AutoCAD-style single-click and box
-    rules (left-to-right window, right-to-left crossing); selected beams are
-    recoloured as a whole volume.  Drawn beam walls are shown as teal volumes.
+    left mouse button selects beams and drawn walls with AutoCAD-style
+    single-click and box rules (left-to-right window, right-to-left crossing);
+    selected beams are recoloured magenta, selected walls orange.  Drawn beam
+    walls are shown as teal volumes; Delete asks to remove the selected walls
+    and right-clicking a wall asks to edit its height.
     """
 
     selectionChanged = Signal(list)  # noqa: N815 - Qt signal name
+    wallSelectionChanged = Signal(list)  # noqa: N815 - Qt signal name
+    wallDeleteRequested = Signal(list)  # noqa: N815 - Qt signal name
+    wallHeightEditRequested = Signal(int)  # noqa: N815 - Qt signal name
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -72,11 +78,19 @@ class OccViewerWidget(qtViewer3d):
         self._beam_story: dict[str, str] = {}
         self._prism_corners: dict[str, list[tuple[float, float, float]]] = {}
         self._wall_ais: list = []
+        # Wall selection state: wall index in model.beam_walls -> display data
+        self._wall_items: dict[int, object] = {}
+        self._wall_corners: dict[int, list[tuple[float, float, float]]] = {}
+        self._wall_story: dict[int, str] = {}
+        self._selected_walls: list[int] = []
+        self._highlighted_walls: set[int] = set()
         self._select_press: tuple[int, int] | None = None
         self._select_current: tuple[int, int] | None = None
         self._select_dragging = False
         self._select_additive = False
         self._right_rotating = False
+        self._right_press: tuple[int, int] | None = None
+        self._right_moved = False
         # AIS_RubberBand shown in the OCC view while box-selecting (the widget
         # is a native OCC window, so QPainter cannot paint an overlay on it).
         self._rubber_band = None
@@ -102,9 +116,13 @@ class OccViewerWidget(qtViewer3d):
             return
         if self._right_rotating:
             if event.buttons() & Qt.MouseButton.RightButton:
-                ox, oy = self._to_occ_pixels(
-                    (event.position().x(), event.position().y())
-                )
+                x = int(event.position().x())
+                y = int(event.position().y())
+                if self._right_press is not None:
+                    px, py = self._right_press
+                    if math.hypot(x - px, y - py) >= 3.0:
+                        self._right_moved = True
+                ox, oy = self._to_occ_pixels((x, y))
                 try:
                     self._display.Rotation(int(round(ox)), int(round(oy)))
                 except Exception:  # noqa: BLE001 - rotation is cosmetic
@@ -142,11 +160,14 @@ class OccViewerWidget(qtViewer3d):
             event.accept()
             return
         if self._selection_enabled and event.button() == Qt.MouseButton.RightButton:
-            # Left drag selects beams in wall mode, so right drag rotates.
+            # Left drag selects beams/walls in wall mode, so right drag rotates;
+            # a right click without dragging edits the wall height.
             self.setFocus()
-            ox, oy = self._to_occ_pixels(
-                (event.position().x(), event.position().y())
+            self._right_press = (
+                int(event.position().x()), int(event.position().y()),
             )
+            self._right_moved = False
+            ox, oy = self._to_occ_pixels(self._right_press)
             self._right_rotating = True
             try:
                 self._display.StartRotation(int(round(ox)), int(round(oy)))
@@ -164,6 +185,12 @@ class OccViewerWidget(qtViewer3d):
             and event.button() == Qt.MouseButton.RightButton
         ):
             self._right_rotating = False
+            moved = self._right_moved
+            press = self._right_press
+            self._right_moved = False
+            self._right_press = None
+            if not moved and press is not None:
+                self._handle_wall_right_click(press)
             event.accept()
             return
         if (
@@ -192,12 +219,18 @@ class OccViewerWidget(qtViewer3d):
             super().wheelEvent(event)
 
     def keyPressEvent(self, event):  # noqa: N802 - Qt API name
+        if self._selection_enabled and event.key() == Qt.Key.Key_Delete:
+            if self._selected_walls:
+                self.wallDeleteRequested.emit(list(self._selected_walls))
+                event.accept()
+                return
         if (
             self._selection_enabled
             and event.key() == Qt.Key.Key_Escape
-            and self._selected
+            and (self._selected or self._selected_walls)
         ):
             self._set_selection([])
+            self._set_wall_selection([])
             event.accept()
             return
         if self._guard():
@@ -319,11 +352,17 @@ class OccViewerWidget(qtViewer3d):
         self._beam_story.clear()
         self._prism_corners.clear()
         self._wall_ais = []
+        self._wall_items.clear()
+        self._wall_corners.clear()
+        self._wall_story.clear()
         self._highlighted = set()
+        self._highlighted_walls = set()
         self._rubber_band = None
         self._rubber_band_shown = False
         had_selection = bool(self._selected)
+        had_wall_selection = bool(self._selected_walls)
         self._selected = []
+        self._selected_walls = []
         if self._display is not None:
             self._display.EraseAll()
 
@@ -372,6 +411,8 @@ class OccViewerWidget(qtViewer3d):
         self._display.Repaint()
         if had_selection:
             self.selectionChanged.emit([])
+        if had_wall_selection:
+            self.wallSelectionChanged.emit([])
 
     @staticmethod
     def _empty_buckets() -> dict[str, list]:
@@ -390,14 +431,22 @@ class OccViewerWidget(qtViewer3d):
         self._beam_story.clear()
         self._prism_corners.clear()
         self._wall_ais = []
+        self._wall_items.clear()
+        self._wall_corners.clear()
+        self._wall_story.clear()
         self._highlighted = set()
+        self._highlighted_walls = set()
         self._rubber_band = None
         self._rubber_band_shown = False
         had_selection = bool(self._selected)
+        had_wall_selection = bool(self._selected_walls)
         self._selected = []
+        self._selected_walls = []
         self._model = None
         if had_selection:
             self.selectionChanged.emit([])
+        if had_wall_selection:
+            self.wallSelectionChanged.emit([])
 
     # ── Shape factory ─────────────────────────────────────────────────
 
@@ -484,16 +533,27 @@ class OccViewerWidget(qtViewer3d):
                 except Exception:  # noqa: BLE001
                     pass
         self._wall_ais = []
+        had_wall_selection = bool(self._selected_walls)
+        self._selected_walls = []
+        self._highlighted_walls = set()
+        self._wall_items.clear()
+        self._wall_corners.clear()
+        self._wall_story.clear()
         self._refresh_walls(model, update=True)
         ctx.UpdateCurrentViewer()
+        if had_wall_selection:
+            self.wallSelectionChanged.emit([])
 
     def _refresh_walls(self, model: BuildingModel, update: bool = True):
         """Build AIS wall volumes; the old walls must already be removed."""
         for bucket in self._shapes.values():
             bucket["beam_wall"] = []
+        self._wall_items.clear()
+        self._wall_corners.clear()
+        self._wall_story.clear()
         beams = {e.uid: e for e in model.elements if e.element_type == "beam"}
         ctx = self._context() if update else None
-        for wall in model.beam_walls:
+        for index, wall in enumerate(model.beam_walls):
             beam = beams.get(wall.beam_uid)
             if beam is None:
                 continue
@@ -501,10 +561,13 @@ class OccViewerWidget(qtViewer3d):
             if segment is None:
                 continue
             p1, p2 = segment
+            corners = wall_volume_corners(
+                p1, p2, wall.height, WALL_DISPLAY_THICKNESS,
+            )
             shape = make_wall_volume(
                 p1, p2, wall.height, WALL_DISPLAY_THICKNESS,
             )
-            if shape is None:
+            if shape is None or len(corners) < 8:
                 continue
             result = self._display.DisplayShape(
                 shape, color=COLORS["beam_wall"],
@@ -512,6 +575,9 @@ class OccViewerWidget(qtViewer3d):
             )
             ais = result[0] if isinstance(result, (list, tuple)) else result
             self._wall_ais.append(ais)
+            self._wall_items[index] = ais
+            self._wall_corners[index] = corners
+            self._wall_story[index] = beam.story
             story = beam.story
             if story not in self._shapes:
                 self._story_vis.setdefault(story, True)
@@ -532,7 +598,7 @@ class OccViewerWidget(qtViewer3d):
         return self._selection_enabled
 
     def set_selection_enabled(self, enabled: bool):
-        """When enabled, left mouse selects beams instead of rotating the view."""
+        """When enabled, left mouse selects beams/walls instead of rotating."""
         enabled = bool(enabled)
         if enabled == self._selection_enabled:
             return
@@ -541,6 +607,8 @@ class OccViewerWidget(qtViewer3d):
         self._select_current = None
         self._select_dragging = False
         self._right_rotating = False
+        self._right_press = None
+        self._right_moved = False
         self._hide_selection_box()
         if enabled:
             self.setCursor(Qt.CursorShape.CrossCursor)
@@ -548,9 +616,15 @@ class OccViewerWidget(qtViewer3d):
             self.unsetCursor()
             if self._selected:
                 self._set_selection([])
+            if self._selected_walls:
+                self._set_wall_selection([])
 
     def selected_uids(self) -> list[str]:
         return list(self._selected)
+
+    def selected_walls(self) -> list[int]:
+        """Indices into ``model.beam_walls`` of the selected walls."""
+        return list(self._selected_walls)
 
     def set_selected_uids(self, uids):
         """Highlight *uids* without emitting selectionChanged."""
@@ -560,14 +634,44 @@ class OccViewerWidget(qtViewer3d):
         self._selected = new
         self._apply_highlight()
 
+    def set_selected_walls(self, indices):
+        """Highlight wall indices without emitting wallSelectionChanged."""
+        new = [
+            int(i) for i in dict.fromkeys(indices)
+            if int(i) in self._wall_items
+        ]
+        if new == self._selected_walls:
+            return
+        self._selected_walls = new
+        self._apply_wall_highlight()
+
+    def wall_at(self, pos) -> int | None:
+        """Index of the visible wall under widget point *pos* (or None)."""
+        point = self._to_occ_pixels(pos)
+        polygons = self._visible_wall_polygons()
+        if not polygons:
+            return None
+        key = pick_polygon(point, polygons, tolerance=6.0 * self._pixel_ratio())
+        if key is None:
+            return None
+        try:
+            return int(key)
+        except (TypeError, ValueError):
+            return None
+
     def pick_at(self, pos, additive: bool = False) -> list[str]:
-        """Pick the beam under widget point *pos* (logical pixels)."""
+        """Pick the wall or beam under widget point *pos* (logical pixels)."""
+        wall_index = self.wall_at(pos)
+        if wall_index is not None:
+            self._pick_wall(wall_index, additive)
+            return list(self._selected)
         point = self._to_occ_pixels(pos)
         polygons = self._visible_beam_polygons()
         uid = pick_polygon(point, polygons, tolerance=6.0 * self._pixel_ratio())
         if uid is None:
             if not additive:
                 self._set_selection([])
+                self._set_wall_selection([])
             return list(self._selected)
         if additive:
             if uid in self._selected:
@@ -576,11 +680,30 @@ class OccViewerWidget(qtViewer3d):
                 new = [*self._selected, uid]
         else:
             new = [uid]
+            self._set_wall_selection([])
         self._set_selection(new)
         return list(self._selected)
 
+    def _pick_wall(self, wall_index: int, additive: bool):
+        if additive:
+            if wall_index in self._selected_walls:
+                new = [i for i in self._selected_walls if i != wall_index]
+            else:
+                new = [*self._selected_walls, wall_index]
+        else:
+            new = [wall_index]
+            self._set_selection([])
+        self._set_wall_selection(new)
+
+    def _handle_wall_right_click(self, pos):
+        wall_index = self.wall_at(pos)
+        if wall_index is None:
+            return
+        self._set_wall_selection([wall_index])
+        self.wallHeightEditRequested.emit(wall_index)
+
     def select_in_rect(self, start, end, additive: bool = False) -> list[str]:
-        """Box-select visible beams using AutoCAD window/crossing rules.
+        """Box-select visible beams and walls using AutoCAD rules.
 
         *start* and *end* are widget logical pixel points.
         """
@@ -591,14 +714,31 @@ class OccViewerWidget(qtViewer3d):
             hit, _crossing = rect_select(polygons, p_start, p_end)
         else:
             hit = []
+        wall_polygons = self._visible_wall_polygons()
+        if wall_polygons:
+            wall_keys, _crossing = rect_select(wall_polygons, p_start, p_end)
+        else:
+            wall_keys = []
+        wall_hit: list[int] = []
+        for key in wall_keys:
+            try:
+                wall_hit.append(int(key))
+            except (TypeError, ValueError):
+                continue
         if additive:
             new = list(self._selected)
             for uid in hit:
                 if uid not in new:
                     new.append(uid)
+            new_walls = list(self._selected_walls)
+            for index in wall_hit:
+                if index not in new_walls:
+                    new_walls.append(index)
         else:
             new = hit
+            new_walls = wall_hit
         self._set_selection(new)
+        self._set_wall_selection(new_walls)
         return list(self._selected)
 
     def _set_selection(self, uids):
@@ -608,6 +748,17 @@ class OccViewerWidget(qtViewer3d):
         self._selected = new
         self._apply_highlight()
         self.selectionChanged.emit(list(self._selected))
+
+    def _set_wall_selection(self, indices):
+        new = [
+            int(i) for i in dict.fromkeys(indices)
+            if int(i) in self._wall_items
+        ]
+        if new == self._selected_walls:
+            return
+        self._selected_walls = new
+        self._apply_wall_highlight()
+        self.wallSelectionChanged.emit(list(self._selected_walls))
 
     def _apply_highlight(self):
         if not self._guard():
@@ -629,6 +780,28 @@ class OccViewerWidget(qtViewer3d):
         self._highlighted = wanted
         ctx.UpdateCurrentViewer()
 
+    def _apply_wall_highlight(self):
+        if not self._guard():
+            return
+        ctx = self._context()
+        wanted = set(self._selected_walls)
+        changed = wanted ^ self._highlighted_walls
+        for index in changed:
+            ais = self._wall_items.get(index)
+            if ais is None:
+                continue
+            try:
+                ais.SetColor(
+                    COLORS["selected_wall"]
+                    if index in wanted
+                    else COLORS["beam_wall"]
+                )
+                ctx.Redisplay(ais, False)
+            except Exception:  # noqa: BLE001 - highlighting is cosmetic
+                pass
+        self._highlighted_walls = wanted
+        ctx.UpdateCurrentViewer()
+
     def _pixel_ratio(self) -> float:
         try:
             return float(self.devicePixelRatioF())
@@ -647,18 +820,18 @@ class OccViewerWidget(qtViewer3d):
             return False
         return bool(self._type_vis.get("beam", True))
 
-    def _visible_beam_polygons(self) -> dict[str, list[tuple[float, float]]]:
-        """Screen-space (OCC pixel) convex hull of every visible beam."""
-        if not self._guard():
-            return {}
+    def _wall_visible(self, index: int) -> bool:
+        if index not in self._wall_items:
+            return False
+        story = self._wall_story.get(index)
+        if story is None:
+            return False
+        if not self._story_vis.get(story, True):
+            return False
+        return bool(self._type_vis.get("beam_wall", True))
+
+    def _screen_projector(self):
         view = self._display.View
-        corners = {
-            uid: pts
-            for uid, pts in self._prism_corners.items()
-            if self._beam_visible(uid)
-        }
-        if not corners:
-            return {}
 
         def project(point):
             try:
@@ -669,7 +842,33 @@ class OccViewerWidget(qtViewer3d):
                 return (0.0, 0.0)
             return (float(xp), float(yp))
 
-        return projected_screen_polygons(corners, project)
+        return project
+
+    def _visible_beam_polygons(self) -> dict[str, list[tuple[float, float]]]:
+        """Screen-space (OCC pixel) convex hull of every visible beam."""
+        if not self._guard():
+            return {}
+        corners = {
+            uid: pts
+            for uid, pts in self._prism_corners.items()
+            if self._beam_visible(uid)
+        }
+        if not corners:
+            return {}
+        return projected_screen_polygons(corners, self._screen_projector())
+
+    def _visible_wall_polygons(self) -> dict[str, list[tuple[float, float]]]:
+        """Screen-space (OCC pixel) convex hull of every visible wall."""
+        if not self._guard():
+            return {}
+        corners = {
+            str(index): pts
+            for index, pts in self._wall_corners.items()
+            if self._wall_visible(index)
+        }
+        if not corners:
+            return {}
+        return projected_screen_polygons(corners, self._screen_projector())
 
     # ── Visibility ────────────────────────────────────────────────────
 

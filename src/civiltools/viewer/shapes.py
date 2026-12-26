@@ -27,6 +27,7 @@ from civiltools.core.geometry3d import (
     vec_length,
     vec_sub,
 )
+from civiltools.core.wall_loads import wall_volume_corners
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -41,6 +42,7 @@ COLORS: dict[str, Quantity_Color] = {
     "opening": Quantity_Color(1.00, 0.55, 0.75, Quantity_TOC_RGB),   # pink
     "beam_wall": Quantity_Color(0.00, 0.55, 0.60, Quantity_TOC_RGB),  # teal
     "selected": Quantity_Color(0.95, 0.10, 0.75, Quantity_TOC_RGB),  # magenta
+    "selected_wall": Quantity_Color(1.00, 0.40, 0.00, Quantity_TOC_RGB),  # orange
     "axis":    Quantity_Color(0.15, 0.15, 0.75, Quantity_TOC_RGB),   # blue
     "brace":   Quantity_Color(0.60, 0.30, 0.00, Quantity_TOC_RGB),   # brown
 }
@@ -331,18 +333,10 @@ def make_wall_volume(
     """Vertical wall volume along the bottom trace *p1* -> *p2*."""
     if height <= 0:
         return None
-    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
-    length = (dx * dx + dy * dy) ** 0.5
-    if length < 1e-9:
+    corners = wall_volume_corners(p1, p2, height, thickness)
+    if len(corners) < 8:
         return None
-    nx, ny = -dy / length * thickness / 2.0, dx / length * thickness / 2.0
-    corners = [
-        (p1[0] + nx, p1[1] + ny, p1[2]),
-        (p2[0] + nx, p2[1] + ny, p2[2]),
-        (p2[0] - nx, p2[1] - ny, p2[2]),
-        (p1[0] - nx, p1[1] - ny, p1[2]),
-    ]
-    wire = _wire_from_3d_points(corners)
+    wire = _wire_from_3d_points(corners[:4])
     if wire is None:
         return None
     face_builder = BRepBuilderAPI_MakeFace(wire, True)

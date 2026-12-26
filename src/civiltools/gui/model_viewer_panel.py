@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QMessageBox,
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from civiltools.config import Settings
 from civiltools.core import BeamWall, BuildingModel
 from civiltools.core.wall_loads import (
     DEFAULT_MASS_FACADE,
@@ -47,6 +49,9 @@ from civiltools.core.wall_loads import (
     DEFAULT_USER_HEIGHT,
     WallDrawOptions,
     draw_walls_on_beams,
+    remove_walls,
+    set_wall_height,
+    wall_indices_on_floors,
 )
 from civiltools.gui.plan_view_widget import PlanViewWidget
 
@@ -65,6 +70,7 @@ class ModelViewerPanel(QWidget):
         self._etabs = None
         self._story_names: list[str] = []
         self._selected: list[str] = []
+        self._selected_walls: list[int] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -106,8 +112,10 @@ class ModelViewerPanel(QWidget):
         self.btn_wall_mode.setCheckable(True)
         self.btn_wall_mode.setToolTip(
             "Wall drawing mode (on by default): left click / drag selects beams "
-            "in the plan and 3D view; right-drag rotates in 3D, middle-drag pans, "
-            "wheel zooms. Uncheck to rotate with the left button."
+            "and drawn walls in the plan and 3D view; right-click a wall in 3D "
+            "to change its height; Delete removes selected walls; right-drag "
+            "rotates in 3D, middle-drag pans, wheel zooms. Uncheck to rotate "
+            "with the left button."
         )
         self.btn_wall_mode.toggled.connect(self._on_wall_mode)
         bar.addWidget(self.btn_wall_mode)
@@ -344,12 +352,18 @@ class ModelViewerPanel(QWidget):
     def selected_uids(self) -> list[str]:
         return list(self._selected)
 
+    @property
+    def selected_wall_indices(self) -> list[int]:
+        return list(self._selected_walls)
+
     def selected_floors(self) -> list[str]:
         """Floors ticked in the wall options list (empty = selected beams)."""
         return [item.text() for item in self.floors_list.selectedItems()]
 
     def refresh_walls(self) -> None:
         """Refresh the wall display after an external change to the model."""
+        self._selected_walls = []
+        self._update_selection_label()
         self._refresh_walls_display()
         self._update_wall_count()
 
@@ -367,6 +381,7 @@ class ModelViewerPanel(QWidget):
         self.btn_export_ifc.setEnabled(True)
         self._populate_stories(model)
         self._populate_load_patterns(model)
+        self._selected_walls = []
         self._set_selected([])
         self._update_wall_count()
         QTimer.singleShot(0, self._load_model)
@@ -447,6 +462,44 @@ class ModelViewerPanel(QWidget):
         self._status.setText(message + ".")
         return result
 
+    def set_wall_height(self, index: int, height: float) -> BeamWall:
+        """Change one wall's height (manual override) and refresh the views."""
+        if self._model is None:
+            raise RuntimeError("No model imported.")
+        wall = set_wall_height(self._model, index, height)
+        self.refresh_walls()
+        self._status.setText(f"Wall height set to {wall.height:g} m.")
+        return wall
+
+    def delete_walls(self, indices=None) -> list[BeamWall]:
+        """Delete selected walls (or *indices*), restricted to ticked floors.
+
+        Returns the removed walls (empty when the user cancels).
+        """
+        if self._model is None:
+            raise RuntimeError("No model imported.")
+        source = (
+            list(self._selected_walls) if indices is None else list(indices)
+        )
+        if not source:
+            raise ValueError("Select at least one wall first.")
+        floors = self.selected_floors()
+        targets = wall_indices_on_floors(self._model, source, floors)
+        if not targets:
+            if floors:
+                raise ValueError(
+                    "None of the selected walls are on the selected floors."
+                )
+            raise ValueError("Select at least one wall first.")
+        if not self._confirm_delete_walls(len(targets)):
+            return []
+        removed = remove_walls(self._model, targets)
+        self._selected_walls = []
+        self._update_selection_label()
+        self.refresh_walls()
+        self._status.setText(f"{len(removed)} wall(s) deleted.")
+        return removed
+
     # ── Qt events ────────────────────────────────────────────────────
 
     def showEvent(self, event):  # noqa: N802 - Qt API name
@@ -467,12 +520,18 @@ class ModelViewerPanel(QWidget):
         self._viewer_layout.removeWidget(self._placeholder)
         self._placeholder.hide()
         self._viewer = OccViewerWidget(self._host)
-        signal = getattr(self._viewer, "selectionChanged", None)
-        if signal is not None:
-            try:
-                signal.connect(self._on_viewer_selection)
-            except Exception:  # noqa: BLE001 - fakes may not expose a signal
-                pass
+        for name, slot in (
+            ("selectionChanged", self._on_viewer_selection),
+            ("wallSelectionChanged", self._on_viewer_wall_selection),
+            ("wallDeleteRequested", self._on_wall_delete_requested),
+            ("wallHeightEditRequested", self._on_wall_height_requested),
+        ):
+            signal = getattr(self._viewer, name, None)
+            if signal is not None:
+                try:
+                    signal.connect(slot)
+                except Exception:  # noqa: BLE001 - fakes may not expose a signal
+                    pass
         self._viewer_layout.addWidget(self._viewer)
         self._viewer.show()
         return self._viewer
@@ -625,6 +684,7 @@ class ModelViewerPanel(QWidget):
             setter(checked)
         if not checked:
             self._set_selected([])
+            self._set_selected_walls([])
 
     def _on_plan_selection(self, uids):
         self._apply_selection(uids, source="plan")
@@ -632,10 +692,24 @@ class ModelViewerPanel(QWidget):
     def _on_viewer_selection(self, uids):
         self._apply_selection(uids, source="viewer")
 
+    def _on_viewer_wall_selection(self, indices):
+        model = self._model
+        count = len(model.beam_walls) if model is not None else 0
+        self._selected_walls = [
+            int(i) for i in dict.fromkeys(indices) if 0 <= int(i) < count
+        ]
+        self._update_selection_label()
+
+    def _update_selection_label(self):
+        text = f"Selected beams: {len(self._selected)}"
+        if self._selected_walls:
+            text += f", walls: {len(self._selected_walls)}"
+        self.selection_label.setText(text)
+
     def _apply_selection(self, uids, source: str):
         new = [uid for uid in dict.fromkeys(uids) if uid]
         self._selected = new
-        self.selection_label.setText(f"Selected beams: {len(new)}")
+        self._update_selection_label()
         if source != "plan":
             self.plan_view.set_selected_uids(new)
         if source != "viewer" and self._viewer is not None:
@@ -645,12 +719,20 @@ class ModelViewerPanel(QWidget):
 
     def _set_selected(self, uids):
         self._selected = list(dict.fromkeys(uids))
-        self.selection_label.setText(f"Selected beams: {len(self._selected)}")
+        self._update_selection_label()
         self.plan_view.set_selected_uids(self._selected)
         if self._viewer is not None:
             setter = getattr(self._viewer, "set_selected_uids", None)
             if callable(setter):
                 setter(self._selected)
+
+    def _set_selected_walls(self, indices):
+        self._selected_walls = [int(i) for i in indices]
+        self._update_selection_label()
+        if self._viewer is not None:
+            setter = getattr(self._viewer, "set_selected_walls", None)
+            if callable(setter):
+                setter(self._selected_walls)
 
     # ── Wall actions ─────────────────────────────────────────────────
 
@@ -702,6 +784,61 @@ class ModelViewerPanel(QWidget):
         if result["errors"]:
             text += "\n" + "\n".join(result["errors"][:10])
         QMessageBox.information(self, "Transfer Wall Loads", text)
+
+    def _on_wall_delete_requested(self, indices):
+        try:
+            self.delete_walls(indices)
+        except (RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, "Delete Walls", str(exc))
+
+    def _on_wall_height_requested(self, index):
+        if self._model is None or not 0 <= index < len(self._model.beam_walls):
+            return
+        current = float(self._model.beam_walls[index].height)
+        new_height = self._prompt_wall_height(current)
+        if new_height is None:
+            return
+        try:
+            self.set_wall_height(index, new_height)
+        except (RuntimeError, ValueError, IndexError) as exc:
+            QMessageBox.warning(self, "Wall Height", str(exc))
+
+    def _prompt_wall_height(self, current: float) -> float | None:
+        value, ok = QInputDialog.getDouble(
+            self,
+            "Wall Height",
+            "Wall height (m):",
+            float(current),
+            0.01,
+            100.0,
+            3,
+        )
+        return float(value) if ok else None
+
+    def _confirm_delete_walls(self, count: int) -> bool:
+        """Ask before deleting walls unless the preference turned this off."""
+        settings = Settings()
+        if not settings.get("confirm_delete_walls", True):
+            return True
+        confirmed, remember = self._ask_delete_walls(count)
+        if confirmed and remember:
+            settings.set("confirm_delete_walls", False)
+        return confirmed
+
+    def _ask_delete_walls(self, count: int) -> tuple[bool, bool]:
+        """Show the confirmation box; returns (confirmed, dont_show_again)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Delete Walls")
+        box.setText(f"Delete {count} selected wall(s)?")
+        checkbox = QCheckBox("Don't show this message again")
+        box.setCheckBox(checkbox)
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        reply = box.exec()
+        return reply == QMessageBox.StandardButton.Yes, checkbox.isChecked()
 
     # ── Status / export ──────────────────────────────────────────────
 
